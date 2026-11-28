@@ -19,6 +19,16 @@ namespace NetCrypto.Tests.Crypto;
 /// not published IETF bytes; the file's <c>provenance</c> block records the versions and the
 /// command, and <c>tools/bbs-cross-check</c> regenerates it and runs the reverse direction.
 /// </para>
+/// <para>
+/// <b>What these tests can and cannot show about the vectors.</b> Signing is deterministic, so
+/// a pinned signature is checkable: the tool re-signs with the second implementation and
+/// compares bytes, and <see cref="Sign_ProducesTheSameBytesAsTheSecondImplementation"/> compares
+/// NetCrypto's. A proof is randomized, so nothing can show from its bytes who made it: the tests
+/// show that NetCrypto verifies the pinned proofs, the tool shows that the second implementation
+/// verifies them too, and that it <em>produced</em> them rests on the file's provenance record.
+/// To see it again rather than trust it, run the tool's <c>generate</c> (which rewrites every
+/// proof with a fresh one from the second implementation) and then these tests.
+/// </para>
 /// </summary>
 [Trait("Category", "NativeFFI")]
 public class BbsEmptyShapesTests
@@ -84,7 +94,7 @@ public class BbsEmptyShapesTests
     private const string TenMessages = "ten messages, nothing revealed";
 
     [Fact]
-    public void TheVectorFile_IsTheSecondImplementations_OverTheDraftKeyPair_AndCoversBothShapes()
+    public void TheVectorFile_RecordsItsProvenance_UsesTheDraftKeyPair_AndCoversBothShapes()
     {
         var vectors = Vectors.Value;
 
@@ -151,7 +161,7 @@ public class BbsEmptyShapesTests
     [InlineData(ZeroMessagesNothingElse)]
     [InlineData(OneMessage)]
     [InlineData(TenMessages)]
-    public void VerifyProof_AcceptsTheSecondImplementationsProofRevealingNothing(string caseName)
+    public void VerifyProof_AcceptsThePinnedProofRevealingNothing(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];
@@ -160,7 +170,7 @@ public class BbsEmptyShapesTests
         Bbs.VerifyProof(
                 vectors.PublicKey, vector.ProofRevealingNothing, NoMessages, NothingRevealed,
                 vector.PresentationHeader, vector.Header)
-            .Should().BeTrue("a proof made by another implementation of the draft, disclosing nothing, verifies here");
+            .Should().BeTrue("the pinned proof, recorded as made by the second implementation and disclosing nothing, verifies here");
     }
 
     [Theory]
@@ -168,7 +178,7 @@ public class BbsEmptyShapesTests
     [InlineData(ZeroMessagesNothingElse)]
     [InlineData(OneMessage)]
     [InlineData(TenMessages)]
-    public void VerifyProof_RejectsTheSecondImplementationsProof_OnceAnythingItCommitsToChanges(string caseName)
+    public void VerifyProof_RejectsThePinnedProof_OnceAnythingItCommitsToChanges(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];
@@ -281,6 +291,33 @@ public class BbsEmptyShapesTests
             "the proof is 272 bytes plus 32 for each message that is not revealed, and none is");
         Bbs.VerifyProof(key.PublicKey, proof, NoMessages, NothingRevealed, PresentationHeader, Header)
             .Should().BeTrue();
+
+        if (messageCount > 0)
+        {
+            Bbs.DeriveProof(key.PublicKey, signature, messages, [0], PresentationHeader, Header)
+                .Should().HaveCount(proof.Length - ScalarSize, "revealing one message makes the proof one scalar smaller");
+            Bbs.DeriveProof(key.PublicKey, signature, messages, Enumerable.Range(0, messageCount).ToList(), PresentationHeader, Header)
+                .Should().HaveCount(ProofFloor, "revealing every message leaves the 272-byte minimum");
+        }
+    }
+
+    [Fact]
+    public void SignVerifyAndProve_ZeroMessages_OverALargeHeader()
+    {
+        // Every other header-only case uses a header of a few dozen bytes.
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var largeHeader = new byte[64 * 1024];
+        largeHeader[0] = 0x01;
+        largeHeader[^1] = 0x02;
+
+        var signature = Bbs.Sign(key.PrivateKey, NoMessages, largeHeader);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, NoMessages, NothingRevealed, PresentationHeader, largeHeader);
+
+        Bbs.Verify(key.PublicKey, signature, NoMessages, largeHeader).Should().BeTrue();
+        Bbs.VerifyProof(key.PublicKey, proof, NoMessages, NothingRevealed, PresentationHeader, largeHeader).Should().BeTrue();
+        largeHeader[^1] ^= 0x01;
+        Bbs.Verify(key.PublicKey, signature, NoMessages, largeHeader).Should().BeFalse("the last byte of the header changed");
+        Bbs.VerifyProof(key.PublicKey, proof, NoMessages, NothingRevealed, PresentationHeader, largeHeader).Should().BeFalse();
     }
 
     [Theory]
@@ -363,6 +400,23 @@ public class BbsEmptyShapesTests
         byte[] extended = [.. proof, .. proof[^ScalarSize..]];
         Bbs.VerifyProof(key.PublicKey, extended, NoMessages, NothingRevealed, PresentationHeader, Header)
             .Should().BeFalse("a scalar was appended");
+
+        // The cuts above remove the challenge, the proof's last scalar. These keep it and remove
+        // or add hidden-message scalars in front of it: 3 points (144 bytes) and 3 scalars come
+        // first, so the per-message scalars start at byte 240.
+        const int firstMessageScalar = 240;
+        for (var dropped = 1; dropped <= 3; dropped++)
+        {
+            byte[] fewer = [.. proof[..firstMessageScalar], .. proof[(firstMessageScalar + dropped * ScalarSize)..]];
+            fewer.Should().HaveCount(proof.Length - dropped * ScalarSize);
+            Bbs.VerifyProof(key.PublicKey, fewer, NoMessages, NothingRevealed, PresentationHeader, Header)
+                .Should().BeFalse($"{dropped} hidden-message scalar(s) were removed, challenge kept");
+        }
+
+        byte[] more = [.. proof[..firstMessageScalar], .. proof[firstMessageScalar..(firstMessageScalar + ScalarSize)], .. proof[firstMessageScalar..]];
+        more.Should().HaveCount(proof.Length + ScalarSize);
+        Bbs.VerifyProof(key.PublicKey, more, NoMessages, NothingRevealed, PresentationHeader, Header)
+            .Should().BeFalse("a hidden-message scalar was inserted, challenge kept");
     }
 
     [Fact]
@@ -489,6 +543,146 @@ public class BbsEmptyShapesTests
 
         Bbs.Verify(key.PublicKey, signature[..79], NoMessages, Header).Should().BeFalse();
         Bbs.Verify(key.PublicKey, [.. signature, (byte)0x00], NoMessages, Header).Should().BeFalse();
+    }
+
+    // ══════════════════ Lists are read once (adversarial pass, F2) ══════════════════
+
+    // The two removed guards were, incidentally, the only thing between the encoder and a list
+    // that reports Count == 0 while its enumerator says otherwise. The encoder read Count several
+    // times and mixed the indexer with foreach, so such a list leaked InvalidOperationException,
+    // NullReferenceException or an ArgumentException naming an internal parameter. The provider
+    // now reads every caller list exactly once — Count once, then each element once, by index —
+    // which is also how CapableInMemoryKeyStore reads Messages.
+
+    [Fact]
+    public void ADefaultArraySegment_IsAnEmptyList_ForAllFourOperations()
+    {
+        // Not a hostile double: default(ArraySegment<T>) is a BCL value with Count == 0 whose
+        // enumerator throws InvalidOperationException.
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        IReadOnlyList<byte[]> noMessages = default(ArraySegment<byte[]>);
+        IReadOnlyList<int> nothingRevealed = default(ArraySegment<int>);
+
+        var signature = Bbs.Sign(key.PrivateKey, noMessages, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, noMessages, nothingRevealed, PresentationHeader, Header);
+
+        signature.Should().Equal(Bbs.Sign(key.PrivateKey, NoMessages, Header));
+        Bbs.Verify(key.PublicKey, signature, noMessages, Header).Should().BeTrue();
+        proof.Should().HaveCount(ProofFloor);
+        Bbs.VerifyProof(key.PublicKey, proof, noMessages, nothingRevealed, PresentationHeader, Header).Should().BeTrue();
+    }
+
+    [Fact]
+    public void AListReportingCountZero_IsEmpty_WhateverItsEnumeratorWouldYield()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var threeMessages = MessagesOf(3);
+        var signatureOverThree = Bbs.Sign(key.PrivateKey, threeMessages, Header);
+        var messages = new ScriptedList<byte[]>([0], _ => "never read"u8.ToArray(), [null!, "smuggled"u8.ToArray()]);
+        var indices = new ScriptedList<int>([0], _ => 0, [0, 1]);
+
+        var signature = Bbs.Sign(key.PrivateKey, messages, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signatureOverThree, threeMessages, indices, PresentationHeader, Header);
+
+        signature.Should().Equal(Bbs.Sign(key.PrivateKey, NoMessages, Header), "the list said it was empty");
+        proof.Should().HaveCount(ProofFloor + ScalarSize * 3, "the index list said it was empty, so nothing is revealed");
+        Bbs.VerifyProof(key.PublicKey, proof, NoMessages, NothingRevealed, PresentationHeader, Header).Should().BeTrue();
+        messages.Enumerations.Should().Be(0);
+        messages.ElementReads.Should().Be(0);
+        messages.CountReads.Should().Be(1);
+        indices.Enumerations.Should().Be(0);
+        indices.CountReads.Should().Be(1);
+    }
+
+    [Fact]
+    public void AListWhoseCountChangesBetweenReads_IsReadOnce()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var oneMessage = new List<byte[]> { "x"u8.ToArray() };
+        // One element on the first read of Count, none afterwards.
+        var shrinking = new ScriptedList<byte[]>([1, 0], _ => "x"u8.ToArray(), []);
+
+        var signature = Bbs.Sign(key.PrivateKey, shrinking, Header);
+
+        signature.Should().Equal(Bbs.Sign(key.PrivateKey, oneMessage, Header), "the first read of Count is the only one");
+        shrinking.CountReads.Should().Be(1);
+        shrinking.ElementReads.Should().Be(1);
+    }
+
+    [Fact]
+    public void DeriveProof_EncodesTheIndicesItValidated()
+    {
+        // An index list that answers 0 the first time an element is read and 99 afterwards, by
+        // indexer and by enumerator alike. Validating one read and encoding another would send
+        // an index to the native library that was never range-checked.
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var messages = MessagesOf(3);
+        var signature = Bbs.Sign(key.PrivateKey, messages, Header);
+        var reads = 0;
+        var shifting = new ScriptedList<int>([1], _ => reads++ == 0 ? 0 : 99, [99]);
+
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, messages, shifting, PresentationHeader, Header);
+
+        Bbs.VerifyProof(key.PublicKey, proof, [messages[0]], [0], PresentationHeader, Header)
+            .Should().BeTrue("index 0 is what was validated, so index 0 is what was disclosed");
+        shifting.ElementReads.Should().Be(1);
+        shifting.Enumerations.Should().Be(0);
+    }
+
+    [Fact]
+    public void AListReportingANegativeCount_IsAParameterNamedFault()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var signature = Bbs.Sign(key.PrivateKey, NoMessages, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, NoMessages, NothingRevealed, PresentationHeader, Header);
+        IReadOnlyList<byte[]> negativeMessages = new ScriptedList<byte[]>([-1], _ => [], []);
+        IReadOnlyList<int> negativeIndices = new ScriptedList<int>([-1], _ => 0, []);
+
+        ((Action)(() => Bbs.Sign(key.PrivateKey, negativeMessages, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("messages");
+        ((Action)(() => Bbs.Verify(key.PublicKey, signature, negativeMessages, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("messages");
+        ((Action)(() => Bbs.DeriveProof(key.PublicKey, signature, negativeMessages, NothingRevealed, PresentationHeader, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("messages");
+        ((Action)(() => Bbs.DeriveProof(key.PublicKey, signature, NoMessages, negativeIndices, PresentationHeader, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("revealedIndices");
+        ((Action)(() => Bbs.VerifyProof(key.PublicKey, proof, negativeMessages, NothingRevealed, PresentationHeader, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("revealedMessages");
+        ((Action)(() => Bbs.VerifyProof(key.PublicKey, proof, NoMessages, negativeIndices, PresentationHeader, Header)))
+            .Should().Throw<ArgumentException>().WithParameterName("revealedIndices");
+    }
+
+    /// <summary>
+    /// A list whose <see cref="Count"/> answers from a script (the last answer repeats), whose
+    /// indexer and enumerator are independent of it and of each other, and which counts every
+    /// way it is read.
+    /// </summary>
+    private sealed class ScriptedList<T>(int[] counts, Func<int, T> indexer, T[] enumerated) : IReadOnlyList<T>
+    {
+        internal int CountReads { get; private set; }
+
+        internal int ElementReads { get; private set; }
+
+        internal int Enumerations { get; private set; }
+
+        public int Count => counts[Math.Min(CountReads++, counts.Length - 1)];
+
+        public T this[int index]
+        {
+            get
+            {
+                ElementReads++;
+                return indexer(index);
+            }
+        }
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<T>)enumerated).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]

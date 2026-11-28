@@ -4,7 +4,7 @@
   "description": "Development-only cross-check of NetCrypto's BBS shapes that draft-irtf-cfrg-bbs-signatures-10 has no fixture for, against a second implementation. Not part of the build, the tests, CI or the NuGet package.",
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "test": "node cross-check.mjs check",

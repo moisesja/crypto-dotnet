@@ -62,8 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   **This is now part of the interface contract.** Every `IBbsCryptoProvider` implementation, and
   every `ICapableKeyStore` that advertises `BbsSign`, must accept the empty shapes. An injected
-  provider that still refuses an empty list surfaces from `CapableInMemoryKeyStore` as
-  `KeyStoreException` (`Unavailable`) with the provider's exception inside, because the
+  provider that still refuses an empty list the way `DefaultBbsCryptoProvider` did — an
+  `ArgumentException` naming its `messages` parameter — surfaces from `CapableInMemoryKeyStore`
+  as `KeyStoreException` (`Unavailable`) with the provider's exception inside, because the
   caller's request was valid. With BBS not advertised, an empty-list `SignBbsAsync` is
   `Unsupported` like any other BBS request, where it used to be an `ArgumentException`.
 
@@ -86,6 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   byte-equal; NetCrypto verifies its proofs), and the development tool `tools/bbs-cross-check`
   runs the other direction. The tool needs Node; the build, the tests, CI and the package do not.
 
+- **The BBS provider reads each list it is given once.** `Sign`, `Verify`, `DeriveProof` and
+  `VerifyProof` read `Count` once and then each element once, by index, and never use the
+  enumerator. A list that reports no elements is empty whatever its enumerator would yield —
+  including `default(ArraySegment<T>)`, whose enumerator throws — a negative `Count` is an
+  `ArgumentException` naming the parameter, and `DeriveProof` encodes exactly the indices it
+  range-checked. Lists whose `Count`, indexer and enumerator agree, which is every ordinary
+  collection, behave as before. Without this, removing the two guards above would have let a
+  list reporting `Count == 0` reach the encoder and leak `InvalidOperationException` or
+  `NullReferenceException`. (#33)
+
 - **secp256k1 key generation no longer retries without bound.** `Generate(KeyType.Secp256k1)`
   used to redraw 32 bytes until they formed a valid scalar. It now draws sixteen 32-byte
   candidates in one call, uses the first valid one, and throws `CryptographicException` if none
@@ -93,6 +104,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is used in practice and all sixteen are rejected with probability about 2^-2042. This bounds
   rejection; it does not detect a generator that has lost its entropy — one that repeats a valid
   value repeats the key, for every key type. (#32)
+
+### Fixed
+
+- **`CapableInMemoryKeyStore.SignBbsAsync` no longer verifies a signature against a header the
+  provider could have rewritten.** The store deep-copied the messages for the injected provider
+  but handed it the same header array it later verified against. A provider that wrote to that
+  buffer signed its own header, the store's independent check passed against the rewritten bytes,
+  and the caller received a signature that did not cover the header it asked for. The provider
+  now gets a copy of the header, as it already did of the messages, so such a signature is
+  rejected as `Unavailable`. This was reachable with any message count since 1.6.0; with the
+  empty message list above, the header is the whole signed statement. The defense covers a
+  provider that writes to the buffers it is handed, not one that reaches other memory through
+  unverifiable code. (#33)
 
 ## [1.7.1] - 2026-08-20
 

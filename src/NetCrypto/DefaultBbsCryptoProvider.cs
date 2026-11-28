@@ -82,6 +82,37 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// <inheritdoc />
     public bool IsAvailable => NativeAvailable;
 
+    /// <summary>
+    /// Reads a caller-supplied list exactly once: <c>Count</c> once, then each element once, by
+    /// index. Everything after this — validation, buffer sizing, encoding — works on the returned
+    /// array, so it all sees the same list.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="IReadOnlyList{T}"/> is an interface the caller implements. Its <c>Count</c>,
+    /// indexer and enumerator need not agree with each other or stay the same between reads:
+    /// <c>default(ArraySegment&lt;T&gt;)</c> reports zero elements and throws from its
+    /// enumerator, and a custom list can do anything. Reading the list twice — validating one
+    /// read of an index and encoding another, or sizing a buffer from <c>Count</c> and filling it
+    /// with <c>foreach</c> — let such a list reach the encoder with elements that were never
+    /// checked, or leak <see cref="NullReferenceException"/>, <see cref="OverflowException"/> or
+    /// <see cref="InvalidOperationException"/> where NFR-3 promises a parameter-named fault. The
+    /// enumerator is never used. An exception the list's own <c>Count</c> or indexer throws is
+    /// the caller's code failing and propagates unchanged.
+    /// </remarks>
+    private static T[] ReadOnce<T>(IReadOnlyList<T> list, string paramName)
+    {
+        var count = list.Count;
+        if (count < 0)
+            throw new ArgumentException($"The list reports a negative Count ({count}).", paramName);
+        if (count == 0)
+            return [];
+
+        var snapshot = new T[count];
+        for (var i = 0; i < count; i++)
+            snapshot[i] = list[i];
+        return snapshot;
+    }
+
     private static void EnsureNativeAvailable()
     {
         if (!NativeAvailable)
@@ -113,7 +144,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (rc != 0)
             throw new CryptographicException("Failed to derive BBS+ public key from secret key.");
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(messages);
+        var encodedMessages = ZkryptiumNative.EncodeMessages(ReadOnce(messages, nameof(messages)));
         Span<byte> signature = stackalloc byte[SignatureSize];
 
         rc = ZkryptiumNative.bbs_sign(
@@ -140,7 +171,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (signature.Length != SignatureSize)
             return false;
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(messages);
+        var encodedMessages = ZkryptiumNative.EncodeMessages(ReadOnce(messages, nameof(messages)));
 
         var rc = ZkryptiumNative.bbs_verify(
             publicKey,
@@ -179,25 +210,31 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // third-party checks inside the native library. Draft-10 proof_gen requires the
         // disclosed indexes to be distinct, so duplicates are rejected rather than forwarded.
         // With zero messages every index is out of range, so only the empty set passes.
-        var seen = new bool[messages.Count];
-        foreach (var index in revealedIndices)
+        //
+        // Both lists are read once, here; the indices that are range-checked below are the
+        // indices that are encoded, and the message count they are checked against is the count
+        // that is encoded and that sizes the proof buffer.
+        var signedMessages = ReadOnce(messages, nameof(messages));
+        var disclosed = ReadOnce(revealedIndices, nameof(revealedIndices));
+        var seen = new bool[signedMessages.Length];
+        foreach (var index in disclosed)
         {
-            if (index < 0 || index >= messages.Count)
+            if (index < 0 || index >= signedMessages.Length)
                 throw new ArgumentOutOfRangeException(nameof(revealedIndices),
-                    $"Revealed index {index} is out of range for {messages.Count} message(s).");
+                    $"Revealed index {index} is out of range for {signedMessages.Length} message(s).");
             if (seen[index])
                 throw new ArgumentException($"Revealed index {index} is duplicated.", nameof(revealedIndices));
             seen[index] = true;
         }
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(messages);
-        var encodedIndices = ZkryptiumNative.EncodeIndices(revealedIndices);
+        var encodedMessages = ZkryptiumNative.EncodeMessages(signedMessages);
+        var encodedIndices = ZkryptiumNative.EncodeIndices(disclosed);
 
         // Allocate off the total message count with slack: an upper bound for the proof
         // size under any reveal pattern (undisclosed <= messages.Count; the two are equal
         // when nothing is revealed, which is the largest proof). The FFI writes the actual
         // length into proofLen.
-        var proofBufSize = ProofPointOverhead + ProofScalarSize * (messages.Count + ProofScalarSlack);
+        var proofBufSize = ProofPointOverhead + ProofScalarSize * (signedMessages.Length + ProofScalarSlack);
         var proofBuf = new byte[proofBufSize];
 
         var rc = ZkryptiumNative.bbs_proof_gen(
@@ -233,8 +270,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (publicKey.Length != PublicKeySize)
             throw new ArgumentException($"BBS+ public key must be {PublicKeySize} bytes.", nameof(publicKey));
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(revealedMessages);
-        var encodedIndices = ZkryptiumNative.EncodeIndices(revealedIndices);
+        var encodedMessages = ZkryptiumNative.EncodeMessages(ReadOnce(revealedMessages, nameof(revealedMessages)));
+        var encodedIndices = ZkryptiumNative.EncodeIndices(ReadOnce(revealedIndices, nameof(revealedIndices)));
 
         var rc = ZkryptiumNative.bbs_proof_verify(
             publicKey,

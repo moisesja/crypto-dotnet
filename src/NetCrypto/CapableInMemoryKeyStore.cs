@@ -510,6 +510,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         var providerMessages = new byte[count][];
         for (var i = 0; i < count; i++)
             providerMessages[i] = messages[i].ToArray();
+        // The header gets the same treatment, for the same reason (NFR-6.3): the provider sees it
+        // as a read-only span, but the array behind a span can be written to through
+        // MemoryMarshal just as the array behind a ReadOnlyMemory can be recovered. Verifying
+        // against the buffer the provider was handed would check its rewrite, not the request —
+        // and over an empty message list the header is the whole signed statement.
+        var providerHeader = (byte[])header.Clone();
 
         var bbs = _bbsProvider
             ?? throw new KeyStoreException(KeyStoreError.Unsupported, "This store has no BBS provider configured.");
@@ -522,7 +528,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(privateKey => bbs.Sign(privateKey, providerMessages, header)),
+                () => entry.KeyPair.WithPrivateKey(privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
                 nameof(request),
                 "BBS signing",
                 ct);

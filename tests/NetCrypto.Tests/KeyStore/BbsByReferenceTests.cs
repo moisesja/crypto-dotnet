@@ -237,8 +237,8 @@ public class BbsByReferenceTests
     [Trait("Category", "NativeFFI")]
     public async Task AnEmptyMessageSet_NeverTouchesTheListsElements()
     {
-        // Count is read once and trusted for nothing but the loop bound: a list that says it is
-        // empty is signed as empty, whatever its indexer or enumerator would have produced.
+        // Count is read once: a list that says it is empty on that read is signed as empty,
+        // whatever a later read of Count, its indexer or its enumerator would have produced.
         using var store = CapableStoreTestSupport.NewBbsStore();
         var (alias, instanceId) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
         var info = await store.GetInfoAsync(alias, instanceId);
@@ -405,12 +405,64 @@ public class BbsByReferenceTests
         (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unavailable);
     }
 
-    /// <summary>A list that reports no elements; reading one anyway is recorded and throws.</summary>
+    // Adversarial pass, issue #33 (F1). The store verified the provider's output against the same
+    // header array it had handed the provider. A provider that wrote to that buffer signed its own
+    // header and the store's check passed against the rewritten bytes — and over zero messages
+    // the header is the whole signed statement. The provider now gets a copy of its own, as it
+    // already did for the messages (NFR-6.3).
+    [Theory]
+    [Trait("Category", "NativeFFI")]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task AProviderThatWritesToTheHeaderItWasHanded_CannotChangeWhatTheStoreVerifiesAgainst(int messageCount)
+    {
+        var forged = "attacker-chosen-statement"u8.ToArray();
+        var bbs = new HostileBbsProvider { OverwriteHeaderWith = forged };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", bbs: bbs);
+        var (alias, instanceId) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
+        var requested = "what-the-caller-asked-for"u8.ToArray();
+        requested.Should().HaveSameCount(forged, "the forgery overwrites the whole header");
+        var messages = Messages.Take(messageCount).Select(m => new ReadOnlyMemory<byte>(m)).ToList();
+
+        var act = () => store.SignBbsAsync(new KeyBbsSignRequest(
+            alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256, messages, requested));
+
+        (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unavailable);
+        bbs.SignCalls.Should().Be(1, "the provider did sign — its own header, which the store then refused");
+        requested.Should().Equal("what-the-caller-asked-for"u8.ToArray(), "the caller's buffer is never the provider's");
+    }
+
+    [Fact]
+    [Trait("Category", "NativeFFI")]
+    public async Task AnEmptyMessageSet_WithAHeaderExactlyAtTheBound_IsSigned()
+    {
+        // The other side of AnEmptyMessageSet_StillCountsTheHeaderAgainstTheBound, and a header
+        // far larger than any other header-only test signs.
+        using var store = CapableStoreTestSupport.NewBbsStore();
+        var (alias, instanceId) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
+        var info = await store.GetInfoAsync(alias, instanceId);
+        var capability = (await store.GetCapabilitiesAsync()).Find(
+            KeyType.Bls12381G2, KeyStoreOperation.BbsSign, KeyStoreAlgorithms.BbsBls12381Sha256)!;
+        var header = new byte[capability.MaxInputBytes];
+        header[^1] = 0x5A;
+
+        var signature = await store.SignBbsAsync(EmptyRequest(alias, instanceId, header));
+
+        CapableStoreTestSupport.BbsProvider.Verify(info!.PublicKey, signature, [], header).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A list that reports no elements the first time its Count is read and three afterwards;
+    /// reading an element is recorded and throws.
+    /// </summary>
     private sealed class EmptyButBoobyTrapped : IReadOnlyList<ReadOnlyMemory<byte>>
     {
+        private int _countReads;
+
         internal int ElementReads { get; private set; }
 
-        public int Count => 0;
+        public int Count => _countReads++ == 0 ? 0 : 3;
 
         public ReadOnlyMemory<byte> this[int index]
         {

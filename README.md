@@ -262,9 +262,12 @@ checked against a second implementation instead, [`@digitalbazaar/bbs-signatures
 — the BBS library under Digital Bazaar's `bbs-2023` cryptosuite — which first has to reproduce
 the draft's published signature bytes and verify its published proofs. Its output for these shapes
 is pinned in [`tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json`](tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json)
-and asserted by the test suite on every CI leg: NetCrypto's zero-message signature is byte-equal
-to it, and NetCrypto verifies its proofs. Those vectors are another implementation's bytes, not
-published IETF bytes. The reverse direction — that implementation verifying what NetCrypto signs
+and asserted by the test suite on each of the three CI legs that build the native library (the
+fourth leg has no BBS to run): NetCrypto's zero-message signature is byte-equal to it, and
+NetCrypto verifies the pinned proofs. Those vectors are another implementation's bytes, not
+published IETF bytes. A signature is deterministic, so the pinned bytes can be re-derived and
+compared; a proof is randomized, so that the second implementation made the pinned proofs rests
+on the file's provenance record and on regenerating them with the tool. The reverse direction — that implementation verifying what NetCrypto signs
 and derives — is run by the development tool in [`tools/bbs-cross-check`](tools/bbs-cross-check),
 which is not part of the build, the tests, CI or the package and is the only thing in this
 repository that needs Node.
