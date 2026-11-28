@@ -97,7 +97,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// enumerator, and a custom list can do anything. Reading the list twice — validating one
     /// read of an index and encoding another, or sizing a buffer from <c>Count</c> and filling it
     /// with <c>foreach</c> — let such a list reach the encoder with elements that were never
-    /// checked, or leak <see cref="NullReferenceException"/>, <see cref="OverflowException"/> or
+    /// checked, or leak <see cref="NullReferenceException"/> (an enumerator yielding
+    /// <c>null</c>), <see cref="OverflowException"/> (a negative <c>Count</c> sizing an array) or
     /// <see cref="InvalidOperationException"/> where NFR-3 promises a parameter-named fault. The
     /// enumerator is never used. An exception the list's own <c>Count</c> or indexer throws is
     /// the caller's code failing and propagates unchanged.
@@ -106,6 +107,14 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// snapshot starts small and doubles as elements actually arrive, up to exactly
     /// <c>Count</c>. A list that claims two billion elements and delivers none costs sixteen
     /// slots, not gigabytes or an <see cref="OutOfMemoryException"/>.
+    /// </para>
+    /// <para>
+    /// What this does not do: bound the list. A list that really delivers its elements is copied
+    /// in full, growing costs about twice the final snapshot in transient allocation, and a
+    /// <c>Count</c> above <see cref="Array.MaxLength"/> that is honored for a billion reads ends
+    /// in <see cref="OutOfMemoryException"/> at the last growth. This provider has no
+    /// message-count limit; <see cref="CapableInMemoryKeyStore"/> has one, and is where an
+    /// untrusted list belongs.
     /// </para>
     /// </remarks>
     private static T[] ReadOnce<T>(IReadOnlyList<T> list, string paramName)

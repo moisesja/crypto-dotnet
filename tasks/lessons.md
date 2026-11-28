@@ -480,3 +480,104 @@ reachable one.
 no guidance on a time box or an order of attacks, and "Definition of a completed pass" does not
 say what to do with a survivor that only more machinery would kill — both proposed for
 promotion. See [[L9]].
+
+## L24 — A guard that refuses one shape was also refusing everything that looks like it
+
+Issue #33 (BBS: accept an empty message list and an empty revealed set). My plan said the
+change was "three guards, nothing else in `src/`", and its evidence was thorough about the shape
+the issue named: I ran the native library with empty lists and showed it accepts them. What I
+did not ask is what *else* `if (messages.Count == 0) throw` had been stopping. The answer was
+every list that **reports** zero elements — and `IReadOnlyList<T>` is an interface the caller
+implements. Behind the guard, the encoder sized a buffer from `Count` and filled it with
+`foreach`. With the guard gone, the BCL's own `default(ArraySegment<T>)` (zero elements, an
+enumerator that throws) leaked `InvalidOperationException` from `Sign` and `DeriveProof`, and a
+hostile list leaked `NullReferenceException` and `OverflowException` — the exact types NFR-3
+forbids, introduced by a change described as removing a refusal.
+
+I had seen it coming. While writing tests I worked out that a `Count == 0` list with a live
+enumerator would now reach the encoder, labelled it "the same class as lists with `Count ≥ 1`,
+which already misbehave", and left it for the adversarial pass to judge. The orchestrator's
+brief had asked for precisely this inventory ("what else each guard was incidentally
+protecting"). The pass found it in twenty minutes; I could have fixed it before the pass ran.
+
+Before removing a guard, list every input it rejects, not just the one the issue wants
+accepted — for a count check, that is everything that can answer the count. And "it is the
+same class as something already broken" is a reason to look at whether the change widens the
+class, not a reason to move on.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) (family
+(c)). The skill has no step for *relaxing* validation — "enumerate what the removed check was
+incidentally rejecting" — proposed for promotion. See [[L1]], [[L3]].
+
+## L25 — When one input comes to carry the whole statement, re-run the boundary checklist for that input
+
+Same issue. With no messages, a BBS signature covers the header and nothing else. The store's
+return-path defense (NFR-6.3: verify against a private snapshot, hand the backend a separate
+copy) was applied to the messages and not to the header: `SignBbsAsync` gave the injected
+provider the same header array it later verified against. A provider that wrote to that buffer
+signed its own header and the store returned the signature. The hole dates from 1.6.0 and my
+change did not create it, but my change made the header the entire signed content, and I added
+a PRD acceptance criterion — "a zero-message signature over another header is rejected" —
+whose test used a provider that politely left the buffer alone. The asymmetry sat in ten lines
+of a method I was editing, under a comment explaining why the *messages* are copied.
+
+Two things to keep. First, a shape change can promote an input from "one of several things
+covered" to "the only thing covered"; that input then deserves the full delegating-type
+checklist on its own, even when the code path is old. Second, a test double that cooperates
+proves the cooperative case: the test was named for rejection and exercised only a provider
+that returned a stale signature, never one that tampered. [[L15]] said a test's name is a claim;
+this is the same lesson at a trust boundary.
+
+The fix has an edge worth stating as plainly as the fix: the pass then reached the store's own
+snapshot from the handed span with `Unsafe.Subtract`, because the two arrays are allocated side
+by side. The copy stops a provider that writes to what it was handed, and nothing more — the
+docs say exactly that, as [[L19]] taught after the same thing happened to `GetBytes`.
+
+→ Rule: NFR-6.3; [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) ("Mutable
+buffers, both directions"). Neither says to re-apply the checklist per input when a change
+alters what an input is responsible for — proposed for promotion. See [[L9]], [[L13]].
+
+## L26 — Bytes cannot prove who made a randomized artifact; say what the test shows instead
+
+Same issue. The draft has no fixture for the new shapes, so the vectors come from a second
+implementation. I named the tests `…AcceptsTheSecondImplementationsProof…` and wrote that the
+tool "carries the provenance of the vectors". The pass replaced all four pinned proofs with
+proofs NetCrypto had derived itself: every test and the tool's check stayed green. A BBS proof
+is randomized, so nothing in its bytes says where it came from; only the deterministic
+signatures can be re-derived and compared. The claim was unprovable by construction, and no
+amount of test machinery would have changed that.
+
+The honest version cost nothing: the tests say "the pinned proof", and the docs say what is
+shown (NetCrypto verifies it; the second implementation verifies it too), what is recorded
+rather than shown (who produced it), and how to see it again (regenerate, then run the tests).
+When a vector is not published bytes, ask of each field whether its origin is checkable —
+deterministic output is, randomized output is not — before naming a test after its source.
+
+→ Rule: AGENTS.md §2a, spec-vector coverage sweep ("pinned against **published bytes**, not
+writer/reader parity"). It does not cover cross-implementation vectors or randomized
+artifacts — proposed for a sentence there. See [[L15]], [[L23]].
+
+## L27 — [[L19]] and [[L21]] held again, an hour after I read them
+
+Same issue; two recurrences, recorded because reading a lesson did not prevent either.
+
+*A fix for a finding, least checked.* Answering the lists finding ([[L24]]) I wrote a helper
+that reads each caller list once — and sized its snapshot with `new T[count]` before reading
+any element. A list claiming `int.MaxValue` elements now threw `OutOfMemoryException` in calls
+that had allocated nothing before. My own plan cites the store's rule against exactly this
+(FR-7b rule 9: an absurd `Count` must never surface "as an `OutOfMemoryException` at the
+snapshot allocation"). I held it as a rule about the store rather than about reading an
+untrusted `Count`, and wrote the opposite into new code while fixing something else. Round 2,
+run against the local commit before anything was pushed, caught it — which is the half of
+[[L19]] that did work.
+
+*Waiting, as a subagent.* [[L21]] notes that a subagent resumed by message runs in the
+background while one started fresh blocks. I resumed the round-1 agent by message to reuse its
+harness, then ended my turn to wait as the protocol says — and the harness required a
+hand-back, so the orchestrator received a status report in place of a finished phase. For
+round 3 I started a fresh agent and pointed it at the earlier agent's scratch files, and the
+call simply returned when it was done. When I am the subagent and need the result before I can
+continue, the fresh, blocking call is the one that lets me wait.
+
+→ Rule: [[L19]], [[L21]]; the issue-agent protocol ("If you are waiting on a subagent, end your
+turn") does not say that ending a turn hands back — proposed for a correction there.

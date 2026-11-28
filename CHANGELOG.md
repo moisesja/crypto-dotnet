@@ -93,8 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including `default(ArraySegment<T>)`, whose enumerator throws — a negative `Count` is an
   `ArgumentException` naming the parameter, and `DeriveProof` encodes exactly the indices it
   range-checked. Memory is allocated as elements arrive, not from the `Count` a list claims.
-  Lists whose `Count`, indexer and enumerator agree, which is every ordinary collection, behave
-  as before; a list whose indexer and enumerator disagree is now read through its indexer. Without this, removing the two guards above would have let a
+  Lists whose `Count`, indexer and enumerator agree, which is every ordinary collection, give
+  the same results and the same exceptions as before, at the cost of one transient copy of the
+  list's references per call; a list whose indexer and enumerator disagree is now read through
+  its indexer. Without this, removing the two guards above would have let a
   list reporting `Count == 0` reach the encoder and leak `InvalidOperationException` or
   `NullReferenceException`. (#33)
 
