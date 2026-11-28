@@ -629,6 +629,132 @@ public class BbsEmptyShapesTests
         shifting.Enumerations.Should().Be(0);
     }
 
+    // Adversarial pass, round 2 (R2-2): "read once" was pinned for Sign's messages and
+    // DeriveProof's indices only. This pins it for all six list parameters, by counting.
+    [Fact]
+    public void EveryListParameter_IsReadExactlyOnce_ByIndex()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var eight = MessagesOf(8);
+        var signature = Bbs.Sign(key.PrivateKey, eight, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, eight, [1, 6], PresentationHeader, Header);
+
+        ScriptedList<byte[]> Messages(IReadOnlyList<byte[]> source) => new([source.Count], i => source[i], [.. source]);
+        ScriptedList<int> Indices(params int[] source) => new([source.Length], i => source[i], source);
+
+        var signed = Messages(eight);
+        Bbs.Sign(key.PrivateKey, signed, Header).Should().Equal(signature);
+        var verified = Messages(eight);
+        Bbs.Verify(key.PublicKey, signature, verified, Header).Should().BeTrue();
+        var proved = Messages(eight);
+        var disclosed = Indices(1, 6);
+        var derived = Bbs.DeriveProof(key.PublicKey, signature, proved, disclosed, PresentationHeader, Header);
+        Bbs.VerifyProof(key.PublicKey, derived, [eight[1], eight[6]], [1, 6], PresentationHeader, Header).Should().BeTrue();
+        var revealedMessages = Messages([eight[1], eight[6]]);
+        var revealedIndices = Indices(1, 6);
+        Bbs.VerifyProof(key.PublicKey, proof, revealedMessages, revealedIndices, PresentationHeader, Header).Should().BeTrue();
+
+        foreach (var (list, elements, name) in new (ScriptedList<byte[]>, int, string)[]
+                 {
+                     (signed, 8, "Sign messages"), (verified, 8, "Verify messages"),
+                     (proved, 8, "DeriveProof messages"), (revealedMessages, 2, "VerifyProof revealedMessages"),
+                 })
+        {
+            list.CountReads.Should().Be(1, name);
+            list.ElementReads.Should().Be(elements, name);
+            list.Enumerations.Should().Be(0, name);
+        }
+
+        foreach (var (list, name) in new[] { (disclosed, "DeriveProof revealedIndices"), (revealedIndices, "VerifyProof revealedIndices") })
+        {
+            list.CountReads.Should().Be(1, name);
+            list.ElementReads.Should().Be(2, name);
+            list.Enumerations.Should().Be(0, name);
+        }
+    }
+
+    [Fact]
+    public void AListThatShrinksAfterItsFirstRead_IsUsedAsFirstRead_InVerifyDeriveProofAndVerifyProof()
+    {
+        // The Sign case is AListWhoseCountChangesBetweenReads_IsReadOnce. Eight messages, so a
+        // proof buffer sized from a second read of Count (zero) would be too small.
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var eight = MessagesOf(8);
+        var signature = Bbs.Sign(key.PrivateKey, eight, Header);
+        ScriptedList<byte[]> Shrinking(IReadOnlyList<byte[]> source) => new([source.Count, 0], i => source[i], []);
+
+        Bbs.Verify(key.PublicKey, signature, Shrinking(eight), Header)
+            .Should().BeTrue("the eight messages of the first read are what is verified");
+
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, Shrinking(eight), NothingRevealed, PresentationHeader, Header);
+        proof.Should().HaveCount(ProofFloor + ScalarSize * 8);
+        Bbs.VerifyProof(key.PublicKey, proof, NoMessages, NothingRevealed, PresentationHeader, Header).Should().BeTrue();
+
+        var revealing = Bbs.DeriveProof(key.PublicKey, signature, eight, [2, 5], PresentationHeader, Header);
+        Bbs.VerifyProof(
+                key.PublicKey, revealing, Shrinking([eight[2], eight[5]]),
+                new ScriptedList<int>([2, 0], i => i == 0 ? 2 : 5, []), PresentationHeader, Header)
+            .Should().BeTrue("the two messages and two indices of the first read are what is verified");
+    }
+
+    // Adversarial pass, round 2 (R2-1): the first version of the single read allocated its
+    // snapshot from Count before reading any element, so a list claiming two billion elements
+    // cost gigabytes, or OutOfMemoryException, in calls that used to allocate nothing. Memory now
+    // follows the elements actually delivered.
+    [Fact]
+    public void AListClaimingAnAbsurdCount_CostsNoMoreThanTheElementsItDelivers()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var signature = Bbs.Sign(key.PrivateKey, NoMessages, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, NoMessages, NothingRevealed, PresentationHeader, Header);
+        var refusal = new InvalidOperationException("this list has no elements to give");
+        IReadOnlyList<byte[]> Messages() => new ScriptedList<byte[]>([int.MaxValue], _ => throw refusal, []);
+        IReadOnlyList<int> Indices() => new ScriptedList<int>([int.MaxValue], _ => throw refusal, []);
+
+        var calls = new (string Name, Action Call)[]
+        {
+            ("Sign", () => Bbs.Sign(key.PrivateKey, Messages(), Header)),
+            ("Verify", () => Bbs.Verify(key.PublicKey, signature, Messages(), Header)),
+            ("DeriveProof messages", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), NothingRevealed, PresentationHeader, Header)),
+            ("DeriveProof revealedIndices", () => Bbs.DeriveProof(key.PublicKey, signature, NoMessages, Indices(), PresentationHeader, Header)),
+            ("VerifyProof revealedMessages", () => Bbs.VerifyProof(key.PublicKey, proof, Messages(), NothingRevealed, PresentationHeader, Header)),
+            ("VerifyProof revealedIndices", () => Bbs.VerifyProof(key.PublicKey, proof, NoMessages, Indices(), PresentationHeader, Header)),
+        };
+
+        foreach (var (name, call) in calls)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            call.Should().Throw<InvalidOperationException>(name).Which.Should().BeSameAs(refusal, name);
+            (GC.GetAllocatedBytesForCurrentThread() - before).Should().BeLessThan(1024 * 1024,
+                $"{name}: the list delivered nothing, whatever its Count claimed");
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(100)]
+    [InlineData(1000)]
+    public void AListReadThroughItsIndexer_IsTheSameListAtEverySize(int messageCount)
+    {
+        // The snapshot grows as elements arrive; these sizes sit on and around its growth steps.
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var messages = MessagesOf(messageCount);
+        var viaIndexer = new ScriptedList<byte[]>([messageCount], i => messages[i], []);
+
+        var signature = Bbs.Sign(key.PrivateKey, viaIndexer, Header);
+
+        signature.Should().Equal(Bbs.Sign(key.PrivateKey, messages, Header), "same messages, same order, same count");
+        viaIndexer.ElementReads.Should().Be(messageCount);
+        Bbs.Verify(key.PublicKey, signature, new ScriptedList<byte[]>([messageCount], i => messages[i], []), Header)
+            .Should().BeTrue();
+    }
+
     [Fact]
     public void AListReportingANegativeCount_IsAParameterNamedFault()
     {

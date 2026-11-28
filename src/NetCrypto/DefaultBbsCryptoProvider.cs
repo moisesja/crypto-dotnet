@@ -29,6 +29,9 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     private const int ProofScalarSize = 32;
     private const int ProofScalarSlack = 8;          // covers the 4 fixed scalars + margin
 
+    // First allocation of ReadOnce's snapshot; it doubles from here as elements arrive.
+    private const int ReadOnceInitialCapacity = 16;
+
     private static readonly bool NativeAvailable;
     private static readonly Exception? NativeLoadError;
 
@@ -98,6 +101,12 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// <see cref="InvalidOperationException"/> where NFR-3 promises a parameter-named fault. The
     /// enumerator is never used. An exception the list's own <c>Count</c> or indexer throws is
     /// the caller's code failing and propagates unchanged.
+    /// <para>
+    /// <c>Count</c> is a claim, so it bounds the loop but does not size the allocation: the
+    /// snapshot starts small and doubles as elements actually arrive, up to exactly
+    /// <c>Count</c>. A list that claims two billion elements and delivers none costs sixteen
+    /// slots, not gigabytes or an <see cref="OutOfMemoryException"/>.
+    /// </para>
     /// </remarks>
     private static T[] ReadOnce<T>(IReadOnlyList<T> list, string paramName)
     {
@@ -107,9 +116,16 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (count == 0)
             return [];
 
-        var snapshot = new T[count];
+        var snapshot = new T[Math.Min(count, ReadOnceInitialCapacity)];
         for (var i = 0; i < count; i++)
+        {
+            // Full, and the list has more to give: double, never past Count. The long keeps the
+            // doubling from overflowing; the final length is exactly Count.
+            if (i == snapshot.Length)
+                Array.Resize(ref snapshot, (int)Math.Min(2L * snapshot.Length, count));
             snapshot[i] = list[i];
+        }
+
         return snapshot;
     }
 

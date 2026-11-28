@@ -514,7 +514,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // as a read-only span, but the array behind a span can be written to through
         // MemoryMarshal just as the array behind a ReadOnlyMemory can be recovered. Verifying
         // against the buffer the provider was handed would check its rewrite, not the request —
-        // and over an empty message list the header is the whole signed statement.
+        // and over an empty message list the header is the whole signed statement. This stops a
+        // provider that writes to what it was handed; it cannot stop one that does address
+        // arithmetic from there to this method's own snapshot (FR-7b rule 11).
         var providerHeader = (byte[])header.Clone();
 
         var bbs = _bbsProvider

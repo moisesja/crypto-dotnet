@@ -92,8 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enumerator. A list that reports no elements is empty whatever its enumerator would yield —
   including `default(ArraySegment<T>)`, whose enumerator throws — a negative `Count` is an
   `ArgumentException` naming the parameter, and `DeriveProof` encodes exactly the indices it
-  range-checked. Lists whose `Count`, indexer and enumerator agree, which is every ordinary
-  collection, behave as before. Without this, removing the two guards above would have let a
+  range-checked. Memory is allocated as elements arrive, not from the `Count` a list claims.
+  Lists whose `Count`, indexer and enumerator agree, which is every ordinary collection, behave
+  as before; a list whose indexer and enumerator disagree is now read through its indexer. Without this, removing the two guards above would have let a
   list reporting `Count == 0` reach the encoder and leak `InvalidOperationException` or
   `NullReferenceException`. (#33)
 
@@ -115,8 +116,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now gets a copy of the header, as it already did of the messages, so such a signature is
   rejected as `Unavailable`. This was reachable with any message count since 1.6.0; with the
   empty message list above, the header is the whole signed statement. The defense covers a
-  provider that writes to the buffers it is handed, not one that reaches other memory through
-  unverifiable code. (#33)
+  provider that writes to the buffers it is handed, and nothing more: one that does address
+  arithmetic to reach memory it was not handed (`Unsafe.Subtract` from that buffer is enough —
+  no `unsafe` keyword) can still reach the store's own copy, and no managed library can stop
+  that. An injected provider is trusted not to. (#33)
 
 ## [1.7.1] - 2026-08-20
 
