@@ -761,7 +761,8 @@ count 1, 2, 15, 17; only the first candidate tried; the last skipped; last valid
 `Generate` drawing 32 bytes; `Generate` drawing twice; an unbounded loop; a swallowed failure
 returning a fixed key, and returning null; the draw outside the `try`; no `finally`; a shared
 static scratch; a 1024-byte buffer accepted; only 512 bytes cleared; candidates quoted in the
-message, and in `Data`. All 24 fail a committed test.
+message, and in `Data`. All 23 fail a committed test. (The commit message of `69c2b63` says 24;
+23 is the count.)
 
 ### Mutants known to survive the final suite
 
