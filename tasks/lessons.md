@@ -581,3 +581,42 @@ continue, the fresh, blocking call is the one that lets me wait.
 
 → Rule: [[L19]], [[L21]]; the issue-agent protocol ("If you are waiting on a subagent, end your
 turn") does not say that ending a turn hands back — proposed for a correction there.
+
+## L28 — "Same results, same exceptions" is not "same behavior": compare the work done before a rejection
+
+PR #45 review, issue #33. The single read of [[L24]] copied each caller list and validated it
+afterwards. Three adversarial rounds compared it with the code before it — exception type,
+`ParamName`, message text, signatures byte for byte across nine container kinds — and found the
+outcomes identical. Round 3 even measured allocation, on *valid* input, and I answered by
+narrowing a CHANGELOG sentence to "same results and exceptions, one transient copy". The
+reviewer measured the other path: a 100,000-element list whose first message is `null` had cost
+one read and 1 KB, and now cost 100,000 reads and 1.8 MB. Validation had moved from "as each
+element is read" to "after all of them", and nothing I compared could see that, because every
+comparison was of what came out, never of what was done to get there.
+
+Two things went wrong, and the second is the one to keep. The first: an equivalence check has
+axes — outcome, order of faults, reads, bytes, time — and I checked the first two and called
+it "behaves as before". The second: when round 3 handed me a cost, I treated it as a claim to
+narrow. The protocol's convergence rule says to narrow a claim when only more test machinery
+could support it; it does not say to narrow a claim when a small change to `src/` would make
+it true again. I applied the rule that ends rounds to a finding that deserved a fix.
+
+The repair then took two tries, each instructive. Checking indices before the messages are
+read means checking them against a message count that is still only a claim, so the flag array
+`DeriveProof` had always used would be sized from a claim again ([[L27]]). I replaced it with
+a hash set — and round 4 drove the set quadratic with indices chosen to collide, and showed it
+costing fifty-odd bytes an index. The version that held keeps the flags while they are harmless
+if the claim is false (1 MiB) and uses a sorted set beyond. What finally made the code stable
+was writing its four rules down in one place — read once; check each element as it is read;
+no allocation sized from a claim; the caller's own exceptions pass through — and deriving both
+the code and the tests from that list, instead of adding each property as a patch on the last.
+
+When replacing how input is read, write the invariants first, and when comparing with the old
+code, measure reads and bytes on the *rejecting* inputs — first element bad, last element bad —
+as well as outcomes on the accepted ones.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) step 2
+("validate … *before* the call"). It says nothing about preserving *when* a check fires
+relative to reading the input — proposed for promotion, with "measure work before rejection
+against the previous code". The issue-agent protocol's convergence rule could say that
+narrowing is for claims, not for regressions a small fix removes. See [[L2]], [[L19]], [[L23]].

@@ -474,9 +474,11 @@ Source changes, all of them:
 - `DefaultBbsCryptoProvider.Sign` / `DeriveProof`: the two `Count == 0` guards are gone.
 - `CapableInMemoryKeyStore.SignBbsAsync`: `count <= 0` → `count < 0`; **the provider now gets its
   own copy of the header** (adversarial finding F1).
-- `DefaultBbsCryptoProvider.ReadOnce<T>`: **every caller list is read once** — `Count` once, each
-  element once by index, never the enumerator — in all four operations (adversarial finding F2),
-  allocating as elements arrive rather than from the claimed `Count` (round 2, R2-1).
+- `DefaultBbsCryptoProvider`: **every caller list is read once** — `Count` once, each element
+  once by index, never the enumerator — in all four operations (adversarial finding F2),
+  allocating as elements arrive rather than from the claimed `Count` (round 2, R2-1), and
+  **checking each element as it is read** (PR #45 review; see "Phase 3" below). The helper
+  `ReadOnce<T>` of the first version became `ReadCount`, `ReadMessages`, `ReadIndices`, `Append`.
 - XML docs on `IBbsCryptoProvider`, `ICapableKeyStore.SignBbsAsync`, `KeyBbsSignRequest.Messages`.
 
 Not changed, checked with `git diff 3d17470 HEAD`: anything under `native/` (0 lines),
@@ -518,7 +520,7 @@ cargo 1.95.0, Node 24.18.0.
 |---|---|---|
 | Native build and tests (unchanged crate, run for parity) | `cargo build --release --locked && cargo test --release --locked` | ok; 3 passed |
 | Build, warnings as errors | `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
-| Suite, native present | `dotnet test NetCrypto.sln -c Release --no-build --filter "Category!=BbsAbsent"` | 1466 + 21 passed (baseline 1375 + 21) |
+| Suite, native present | `dotnet test NetCrypto.sln -c Release --no-build --filter "Category!=BbsAbsent"` | 1466 + 21 passed at the Phase 2 head, 1494 + 21 after Phase 3 (baseline 1375 + 21) |
 | Suite, BBS absent (native library moved out of the test output, in place) | `… --filter "Category!=NativeFFI"` | 1339 + 21 passed |
 | Every sample, native present | the workflow's loop, no arguments | 11 of 11 exit 0 |
 | BBS sample and CapableKeyStore sample, BBS absent | no arguments | both exit 0 |
@@ -690,6 +692,95 @@ Beyond the five items of §2.10, which the orchestrator is filing:
 Item 1 I reproduced myself against the native library. Item 9 was executed by the round-3
 subagent against both builds. Items 2–6 are as the round-1 subagent reported them from its
 harness; I did not re-run them.
+
+### Phase 3, round 1 — external review `6099192006` of `b87ab83` (PR #45)
+
+One change requested, one non-blocking note. No inline or issue comments.
+
+**[P2] "Preserve fail-fast validation while taking the snapshot" — reproduced, real, fixed.**
+The single read copied a list in full and validated afterwards. Measured with one harness built
+against base `3d17470`, the reviewed head and the fix, consistent 100,000-element counting lists
+(element reads / bytes allocated on the calling thread, after a warm-up call):
+
+| Input | Base `3d17470` | Reviewed `b87ab83` | Fix |
+|---|---|---|---|
+| `Sign`: first message `null` | 1 read / 1,016 B | 100,000 / 1,849,800 B | 1 / 1,168 B |
+| `Verify`: first message `null` | 1 / 1,104 B | 100,000 / 1,849,888 B | 1 / 1,256 B |
+| `Sign`: sixth message `null` | 6 / 1,016 B | 100,000 / 1,849,800 B | 6 / 1,168 B |
+| `VerifyProof`: first revealed message `null` | 1 / 1,168 B | 100,000 / 1,849,952 B | 1 / 1,320 B |
+| `DeriveProof`: 1 message, 100,000 indices, first is −1 | 0 messages, 1 index / 984 B | 1, 100,000 / 925,528 B | 0, 1 / 1,288 B |
+| `DeriveProof`: same, every index 0 (repeat at the second) | 0, 2 / 920 B | 1, 100,000 / 928,200 B | 0, 2 / 1,256 B |
+| `DeriveProof`: 100,000 messages, indices `[-1]` | 0, 1 / 101,016 B | 100,000, 1 / 1,949,784 B | 0, 1 / 1,272 B |
+| `DeriveProof`: 100,000 messages (first `null`), indices `[0]` | 1, 1 / 101,216 B | 100,000, 1 / 1,949,984 B | 1, 1 / 101,352 B |
+| `DeriveProof`: 100,000 messages (first `null`), 100,000 valid indices | 1, 100,000 / 101,184 B | 100,000, 100,000 / 2,874,480 B | 1, 100,000 / 1,025,848 B |
+| Valid: `Sign` 100 messages | 1,008 B | 2,784 B | 2,784 B |
+| Valid: `DeriveProof` 100 messages, reveal 50 | 7,296 B | 9,472 B | 9,472 B |
+
+My numbers for the review's two rows differ from its (552 B and 744 B at base) by harness
+overhead; the shape is the same. Reads before rejection now equal base in every row. What
+remains above base is the snapshot itself: elements that were read and passed must be kept
+(last row of the invalid group: 100,000 valid indices read before the message fault), and valid
+input pays one copy of each list, as at the reviewed head.
+
+The fix (`ReadMessages`, `ReadIndices`): each element is checked at the read that delivers it,
+before the snapshot grows for the next. `DeriveProof` reads the message *count*, then the
+indices, then the messages, so a bad index is still reported before any message is read, as at
+base. Fifteen new test cases failed against `b87ab83` with "found 100000".
+
+Checking indices first means checking them against a message count that is still only a claim,
+which reopened round 2's question for the structure that spots repeats. It took two tries:
+
+1. *A `HashSet<int>` above 1,024 messages.* Round 4 (below) made it quadratic with indices
+   chosen to collide (0.5–0.7 s per call when the message list claims 2^31 elements) and
+   measured about 57 bytes per index.
+2. *What shipped:* one flag per message — what `DeriveProof` always allocated — while that is
+   harmless if the claim is false (up to 1,048,576 messages, 1 MiB, allocated when the first
+   index passes its range check), and a `SortedSet<int>` above, which grows with the indices
+   delivered and has no hash. The colliding input now takes 28 ms, the same as ascending input.
+
+**Kept, and re-proven:** the three guards stay removed; single read; allocation follows
+delivery; the header copy. 31 mutants of `src/` at the final code were each killed by at least
+one test — the guard, buffer, header-copy, single-read and allocation mutants of Phase 2 again,
+plus: validation moved after the read (messages; indices), index validation skipped, messages
+read before indices, flags never set, the set's answer ignored or inverted, the flags' answer
+inverted, both range checks off by one, flags sized from any claimed count, the flag threshold
+doubled. Behaviorally equivalent and surviving: always using the
+set; threshold `<` for `<=`; the null check placed after the store; growing by `2·len − 1`.
+
+**Adversarial round 4** (fresh blocking subagent, 11 minutes, against the first try `a196445`;
+attacks 1–4 of 5 reached): one harness built against the fix, the reviewed head and base.
+Nothing broke single read, fail-fast, equivalence or exception pass-through: 3,720 output lines
+per build over five container kinds differ from base only in the 151 intended empty-list rows;
+110 read-count rows at 100,000 elements never exceed base; 94 inconsistent-list rows show Count
+read once and no element read twice; proofs verify across all three builds. Its findings were
+the two about the hash set above (fixed by try 2), plus two notes: with the newly accepted
+empty `revealedIndices`, a `null` message is found by reading up to it where base refused the
+empty list outright (intended); and a `null` found late costs the snapshot built so far, about
+16 bytes per element already read (inherent to reading once).
+
+**Adversarial round 5** (fresh blocking subagent, against try 2 at `32d4909`; it overran its
+box on a bug in its own harness): 4,358 lines of the round-4 harness re-run with 0 differing
+outcomes; 39,000 random index lists against an independent oracle, 0 mismatches; the switch
+between flags and set observed at exactly 1,048,576 / 1,048,577; the round-4 colliding inputs
+down from ~480–700 ms to ~3 ms. No claim falsified. It pointed out that two tests' allocation
+ceilings no longer separated constant from per-message cost and that no test pinned "small
+above the threshold": the ceilings are now 32 KiB plus the flags a test names, per side of the
+threshold, with a warm-up call before each measurement, and doubling the threshold fails a
+test. Not reached in round 5: insertion orders other than those of round 4 against the sorted
+set (a balanced tree; not measured), and real proofs above 1,048,576 messages.
+
+**Non-blocking note — the unrelated commit `db6d37f` and the size of the notes: declined, with
+the reason, and left to the owner.** `db6d37f` (lessons L18–L23 from #32) is on this branch at
+the instruction of the session coordinating this run: it could not go into #37 after that head
+was approved. L24–L28 here are numbered after it and cite L19, L21 and L23, so taking it out
+means rewriting the history of a reviewed branch. It touches only `tasks/lessons.md` and is its
+own commit. The plan file and lessons are what `AGENTS.md` (Task Management 5–6) asks every
+change to carry. If the owner wants `db6d37f` split out, it is one rebase before merge.
+
+Gates on the final head (macOS arm64): build 0 warnings; 1,494 + 21 with the native library;
+1,339 + 21 with BBS absent; 11 of 11 samples exit 0, and the BBS and CapableKeyStore samples
+with BBS absent; API coverage OK; `cargo test` ok; `npm test` in `tools/bbs-cross-check`
+passes in both directions.
 
 ### Not verified
 
