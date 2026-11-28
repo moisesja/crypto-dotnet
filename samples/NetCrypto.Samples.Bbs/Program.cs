@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NetCrypto;
 
 // ============================================================
@@ -9,6 +10,23 @@ using NetCrypto;
 // messages; the verifier learns nothing about the hidden ones and
 // never sees the original signature. This is the building block of
 // selective-disclosure verifiable credentials.
+
+// Optional switch, used only by the development cross-check in
+// tools/bbs-cross-check: `--interop-output <file>` additionally writes
+// the PUBLIC artifacts of section 9 (public key, headers, messages,
+// signatures, proofs — never a private key) to <file> as JSON, so a
+// second BBS implementation can verify them. Without the switch the
+// sample behaves exactly as before and writes nothing.
+string? interopOutput = null;
+if (args.Length == 2 && args[0] == "--interop-output")
+{
+    interopOutput = args[1];
+}
+else if (args.Length != 0)
+{
+    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file>]");
+    return 2;
+}
 
 // IBbsCryptoProvider is the stable interface; DefaultBbsCryptoProvider
 // implements the BLS12-381-SHA-256 ciphersuite via a native library
@@ -53,6 +71,8 @@ if (!bbs.IsAvailable)
         Console.WriteLine($"  InnerException present (original load error): {ex.InnerException is not null}");
         Check(ex.InnerException is not null, "InnerException carries the native load failure");
     }
+    if (interopOutput is not null)
+        Console.WriteLine("  --interop-output: nothing written, BBS is unavailable on this host.");
     Console.WriteLine();
     Console.WriteLine("Done! BBS-absent mode handled gracefully (exit 0 — this is supported).");
     return 0; // Not a failure: applications are expected to run like this.
@@ -186,6 +206,103 @@ Check(!bbs.VerifyProof(keyPair.PublicKey, boundProof, revealedMessages, revealed
     "VerifyProof fails when the header differs from the one bound at derive time");
 Console.WriteLine("  Header is committed by both Verify and the derived proof.");
 Console.WriteLine();
+
+// -------------------------------------------------------
+// 9. The empty shapes — sign NO message, reveal NO message
+// -------------------------------------------------------
+// Both lists are optional in the BBS scheme, and the W3C bbs-2023
+// cryptosuite needs both. It signs only the NON-mandatory statements
+// as messages and binds the mandatory ones through the header, so:
+//
+//   - a credential whose every statement is mandatory signs an EMPTY
+//     message list: the signature covers the header alone;
+//   - a holder who shows only the mandatory statements reveals NO
+//     message: the revealed-index list is empty.
+Console.WriteLine("=== 9. Header-only signature, and a proof that reveals nothing ===");
+
+var noMessages = new List<byte[]>();
+var nothingRevealed = new List<int>();
+var mandatoryOnlyHeader = "bbs-2023:proofHash||mandatoryHash"u8.ToArray();
+
+// (a) Sign zero messages. Still one 80-byte signature; it verifies
+// only with an empty list and the same header. "No messages" is not
+// "one empty message".
+var headerOnlySig = bbs.Sign(keyPair.PrivateKey, noMessages, mandatoryOnlyHeader);
+Console.WriteLine($"  Signed 0 messages -> signature of {headerOnlySig.Length} bytes");
+Check(headerOnlySig.Length == 80, "a signature over no messages is still 80 bytes");
+Check(bbs.Verify(keyPair.PublicKey, headerOnlySig, noMessages, mandatoryOnlyHeader),
+    "Verify succeeds for no messages and the header that was signed");
+Check(!bbs.Verify(keyPair.PublicKey, headerOnlySig, new List<byte[]> { Array.Empty<byte>() }, mandatoryOnlyHeader),
+    "Verify fails for one empty message: that is a different signed list");
+Check(!bbs.Verify(keyPair.PublicKey, headerOnlySig, noMessages, "another-header"u8.ToArray()),
+    "Verify fails for another header: the header is all this signature covers");
+
+// (b) Derive a proof that reveals nothing, over the three messages of
+// section 8. DeriveProof does NOT check the signature, and with nothing
+// revealed no disclosed message can expose a mismatch either — so a
+// holder calls Verify first (done in section 8) and the verifier's
+// VerifyProof is the real gate.
+var hiddenProof = bbs.DeriveProof(
+    keyPair.PublicKey, boundSig, messages, nothingRevealed, nonce, header);
+Console.WriteLine($"  Proof revealing none of {messages.Count} messages: {hiddenProof.Length} bytes");
+// 272 bytes plus 32 for every message that stays hidden. The length
+// therefore tells a verifier HOW MANY messages were signed.
+Check(hiddenProof.Length == 272 + 32 * messages.Count,
+    "a proof is 272 bytes plus 32 per hidden message, so it is largest when nothing is revealed");
+Check(bbs.VerifyProof(keyPair.PublicKey, hiddenProof, noMessages, nothingRevealed, nonce, header),
+    "VerifyProof succeeds with no revealed messages and no indices");
+Check(!bbs.VerifyProof(keyPair.PublicKey, hiddenProof, noMessages, nothingRevealed, "another-challenge"u8.ToArray(), header),
+    "VerifyProof fails for another presentation header");
+Check(!bbs.VerifyProof(keyPair.PublicKey, hiddenProof, new List<byte[]> { messages[0] }, new List<int> { 0 }, nonce, header),
+    "VerifyProof fails when a message is claimed that the proof does not disclose");
+
+// (c) Both at once: a proof over a signature that covers no message.
+var mandatoryOnlyProof = bbs.DeriveProof(
+    keyPair.PublicKey, headerOnlySig, noMessages, nothingRevealed, nonce, mandatoryOnlyHeader);
+Check(mandatoryOnlyProof.Length == 272, "with no messages at all the proof is the 272-byte minimum");
+Check(bbs.VerifyProof(keyPair.PublicKey, mandatoryOnlyProof, noMessages, nothingRevealed, nonce, mandatoryOnlyHeader),
+    "VerifyProof succeeds for a proof over a header-only signature");
+
+// What a verifier has learned from (b) or (c): the prover knew a valid
+// signature by this key over THIS HEADER and some list of that many
+// messages, made for THIS presentation header. Nothing about what the
+// messages say, and nothing about who is presenting. With an empty
+// header as well, that is only "this key signed something" — so put
+// what must be checked into the header, as bbs-2023 does.
+Console.WriteLine("  A proof that reveals nothing vouches for the header, not for any message.");
+Console.WriteLine();
+
+if (interopOutput is not null)
+{
+    // The same three shapes once more, with no header and no presentation
+    // header added, for the cross-check. Public values only.
+    var bareSig = bbs.Sign(keyPair.PrivateKey, noMessages);
+    var bareProof = bbs.DeriveProof(keyPair.PublicKey, bareSig, noMessages, nothingRevealed, ReadOnlySpan<byte>.Empty);
+
+    static object Shape(string name, List<byte[]> msgs, byte[] hdr, byte[] ph, byte[] sig, byte[] prf) => new
+    {
+        name,
+        messages = msgs.Select(Convert.ToHexStringLower).ToArray(),
+        header = Convert.ToHexStringLower(hdr),
+        presentationHeader = Convert.ToHexStringLower(ph),
+        signature = Convert.ToHexStringLower(sig),
+        proofRevealingNothing = Convert.ToHexStringLower(prf),
+    };
+
+    var artifacts = new
+    {
+        publicKey = Convert.ToHexStringLower(keyPair.PublicKey),
+        cases = new[]
+        {
+            Shape("zero messages, header, presentation header", noMessages, mandatoryOnlyHeader, nonce, headerOnlySig, mandatoryOnlyProof),
+            Shape("zero messages, no header, no presentation header", noMessages, [], [], bareSig, bareProof),
+            Shape("three messages, nothing revealed", messages, header, nonce, boundSig, hiddenProof),
+        },
+    };
+    File.WriteAllText(interopOutput, JsonSerializer.Serialize(artifacts, new JsonSerializerOptions { WriteIndented = true }));
+    Console.WriteLine($"  --interop-output: wrote {artifacts.cases.Length} public artifact sets to {interopOutput}");
+    Console.WriteLine();
+}
 
 Console.WriteLine("Done! All BBS examples completed successfully.");
 return 0;

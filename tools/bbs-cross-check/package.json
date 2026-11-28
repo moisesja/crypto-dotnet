@@ -1,0 +1,17 @@
+{
+  "name": "netcrypto-bbs-cross-check",
+  "private": true,
+  "description": "Development-only cross-check of NetCrypto's BBS shapes that draft-irtf-cfrg-bbs-signatures-10 has no fixture for, against a second implementation. Not part of the build, the tests, CI or the NuGet package.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node cross-check.mjs check",
+    "check:vectors": "node cross-check.mjs check --no-dotnet",
+    "generate": "node cross-check.mjs generate"
+  },
+  "dependencies": {
+    "@digitalbazaar/bbs-signatures": "3.1.0"
+  }
+}

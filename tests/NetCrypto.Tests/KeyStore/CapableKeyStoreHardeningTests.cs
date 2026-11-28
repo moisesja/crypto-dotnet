@@ -1070,6 +1070,12 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
 
     internal Action<IReadOnlyList<byte[]>>? BeforeSign { get; set; }
 
+    /// <summary>When set, the real provider signs this list instead of the one it was handed.</summary>
+    internal Func<IReadOnlyList<byte[]>, IReadOnlyList<byte[]>>? SignsInstead { get; set; }
+
+    /// <summary>The message count of the most recent <see cref="Sign"/> call.</summary>
+    internal int? LastSignMessageCount { get; private set; }
+
     /// <summary>Returned instead of a real verification result, when set — a provider lying in both halves.</summary>
     internal Func<bool>? VerifyReturns { get; set; }
 
@@ -1084,8 +1090,11 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
     public byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)
     {
         SignCalls++;
+        LastSignMessageCount = messages.Count;
         BeforeSign?.Invoke(messages);
-        return SignReturns is { } producer ? producer() : _inner.Sign(privateKey, messages, header);
+        if (SignReturns is { } producer)
+            return producer();
+        return _inner.Sign(privateKey, SignsInstead?.Invoke(messages) ?? messages, header);
     }
 
     public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> signature, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)

@@ -446,6 +446,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // (it may lie in either direction), the snapshot allocates from it, and MaxInputBytes
         // cannot help because a count of zero-byte messages stays "within" any byte bound — an
         // absurd Count must fail here, never as an OutOfMemoryException at the allocation.
+        // Zero is not absurd: an empty message set is valid BBS input (draft-10 §3.5.1), signed
+        // over the header alone, and takes the same path as any other request from here on.
         int count;
         try
         {
@@ -457,8 +459,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} has an unreadable Count property.",
                 nameof(request), ex);
         }
-        if (count <= 0)
-            throw new ArgumentException("A BBS signature requires at least one message.", nameof(request));
+        if (count < 0)
+            throw new ArgumentException(
+                $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} reports a negative Count ({count}).",
+                nameof(request));
         if (count > MaxBbsMessageCount)
             throw new ArgumentException(
                 $"A BBS signature covers at most {MaxBbsMessageCount} messages in this store, got {count}.",

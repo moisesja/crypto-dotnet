@@ -86,8 +86,9 @@ public sealed record KeySignRequest(
 /// Plain BLS signing is never accepted here, and is never advertised as BBS.
 /// </param>
 /// <param name="Messages">
-/// The ordered set of messages to sign. Must contain at least one message; order is part of
-/// what is signed.
+/// The ordered set of messages to sign; order is part of what is signed. May be empty, in which
+/// case the signature covers <paramref name="Header"/> alone — every store that advertises
+/// <see cref="KeyStoreOperation.BbsSign"/> must accept that. Must not be <c>null</c>.
 /// </param>
 /// <param name="Header">
 /// The BBS signature <c>header</c>, fixed by the signer and bound into the signature — the

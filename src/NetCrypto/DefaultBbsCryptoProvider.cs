@@ -102,8 +102,10 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
 
         if (privateKey.Length != SecretKeySize)
             throw new ArgumentException($"BBS+ secret key must be {SecretKeySize} bytes.", nameof(privateKey));
-        if (messages.Count == 0)
-            throw new ArgumentException("At least one message is required.", nameof(messages));
+
+        // An empty message list is valid input (draft-10 §3.5.1: messages is OPTIONAL and
+        // defaults to the empty array): the signature then covers the header alone. It is
+        // encoded as a count of zero, which the FFI hands to zkryptium as "no messages".
 
         // Derive the public key from the secret key
         Span<byte> pk = stackalloc byte[PublicKeySize];
@@ -167,13 +169,16 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
             throw new ArgumentException($"BBS+ public key must be {PublicKeySize} bytes.", nameof(publicKey));
         if (signature.Length != SignatureSize)
             throw new ArgumentException($"BBS+ signature must be {SignatureSize} bytes.", nameof(signature));
-        if (revealedIndices.Count == 0)
-            throw new ArgumentException("At least one revealed index is required.", nameof(revealedIndices));
+        // An empty revealed set is valid input (draft-10 §3.5.3: disclosed_indexes is OPTIONAL
+        // and defaults to the empty array), over zero or more messages: the proof then discloses
+        // no message and is the largest proof for that message count.
+        //
         // Validate indices on the managed side so a bad index raises a clear argument exception
         // rather than being cast to a huge uint at the FFI boundary and surfacing as an opaque
         // CryptographicException (NFR-3); it also keeps invalid indices from depending on
         // third-party checks inside the native library. Draft-10 proof_gen requires the
         // disclosed indexes to be distinct, so duplicates are rejected rather than forwarded.
+        // With zero messages every index is out of range, so only the empty set passes.
         var seen = new bool[messages.Count];
         foreach (var index in revealedIndices)
         {
@@ -189,8 +194,9 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         var encodedIndices = ZkryptiumNative.EncodeIndices(revealedIndices);
 
         // Allocate off the total message count with slack: an upper bound for the proof
-        // size under any reveal pattern (undisclosed <= messages.Count). The FFI writes
-        // the actual length into proofLen.
+        // size under any reveal pattern (undisclosed <= messages.Count; the two are equal
+        // when nothing is revealed, which is the largest proof). The FFI writes the actual
+        // length into proofLen.
         var proofBufSize = ProofPointOverhead + ProofScalarSize * (messages.Count + ProofScalarSlack);
         var proofBuf = new byte[proofBufSize];
 
