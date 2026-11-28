@@ -716,6 +716,9 @@ public class BbsEmptyShapesTests
             ("Sign", () => Bbs.Sign(key.PrivateKey, Messages(), Header)),
             ("Verify", () => Bbs.Verify(key.PublicKey, signature, Messages(), Header)),
             ("DeriveProof messages", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), NothingRevealed, PresentationHeader, Header)),
+            // The indices are read first and checked against the CLAIMED message count: whatever
+            // tracks repeats must not be sized from that claim.
+            ("DeriveProof messages, with indices", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), [5, 2_000_000_000, 7], PresentationHeader, Header)),
             ("DeriveProof revealedIndices", () => Bbs.DeriveProof(key.PublicKey, signature, NoMessages, Indices(), PresentationHeader, Header)),
             ("VerifyProof revealedMessages", () => Bbs.VerifyProof(key.PublicKey, proof, Messages(), NothingRevealed, PresentationHeader, Header)),
             ("VerifyProof revealedIndices", () => Bbs.VerifyProof(key.PublicKey, proof, NoMessages, Indices(), PresentationHeader, Header)),
@@ -723,9 +726,12 @@ public class BbsEmptyShapesTests
 
         foreach (var (name, call) in calls)
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            call.Should().Throw<InvalidOperationException>(name).Which.Should().BeSameAs(refusal, name);
-            (GC.GetAllocatedBytesForCurrentThread() - before).Should().BeLessThan(1024 * 1024,
+            Rejection(call);
+
+            var (thrown, allocated) = Rejection(call);
+
+            thrown.Should().BeSameAs(refusal, name);
+            allocated.Should().BeLessThan(1024 * 1024,
                 $"{name}: the list delivered nothing, whatever its Count claimed");
         }
     }
@@ -776,6 +782,249 @@ public class BbsEmptyShapesTests
             .Should().Throw<ArgumentException>().WithParameterName("revealedMessages");
         ((Action)(() => Bbs.VerifyProof(key.PublicKey, proof, NoMessages, negativeIndices, PresentationHeader, Header)))
             .Should().Throw<ArgumentException>().WithParameterName("revealedIndices");
+    }
+
+    // ══════════════════ Each element is checked as it is read (review of b87ab83) ══════════════════
+
+    // The first version of the single read copied the whole list and validated afterwards. Results
+    // and exceptions were unchanged, but an input that was invalid at its first element — which
+    // the code before it rejected after one read — now cost a read and a slot for every element:
+    // 100,000 reads and 1.8 MB where there had been 1 read and 1 KB. Each element is now checked
+    // as it arrives, before the snapshot grows for the next one. The lists here are consistent
+    // (Count, indexer and enumerator agree), so the counts hold however the list is read.
+
+    private const int Many = 100_000;
+
+    // What a rejection may allocate beyond anything the test names explicitly: the exception, its
+    // message and stack trace, and a first snapshot of a few slots — one or two KB measured. A
+    // snapshot of Many elements is at least 400 KB (ints) or 800 KB (references).
+    private const long RejectionAllocationCeiling = 32 * 1024;
+
+    private static byte[][] ManyMessagesWithANullAt(int position)
+    {
+        var messages = new byte[Many][];
+        Array.Fill(messages, [0x01]);
+        messages[position] = null!;
+        return messages;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="call"/>, returning what it threw and what this thread allocated while
+    /// it ran. The thread's counter is exact, but a first call also pays one-time costs (type
+    /// initialization, exception resources), so callers run the same rejection once, unmeasured,
+    /// before the one they assert on.
+    /// </summary>
+    private static (Exception? Thrown, long AllocatedBytes) Rejection(Action call)
+    {
+        Exception? thrown = null;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            call();
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        return (thrown, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Theory]
+    [InlineData("Sign", 0)]
+    [InlineData("Sign", 5)]
+    [InlineData("Sign", 40)]
+    [InlineData("Verify", 0)]
+    [InlineData("Verify", 5)]
+    [InlineData("DeriveProof", 0)]
+    [InlineData("DeriveProof", 5)]
+    [InlineData("VerifyProof", 0)]
+    [InlineData("VerifyProof", 5)]
+    public void ANullMessage_StopsTheReadAtThatElement(string operation, int nullAt)
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var signature = Bbs.Sign(key.PrivateKey, NoMessages, Header);
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, NoMessages, NothingRevealed, PresentationHeader, Header);
+        var source = ManyMessagesWithANullAt(nullAt);
+        Action<IReadOnlyList<byte[]>> call = operation switch
+        {
+            "Sign" => list => Bbs.Sign(key.PrivateKey, list, Header),
+            "Verify" => list => Bbs.Verify(key.PublicKey, signature, list, Header),
+            "DeriveProof" => list => Bbs.DeriveProof(key.PublicKey, signature, list, NothingRevealed, PresentationHeader, Header),
+            "VerifyProof" => list => Bbs.VerifyProof(key.PublicKey, proof, list, NothingRevealed, PresentationHeader, Header),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+        };
+        Rejection(() => call(new CountingList<byte[]>(source)));
+        var messages = new CountingList<byte[]>(source);
+
+        var (thrown, allocated) = Rejection(() => call(messages));
+
+        // The type only: which parameter VerifyProof names for a null revealed message is #43.
+        thrown.Should().BeOfType<ArgumentException>();
+        thrown!.Message.Should().Contain($"index {nullAt}");
+        messages.ElementReads.Should().Be(nullAt + 1, "nothing after the null element is read");
+        allocated.Should().BeLessThan(RejectionAllocationCeiling);
+    }
+
+    [Theory]
+    [InlineData(0, -1, typeof(ArgumentOutOfRangeException))]   // the first index is negative
+    [InlineData(0, Many, typeof(ArgumentOutOfRangeException))] // the first index is one past the last message
+    [InlineData(3, -1, typeof(ArgumentOutOfRangeException))]   // three good indices, then a bad one
+    [InlineData(1, 0, typeof(ArgumentException))]              // the second index repeats the first
+    [InlineData(40, 7, typeof(ArgumentException))]             // a repeat past the snapshot's first growth
+    public void DeriveProof_AnInvalidIndex_StopsTheReadAtThatIndex_BeforeAnyMessageIsRead(
+        int badAt, int badValue, Type expected)
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var indexValues = Enumerable.Range(0, Many).ToArray();
+        indexValues[badAt] = badValue;
+        var messageValues = ManyMessagesWithANullAt(0);
+        var placeholder = new byte[80];
+        Rejection(() => Bbs.DeriveProof(
+            key.PublicKey, placeholder, new CountingList<byte[]>(messageValues), new CountingList<int>(indexValues), PresentationHeader, Header));
+        var indices = new CountingList<int>(indexValues);
+        var messages = new CountingList<byte[]>(messageValues);
+
+        var (thrown, allocated) = Rejection(
+            () => Bbs.DeriveProof(key.PublicKey, placeholder, messages, indices, PresentationHeader, Header));
+
+        thrown.Should().BeOfType(expected);
+        ((ArgumentException)thrown!).ParamName.Should().Be("revealedIndices");
+        indices.ElementReads.Should().Be(badAt + 1, "nothing after the bad index is read");
+        messages.ElementReads.Should().Be(0,
+            "a bad index is reported before any message is read, so before the null first message");
+        // Once one index has passed, repeats are tracked with a flag per message (Many bytes, as
+        // DeriveProof always allocated); a first index that is bad allocates no flags at all.
+        var flags = badAt > 0 ? Many : 0;
+        allocated.Should().BeLessThan(flags + RejectionAllocationCeiling);
+    }
+
+    [Fact]
+    public void DeriveProof_WithValidIndices_ThenReportsTheNullMessage_AtItsFirstRead()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        int[] indexValues = [2, 0, 1];
+        var messageValues = ManyMessagesWithANullAt(0);
+        var placeholder = new byte[80];
+        Rejection(() => Bbs.DeriveProof(
+            key.PublicKey, placeholder, new CountingList<byte[]>(messageValues), new CountingList<int>(indexValues), PresentationHeader, Header));
+        var indices = new CountingList<int>(indexValues);
+        var messages = new CountingList<byte[]>(messageValues);
+
+        var (thrown, allocated) = Rejection(
+            () => Bbs.DeriveProof(key.PublicKey, placeholder, messages, indices, PresentationHeader, Header));
+
+        thrown.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("messages");
+        indices.ElementReads.Should().Be(3);
+        messages.ElementReads.Should().Be(1);
+        allocated.Should().BeLessThan(Many + RejectionAllocationCeiling, "a flag per message, and no snapshot of them");
+    }
+
+    // Repeats are tracked with one flag per message up to 1,048,576 messages and with a sorted
+    // set above that (so nothing large is sized from a message count that is still only a
+    // claim). Neither detection nor acceptance may depend on which. The message lists here claim
+    // their Count and refuse to deliver: the indices are read and checked first, so a repeat is
+    // reported without a message being read, and accepted indices show as the list's own refusal.
+    private const int FlagThreshold = 1024 * 1024;
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(FlagThreshold - 1)]
+    [InlineData(FlagThreshold)]
+    [InlineData(FlagThreshold + 1)]
+    [InlineData(2_000_000_000)]
+    [InlineData(int.MaxValue)]
+    public void DeriveProof_DetectsARepeatedIndex_AtEveryMessageCount(int messageCount)
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        ScriptedList<byte[]> Claiming() => new([messageCount], _ => throw new InvalidOperationException("not read"), []);
+        var last = messageCount - 1;
+        var placeholder = new byte[80];
+        int[] repeating = [last, 0, last];
+        Rejection(() => Bbs.DeriveProof(key.PublicKey, placeholder, Claiming(), repeating, PresentationHeader, Header));
+        var messages = Claiming();
+
+        var (thrown, allocated) = Rejection(
+            () => Bbs.DeriveProof(key.PublicKey, placeholder, messages, repeating, PresentationHeader, Header));
+
+        thrown.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("revealedIndices");
+        thrown!.Message.Should().Contain($"index {last} is duplicated");
+        messages.ElementReads.Should().Be(0);
+        // One flag per claimed message up to the threshold; above it nothing is sized from the
+        // claim, only a set of the three indices delivered.
+        var flags = messageCount <= FlagThreshold ? messageCount : 0;
+        allocated.Should().BeLessThan(flags + RejectionAllocationCeiling);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(FlagThreshold - 1)]
+    [InlineData(FlagThreshold)]
+    [InlineData(FlagThreshold + 1)]
+    [InlineData(int.MaxValue)]
+    public void DeriveProof_AcceptsDistinctIndices_AtEveryMessageCount(int messageCount)
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var refusal = new InvalidOperationException("the messages are read only once the indices have passed");
+        var messages = new ScriptedList<byte[]>([messageCount], _ => throw refusal, []);
+        var indices = new CountingList<int>([messageCount - 1, 0, messageCount / 2, 1, messageCount - 2]);
+
+        var (thrown, _) = Rejection(
+            () => Bbs.DeriveProof(key.PublicKey, new byte[80], messages, indices, PresentationHeader, Header));
+
+        thrown.Should().BeSameAs(refusal, "all five indices are distinct and in range");
+        indices.ElementReads.Should().Be(5);
+        messages.ElementReads.Should().Be(1);
+    }
+
+    [Fact]
+    public void DeriveProof_AcceptsIndicesInAnyOrder_AndTheProofVerifies()
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var messages = MessagesOf(40);
+        var signature = Bbs.Sign(key.PrivateKey, messages, Header);
+        int[] revealed = [39, 0, 20, 17, 16, 15, 1];
+
+        var proof = Bbs.DeriveProof(key.PublicKey, signature, messages, revealed, PresentationHeader, Header);
+
+        proof.Should().HaveCount(ProofFloor + ScalarSize * (40 - revealed.Length));
+        // Proof verification wants the disclosed messages in index order.
+        var ascending = revealed.Order().ToArray();
+        Bbs.VerifyProof(
+                key.PublicKey, proof, ascending.Select(i => messages[i]).ToList(), ascending, PresentationHeader, Header)
+            .Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A consistent list — <see cref="Count"/>, indexer and enumerator agree — that counts every
+    /// element it hands out, by either route.
+    /// </summary>
+    private sealed class CountingList<T>(T[] items) : IReadOnlyList<T>
+    {
+        internal int ElementReads { get; private set; }
+
+        public int Count => items.Length;
+
+        public T this[int index]
+        {
+            get
+            {
+                ElementReads++;
+                return items[index];
+            }
+        }
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            foreach (var item in items)
+            {
+                ElementReads++;
+                yield return item;
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>

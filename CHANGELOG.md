@@ -92,7 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enumerator. A list that reports no elements is empty whatever its enumerator would yield —
   including `default(ArraySegment<T>)`, whose enumerator throws — a negative `Count` is an
   `ArgumentException` naming the parameter, and `DeriveProof` encodes exactly the indices it
-  range-checked. Memory is allocated as elements arrive, not from the `Count` a list claims.
+  range-checked. Each element is checked as it is read, so a list that is invalid at its first
+  element is still rejected after one read. Memory is allocated as elements arrive, not from
+  the `Count` a list claims.
   Lists whose `Count`, indexer and enumerator agree, which is every ordinary collection, give
   the same results and the same exceptions as before, at the cost of one transient copy of the
   list's references per call; a list whose indexer and enumerator disagree is now read through
