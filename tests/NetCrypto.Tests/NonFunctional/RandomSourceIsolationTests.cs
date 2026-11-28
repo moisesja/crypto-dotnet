@@ -12,17 +12,19 @@ namespace NetCrypto.Tests.NonFunctional;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The behavioral test states the property in the caller's terms and catches a draw routed
-/// through the container, by whatever route. The structural tests catch the changes that would
-/// make such a draw possible through the API — a member that takes or holds the interface, a
+/// The behavioral tests state the property in the caller's terms: over the operations they
+/// drive, a registered source is never asked for a byte. They cannot see a route that only takes
+/// effect later — after more draws than they make. The structural tests catch the changes that
+/// would make a draw possible through the API — a member that takes or holds the interface, a
 /// second implementation, replaceable state on the key generator — before any behavior depends on
 /// them.
 /// </para>
 /// <para>
 /// The structural tests are tripwires for the direct routes, not a proof. A signature scan cannot
-/// see a source carried in a field typed <see cref="object"/> or wrapped in a delegate; the
-/// behavioral test and <c>RandomSourceWiringTests</c> (which pins what the key generator's draws
-/// actually call) are what stand behind those.
+/// see a source carried in a field typed <see cref="object"/> or wrapped in a delegate.
+/// <c>RandomSourceWiringTests</c> stands behind both kinds: it reads the compiled code that key
+/// generation actually runs, whatever the source would have travelled as and whenever it would
+/// have taken effect.
 /// </para>
 /// </remarks>
 public class RandomSourceIsolationTests

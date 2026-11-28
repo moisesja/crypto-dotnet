@@ -22,12 +22,14 @@ public static class RandomSourceExtensions
     /// All of this assumes the source is memory-safe code. It sees the array only as a span, for
     /// the duration of that one call, and memory-safe code cannot store a span, so such a source
     /// cannot keep the array or change it after this method returns. A source that uses the
-    /// runtime's unverifiable facilities — <c>unsafe</c> code,
-    /// <see cref="System.Runtime.CompilerServices.Unsafe"/>,
-    /// <see cref="System.Runtime.InteropServices.Marshal"/>, platform invoke, emitted IL and the
-    /// like — can read and write any memory in the process, this array and its length included,
-    /// and nothing a managed library does can prevent that. An <see cref="IRandomSource"/> is
-    /// trusted code.
+    /// runtime's unverifiable facilities — <c>unsafe</c> code, platform invoke, runtime code
+    /// generation, or the unsafe helper APIs
+    /// (<see cref="System.Runtime.CompilerServices.Unsafe"/>,
+    /// <see cref="System.Runtime.InteropServices.MemoryMarshal"/>,
+    /// <see cref="System.Runtime.InteropServices.Marshal"/>,
+    /// <see cref="System.Runtime.InteropServices.GCHandle"/>) — can read and write any memory in
+    /// the process, this array and its length included, and nothing a managed library does can
+    /// prevent that. An <see cref="IRandomSource"/> is trusted code.
     /// </para>
     /// <para>
     /// An exception thrown by the source's <see cref="IRandomSource.Fill"/> propagates unchanged,

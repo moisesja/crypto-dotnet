@@ -230,12 +230,14 @@ public class DefaultKeyGeneratorTests
     [Theory]
     [InlineData(KeyType.Secp256k1)]
     [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
     public void Generate_ManagedDrawKeyTypes_ManyKeysAreAllDistinct(KeyType keyType)
     {
-        // These are the two paths whose random bytes NetCrypto draws itself. The BLS scalar is
+        // These are the key types whose random bytes NetCrypto draws itself. The BLS scalar is
         // derived from the drawn bytes by a hash, so a short draw leaves no constant byte to see;
         // it shows up as repeated keys instead. 1,500 keys from a draw of 16 bits or fewer collide
         // with probability above 0.9999999; honest keys collide with probability below 2^-230.
+        // A draw of 24 bits or more is beyond what this many keys can show.
         const int keyCount = 1_500;
         var keys = new HashSet<string>();
 

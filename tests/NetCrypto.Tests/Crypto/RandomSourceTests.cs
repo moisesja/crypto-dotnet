@@ -179,8 +179,10 @@ public class RandomSourceTests
     [Theory]
     [InlineData(1)]
     [InlineData(32)]
+    [InlineData(2048)]
     [InlineData(4096)]
     [InlineData(100_000)]
+    [InlineData(250_000)]
     public void GetBytes_SourceThatWritesNothing_ReturnsZerosNeverLeftoverMemory(int count)
     {
         // Leave recognisable garbage in freed memory first, so that a GetBytes which handed out

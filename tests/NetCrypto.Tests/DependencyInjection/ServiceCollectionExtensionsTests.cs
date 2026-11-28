@@ -119,15 +119,28 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddNetCrypto_IRandomSource_IsRegisteredOnceAsASingleton()
+    public void AddNetCrypto_RegistersEachProviderOnce_ByImplementationType_AsASingleton()
     {
-        // Resolving twice from the root provider cannot tell a singleton from a scoped service,
-        // so read the registration itself.
+        // Read the registrations themselves. Resolving twice from the root provider cannot tell a
+        // singleton from a scoped service, and a factory or a pre-built instance — unlike an
+        // implementation type — could hand something from the container to a provider.
+        var expected = new Dictionary<Type, Type>
+        {
+            [typeof(ICryptoProvider)] = typeof(DefaultCryptoProvider),
+            [typeof(IBbsCryptoProvider)] = typeof(DefaultBbsCryptoProvider),
+            [typeof(IKeyGenerator)] = typeof(DefaultKeyGenerator),
+            [typeof(IRandomSource)] = typeof(DefaultRandomSource),
+        };
+
         var services = new ServiceCollection().AddNetCrypto();
 
-        services.Where(descriptor => descriptor.ServiceType == typeof(IRandomSource))
-            .Should().ContainSingle()
-            .Which.Lifetime.Should().Be(ServiceLifetime.Singleton);
+        services.Select(descriptor => descriptor.ServiceType).Should().BeEquivalentTo(expected.Keys);
+        foreach (var descriptor in services)
+        {
+            descriptor.ImplementationType.Should().Be(expected[descriptor.ServiceType],
+                $"{descriptor.ServiceType.Name} must be registered by implementation type, not by factory or instance");
+            descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
+        }
     }
 
     // ----------------------------------------------------------------

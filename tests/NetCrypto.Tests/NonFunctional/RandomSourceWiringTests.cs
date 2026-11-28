@@ -74,7 +74,7 @@ public class RandomSourceWiringTests
     }
 
     [Fact]
-    public void TheKeyGeneratorsManagedDraws_GoThroughDefaultRandomSource()
+    public void DefaultRandomSourceFill_IsCalledOnlyFromTheKeyGenerator()
     {
         var fill = typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!;
 
@@ -84,6 +84,50 @@ public class RandomSourceWiringTests
             .Distinct();
 
         callers.Should().Equal(typeof(DefaultKeyGenerator));
+    }
+
+    [Fact]
+    public void TheManagedDraws_UseNothingButTheSourceTheBackendAndTheKeyModel()
+    {
+        // The two methods whose random bytes NetCrypto draws itself. Calling the default source
+        // is not enough: a method could call it, discard the result, and build the key from a
+        // timestamp, a GUID, a hash code, reflection, or a slice of what it drew. So everything
+        // these methods reference is held to a closed list: the fixed source, the curve backend,
+        // the key model, and whole-buffer span operations (no slicing, no indexing) — by member
+        // name, so that a new helper on the generator is not let through either. A change to
+        // either method that reaches for anything else has to change this list, on purpose.
+        var fill = typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!;
+        var draws = Calls.Where(call => call.Callee == fill).Select(call => call.Caller).Distinct().ToList();
+        draws.Select(method => method.Name).Should().BeEquivalentTo("GenerateSecp256k1", "GenerateBls");
+
+        var named = new Dictionary<Type, string[]>
+        {
+            [typeof(DefaultKeyGenerator)] = ["PlatformRandom", "BuildBlsKeyPair"],
+            [typeof(DefaultRandomSource)] = [nameof(DefaultRandomSource.Fill)],
+            [typeof(KeyPair)] = [".ctor"],
+            [typeof(CryptographicException)] = [".ctor"],
+            [typeof(Span<byte>)] = [".ctor", "op_Implicit", "Clear"],
+            [typeof(ReadOnlySpan<byte>)] = [".ctor", "op_Implicit"],
+        };
+        string[] backendNamespaces = ["NBitcoin.Secp256k1", "Nethermind.Crypto"];
+
+        var unexpected = new List<string>();
+        foreach (var draw in draws)
+        {
+            foreach (var member in ReferencedBy(draw))
+            {
+                var owner = member.DeclaringType!;
+                var allowed =
+                    backendNamespaces.Any(backend => owner.Namespace == backend)
+                    || (named.TryGetValue(owner, out var members) && members.Contains(member.Name));
+
+                if (!allowed)
+                    unexpected.Add($"{draw.Name} -> {owner.FullName}.{member.Name}");
+            }
+        }
+
+        unexpected.Should().BeEmpty(
+            "the managed draws may use only DefaultRandomSource, the curve backend, the key model and whole-buffer span operations");
     }
 
     [Fact]

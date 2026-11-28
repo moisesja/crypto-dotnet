@@ -17,6 +17,10 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     // (PRD FR-23 rule 1; pinned by RandomSourceIsolationTests).
     private static readonly DefaultRandomSource PlatformRandom = new();
 
+    // Draws allowed for one secp256k1 key. With a working generator the second is needed about
+    // once in 2^128 keys, so reaching this limit (probability about 2^-2048) means it is broken.
+    private const int MaxSecp256k1ScalarDraws = 16;
+
     /// <inheritdoc />
     public KeyPair Generate(KeyType keyType)
     {
@@ -312,8 +316,16 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         Span<byte> privateKeyBytes = stackalloc byte[32];
         try
         {
-            while (privKey is null)
+            // A random 32-byte value is a valid scalar with probability about 1 - 2^-128, so the
+            // first draw succeeds in practice and the retry exists only for that corner. A
+            // generator that fails this many times in a row is not producing random bytes:
+            // stop, rather than loop forever on it.
+            for (var attempt = 0; privKey is null; attempt++)
             {
+                if (attempt == MaxSecp256k1ScalarDraws)
+                    throw new CryptographicException(
+                        "The platform random number generator did not produce a valid secp256k1 scalar.");
+
                 PlatformRandom.Fill(keyBytes);
                 ECPrivKey.TryCreate(keyBytes, out privKey);
             }

@@ -479,7 +479,7 @@ come from CI.
   `ServiceCollectionExtensions.cs` (fourth `TryAddSingleton`); `PublicAPI.Unshipped.txt` (7 entries).
 - Tests: `Crypto/RandomSourceTests.cs`, `NonFunctional/RandomSourceIsolationTests.cs`,
   `NonFunctional/RandomSourceWiringTests.cs` (new); additions to `DefaultKeyGeneratorTests.cs`,
-  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1345.
+  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1356.
 - Samples: `Samples.Encryption` and `Samples.DependencyInjection`. Docs: PRD (FR-23, FR-9, FR-17
   rows, traceability), concept (§2.8, §2.9, decision 12), README, `samples/README.md`, CHANGELOG
   `[Unreleased]`.
@@ -492,9 +492,11 @@ come from CI.
    adversarial finding F1 (a source using `System.Runtime.CompilerServices.Unsafe` can recover
    and keep the array behind the span it is handed). Round 2 of the adversarial pass attacked
    that fix and defeated it: the same kind of source walked from the scratch array to the
-   adjacent result array and obtained a reference to the **returned** array in 200 of 200 draws
-   at twelve sizes from 1 to 84,000 bytes (199 of 200 at 4096), and in 32–48 of 50 draws on the
-   large-object heap. The copy also allocated twice the bytes and left a second copy of them to
+   adjacent result array and obtained a reference to the **returned** array in 3,199 of 3,200
+   draws on the small-object heap (sixteen sizes from 1 to 84,000 bytes: fifteen at 200 of 200,
+   4096 at 199 of 200), and in 32–48 of 50 draws at four sizes on the large-object heap. Its
+   follow-up measurements (on the same tree) showed that allocating the result after the call,
+   or putting the scratch buffer in native memory, does not help either. The copy also allocated twice the bytes and left a second copy of them to
    clear. It was removed in the following commit. The guarantee is now stated at its real
    boundary: a memory-safe implementation cannot keep a span; one that leaves memory safety can
    reach any memory in the process, and no managed API prevents that (FR-23 rule 3).
@@ -508,8 +510,15 @@ come from CI.
    `RandomNumberGenerator` and no `randombytes` import). The decision it supported is unaffected —
    five key types are still drawn inside the backends, where NetCrypto's own call does not reach.
 4. **More tests than planned** (T1–T8 grew): IL-level wiring tests, three structural tests instead
-   of one, two key-space tests, a kept-buffer test, a BBS isolation test. Each exists because a
-   mutation survived the first test set.
+   of one, two key-space tests, a BBS isolation test, an allocation test, a registration test.
+   Each exists because a mutation survived an earlier test set.
+6. **One change to key generation that the plan did not contain:** secp256k1 generation now gives
+   up with `CryptographicException` after 16 rejected scalars in a row instead of retrying
+   without bound. Both adversarial rounds reported that a default source which writes nothing
+   hangs the whole test run (the loop never ends) rather than failing it; with the bound, the
+   same broken source fails 109 tests in 9 seconds with that exception. A working generator
+   reaches the limit with probability about 2^-2048. One hunk in `DefaultKeyGenerator.cs`; cheap
+   to drop if the owner prefers key generation untouched.
 5. **Plan D5 wording:** the Encryption sample demonstrates `Fill` with a stack-allocated nonce, not
    with a key. The first version's comment ("prefer Fill for secret material") overstated the
    difference; a `GetBytes` array is equally the caller's to clear.
@@ -528,7 +537,7 @@ is the lowest fixed version of that line. Its nuspec pins `Microsoft.Build.Tasks
 | Step | Result |
 |---|---|
 | `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
-| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1345 + 21 passed, 0 failed |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1356 + 21 passed, 0 failed |
 | BBS-absent: native binary moved aside, copies removed from outputs, rebuilt; `dotnet test … --filter "Category!=NativeFFI"` | 1305 + 21 passed, 0 failed locally (run before the last test edits; the CI `no-native` job is the measurement for the final tree) |
 | BBS sample in BBS-absent mode | exit 0 via the unavailable path |
 | all 11 samples | exit 0 |
@@ -536,8 +545,9 @@ is the lowest fixed version of that line. Its nuspec pins `Microsoft.Build.Tasks
 | cargo build/test | not run — `native/` is untouched |
 
 **FR-17 genuineness** (the tool is a substring check and cannot show this): real call sites on an
-`IRandomSource`-typed value — DI sample lines 78, 80, 86 (`RandomSourceExtensions.GetBytes(random, 16)`),
-159, 241; Encryption sample lines 24, 38–39, 59–60, 83, 85, 104–105. `grep -rn RandomNumberGenerator
+`IRandomSource`-typed value — DI sample lines 78 (`random.GetBytes(16)`), 80 (`random.Fill(challenge)`),
+86 (the static call `RandomSourceExtensions.GetBytes(random, 16)`), 159, 241; Encryption sample
+lines 24, 38–39, 59–60, 83, 85, 104–105. `grep -rn RandomNumberGenerator
 src/NetCrypto/*.cs samples` → only `DefaultRandomSource.cs`.
 
 **Regression tests proven genuine** (mutate `src/`, run, watch the named test fail, restore and
@@ -563,16 +573,27 @@ src/NetCrypto/*.cs samples` → only `DefaultRandomSource.cs`.
 | secp256k1 scalar drawn in 4 bytes | `Generate_EveryPrivateKeyByteVariesAcrossKeys` |
 | BLS IKM drawn in 2 bytes | `…ManyKeysAreAllDistinct` (1488 of 1500 distinct) |
 | BBS provider wired to an injected source | BBS isolation test |
+| scratch-and-copy reintroduced in `GetBytes` | `GetBytes_AllocatesTheArrayItReturnsAndNothingElse` |
+| `catch … throw e;` / swallow `TimeoutException` / replace the source's `OutOfMemoryException` | `GetBytes_SourceThrows…` (stack trace, type, instance) |
+| uninitialised only for 2048–4095 bytes / only above 100,000 | `…WritesNothing_ReturnsZeros…` at 2048 / 250,000 |
+| settable static hook in a separate class, consulted by both draws | `KeyGeneration_RunsNoCodeThatCouldBeSwappedIn` (delegate invoke) |
+| a source parked in a `readonly` box, used only after 16 draws | same test (call through `IRandomSource`) |
+| generator method taking a source typed `object`, used through the interface / through `GetBytes` | `TheInterface_IsCalledOnlyByGetBytes…` |
+| `IKeyGenerator` registered through a factory / as scoped | `AddNetCrypto_RegistersEachProviderOnce_ByImplementationType_AsASingleton` |
+| secp256k1 scalar overwritten from two GUIDs after an honest draw | `TheManagedDraws_UseNothingButTheSourceTheBackendAndTheKeyModel` |
+| BLS IKM drawn in 4 bytes; G2 IKM cut to 3 bytes through a helper method | same test (slice; unlisted helper) |
+| G2 IKM cut to 2 bytes through a helper (before the pin was tightened to member names) | `…ManyKeysAreAllDistinct(Bls12381G2)`: 1485 of 1500 distinct |
+| `DefaultRandomSource.Fill` passes an empty span to the platform call | not a single test: the run **terminates** — 109 failures in 9 s, `CryptographicException` from `GenerateSecp256k1` — where it used to hang |
 
 **Input-validation sweep (NFR-3).** Surface: `IRandomSource.Fill(Span<byte>)`,
 `RandomSourceExtensions.GetBytes(IRandomSource, int)`. (a) absent — empty span is a no-op; null
 source → `ArgumentNullException("source")`; count 0 → empty array. (b) wrong shape — `-1`,
 `int.MinValue` → `ArgumentOutOfRangeException("count")`. (c) valid-looking but wrong — an oversized
 length parameter (`Array.MaxLength + 1`, `int.MaxValue`) → `ArgumentOutOfRangeException("count")`;
-a structurally valid source that misbehaves (silent, throwing, buffer-keeping) is covered under
+a structurally valid source that misbehaves (silent, throwing, re-entrant) is covered under
 NFR-6. Guards run before any allocation and before the source is called (asserted). Every negative
 pins the parameter name. No allow-list was added. Caller-supplied-code boundary: the source's
-exception propagates as the same instance, and the scratch buffer is cleared on that path too.
+exception propagates as the same instance with its stack trace intact, and no array is returned.
 
 **Adversarial pass, round 1** (independent subagent; exploit code written and executed against a
 built snapshot; harness under the session scratchpad, `issue32-adversarial/harness`).
@@ -581,7 +602,7 @@ Findings and what was done:
 
 | # | Finding | Disposition |
 |---|---|---|
-| F1 | A source can keep the array `GetBytes` returns and rewrite it later (reproduced by me: `ReferenceEquals` true, caller's bytes zeroed after return). Needs `System.Runtime.CompilerServices.Unsafe` or `unsafe`; the subagent's compile probes show plain safe C# cannot do it (CS8345, CS9108, CS0029) | **Argued down, with evidence, after a fix was tried and broken** — see deviation 1. The doc claim that was false ("never a buffer the source keeps… whatever the source") is replaced by the real boundary, in the XML doc, FR-23 rule 3, README and CHANGELOG |
+| F1 | A source can keep the array `GetBytes` returns and rewrite it later (reproduced by me: `ReferenceEquals` true, caller's bytes zeroed after return). It needs one of the runtime's unverifiable facilities — round 2 showed `Unsafe`, `Marshal` + `GCHandle`, platform invoke and `Reflection.Emit` all work, none needing the `unsafe` keyword; 35 compile probes of memory-safe C# all fail to store a span | **Argued down, with evidence, after a fix was tried and broken** — see deviation 1. The doc claim that was false ("never a buffer the source keeps… whatever the source") is replaced by the real boundary, in the XML doc, FR-23 rule 3, README and CHANGELOG |
 | F2 | A struct implementation returns the same bytes on every `GetBytes` (boxed copy per call) | Documented in the implementer contract (XML doc, FR-23 rule 5, README, sample); no code change — the interface cannot prevent a struct implementation |
 | F3 | "No implementation can replace `GetBytes`" is true only for `IRandomSource`-typed receivers | Doc claim scoped (XML doc, FR-23 rule 2); samples now use interface-typed receivers |
 | F4 | "inside libsodium" false; "operating system's CSPRNG" imprecise on Linux | Verified and corrected — deviations 2 and 3 |
@@ -589,7 +610,7 @@ Findings and what was done:
 | F6 | FR-23 rule 4 and the "single place" AC had no test | `TheOnlyRandomSourceNetCryptoShips…`; IL wiring tests |
 | F7 | "unwritten bytes are zero" unpinned (uninitialised-allocation mutant survived) | Test added; guarantee stated in docs |
 | F8 | NFR-4 test did not guarantee eight threads on small machines | Rewritten with dedicated threads and a barrier |
-| F9 | A zero-filling platform generator makes secp256k1 key generation loop forever (suite hangs instead of failing) | **Not changed — out of scope, reported to the owner.** Pre-existing loop; unreachable through the new seam because the generator's source cannot be replaced; a test for a bound would need exactly the injection hook the owner ruled out |
+| F9 | A zero-filling platform generator makes secp256k1 key generation loop forever (suite hangs instead of failing) | First argued down as pre-existing; **fixed after round 2** raised it again with a mutant of the new class (deviation 6). No injection hook was needed: the bound is proven by mutating `DefaultRandomSource.Fill` and watching the run terminate |
 | F10 | Accepted counts can still exhaust memory | `OutOfMemoryException` documented on `GetBytes` (the array is allocated before the source is called) |
 | F11 | Smaller doc/sample points ("no type accepts", "prefer Fill for secrets", present-tense claim about consumers, "private seam", "Phase-B", type name only in comments) | All reworded; DI sample now calls `RandomSourceExtensions.GetBytes` statically |
 
@@ -641,7 +662,6 @@ files are byte-identical to the removed ones.
 
 ### Out of scope, for the owner
 
-- F9 above (unbounded secp256k1 retry loop).
 - The existing `ThreadSafetyTests` uses the same `Parallel.For` shape that F8 found in my test: it
   does not guarantee eight concurrent threads on a small runner.
 - Uniform integers (didcomm-dotnet's `RandomNumberGenerator.GetInt32`) are not covered by the seam.
@@ -650,4 +670,34 @@ files are byte-identical to the removed ones.
 
 ### Adversarial pass, round 2
 
-_Pending at the time of this commit; results are appended when the subagent reports._
+Same subagent, exploit code executed against snapshots of the fixed tree (`4b57d37`, then
+`ea3d227`); 98 mutants run against the whole suite; harness in the same scratchpad directory.
+
+**Findings and dispositions**
+
+| Finding | Disposition |
+|---|---|
+| The scratch-buffer copy does not stop a source that leaves memory safety (deviation 1) | Copy removed (`ea3d227`); boundary stated in the XML doc, FR-23 rule 3, README, CHANGELOG |
+| A (doc): the list of what "leaves memory safety" was too narrow — `Marshal` + `GCHandle`, platform invoke and `Reflection.Emit` also recover the array, and unchecked vector stores can corrupt its length | Wording now names the kind (the runtime's unverifiable facilities) with the fuller list; every `GetBytes` guarantee is stated as conditional on a memory-safe source |
+| B (tests, medium): a registered source could be made to decide generated keys by mutants that survived the whole suite — a factory handing the source over as a delegate with a delayed trigger (R04, R04c), a static hook in another class (R01, R01b), overloads taking a delegate or an `IServiceProvider` (R02b, R03b) | Four IL/registration tests added: reachability from `Generate*`, the interface's only call site, providers registered by implementation type, and a closed list of what the two managed draws may reference. All six mutants are killed when the subagent's own driver is run against the current tree |
+| Weak-draw mutants on the two edited lines survived: keys from `Guid`, a Stopwatch-seeded PRNG, `HashCode`, `System.Random` via reflection or `dynamic`, 24- and 32-bit BLS draws, G2-only 16- and 24-bit draws | Killed by the managed-draws test (and G2 added to the distinctness test) |
+| D01: a default source that passes an empty span hangs the run | Deviation 6 |
+| Claims audit: five false or stale sentences in docs and tests, and four in this file | All corrected: FR-23 rule 1 no longer says "so no hook of any type can stand in"; the isolation tests' remarks no longer say "by whatever route"; the wiring test that only checked callers is renamed to say so; the key-space AC names G1 and G2; the samples `grep` AC says it is a review-time check; the numbers above are the measured ones |
+| Mutants that remain alive | The subagent's 35 round-2 survivors and its one hang were re-run with its own driver against the tree of the last commit: 30 killed, 0 hang, **6 alive** — the `GetBytes` cap lowered to 16 MiB or to `Array.MaxLength - 1` (killing them needs a multi-GiB allocation in CI; the reject side is pinned at `Array.MaxLength + 1`, the accept side up to 4 MiB); a shared empty array for `count == 0` (harmless); and three "a route exists but is not used for a key" mutants (two delegate-typed fields, a `dynamic` parameter) — a signature scan cannot see those and the test says so; the same routes are killed once they are used on a key path |
+
+**What held in round 2:** "memory-safe code cannot keep a span" — 35 attempts compiled without
+`AllowUnsafeBlocks`, all rejected (fields, capture, boxing, `Memory<T>`, async/iterator state,
+generics, ref fields, `GCHandle.Alloc`, `TypedReference`, `InlineArray`, function pointers and
+more), and the runtime rejects the same shapes built with `Reflection.Emit`; the backend
+statements (CNG / OpenSSL / CommonCrypto; NSec drawing the seed from the BCL generator; platform
+EC key generation); every probability quoted in a test comment; zero for unwritten bytes at
+8 sizes × 20 draws; `OutOfMemoryException` with the source not called; 12 container set-ups with
+0 tripwire calls; 480 runs of the 99 related tests under 14 runtime configurations (processor
+counts 1/2/4, tiering and GC settings) with 0 failures; all 11 samples.
+
+**Not run by the subagent:** Linux and Windows (IL evidence from the runtime packs only),
+ReadyToRun and trimmed builds, BBS-absent mode.
+
+**Not re-attacked:** the last commit (the bounded loop, the registration, managed-draws and
+key-space pins, and the wording changes) was made after round 2 and was checked by me — with the
+subagent's mutation driver and my own revert proofs — not by a third independent round.

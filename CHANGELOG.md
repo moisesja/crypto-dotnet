@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Unsafe`, `Marshal`, platform invoke, emitted IL) is outside every guarantee this library
   makes.
 
+### Changed
+
+- **secp256k1 key generation no longer retries without bound.** A drawn value that is not a
+  valid scalar (probability about 2^-128) is still redrawn, but after 16 rejected draws in a row
+  `Generate(KeyType.Secp256k1)` throws `CryptographicException`: a generator that fails that
+  often is not producing random bytes, and generation now stops instead of spinning. A working
+  platform generator never reaches the limit. (#32)
+
 ## [1.7.1] - 2026-08-20
 
 ### Fixed

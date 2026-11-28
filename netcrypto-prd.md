@@ -792,9 +792,19 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
    them. The supported ways to get a chosen key are `IKeyGenerator.FromPrivateKey` (a specific
    key) and `ICapableKeyStore.GenerateAsync` (a key generated inside a custody boundary).
    `DefaultKeyGenerator` holds no state that can be assigned after construction and takes
-   nothing at construction, so no hook of any type can stand in for the fixed source. Adding an
-   `IRandomSource` parameter, property or field — or any other way to supply randomness — to a
-   NetCrypto type is a threat-model change that must be made in this FR first.
+   nothing at construction; none of the code its `Generate*` methods run inside NetCrypto
+   invokes a delegate, calls through `IRandomSource`, or reads assignable static state; its two
+   managed draws reference nothing but the fixed source, the curve backend and the key model;
+   and `AddNetCrypto()` registers every provider by implementation type, never by factory or
+   instance. These are checked from the compiled code (acceptance criteria below). They are
+   tripwires for the routes a well-meant change would take, not a proof against every possible
+   one. Adding an `IRandomSource` parameter, property or field — or any other way to supply
+   randomness — to a NetCrypto type is a threat-model change that must be made in this FR first.
+
+   Key generation also **fails closed on a generator that is not producing random bytes**:
+   secp256k1 generation draws a fresh scalar when one is rejected (probability about 2^-128 per
+   draw), at most 16 times, and then throws `CryptographicException` instead of retrying without
+   bound. A working generator reaches that limit with probability about 2^-2048.
 2. **`GetBytes` belongs to NetCrypto, not to the implementation.** It is an extension method
    over the one-method interface, so it is the method that runs whenever the receiver is typed
    as `IRandomSource` — which is what a container hands out. (A class that declares an instance
@@ -808,13 +818,14 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
 3. **NFR-6, as it applies to an injected source.**
    - *Trust boundary.* An `IRandomSource` is trusted, in-process code. The guarantees below hold
      for an implementation that stays within memory safety. One that uses the runtime's
-     unverifiable facilities — `unsafe` code, `System.Runtime.CompilerServices.Unsafe`,
-     `Marshal`, platform invoke, emitted IL and the like — can read and write any memory in the
-     process, the result array and every key included, and nothing a managed library does can
-     prevent that. A copy through a scratch buffer does not move that boundary and is
-     deliberately not made: it was built and attacked during this FR's adversarial pass, and
-     such a source found the result array next to the scratch buffer at every size tried, in
-     nearly every draw. It would have cost a second allocation and left a second copy of the
+     unverifiable facilities — `unsafe` code, platform invoke, runtime code generation, or the
+     unsafe helper APIs (`Unsafe`, `MemoryMarshal`, `Marshal`, `GCHandle`) — can read and write
+     any memory in the process, the result array and every key included, and nothing a managed
+     library does can prevent that. A copy through a scratch buffer does not move that boundary
+     and is deliberately not made: it was built and attacked during this FR's adversarial pass,
+     and such a source found the result array next to the scratch buffer at every size tried —
+     in all but one of 3,200 draws on the small-object heap and in most draws on the
+     large-object heap. It would have cost a second allocation and left a second copy of the
      drawn bytes to clear, for assurance that does not exist.
    - *Shape* is NetCrypto's: the result is never null and never the wrong length, and a byte the
      source leaves unwritten is zero, never leftover memory.
@@ -892,15 +903,24 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   the assembly that calls `RandomNumberGenerator`, and it calls `RandomNumberGenerator.Fill` and
   nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; the
   only caller of `IRandomSource.Fill` is `RandomSourceExtensions.GetBytes`, and nothing in the
-  assembly calls `GetBytes`; no method calls `System.Random`. No file under `samples/` references
-  `RandomNumberGenerator`.
+  assembly calls `GetBytes`; no method calls `System.Random`.
+- [ ] **The managed draws** (IL): the two methods that call `DefaultRandomSource.Fill`
+  (`GenerateSecp256k1`, `GenerateBls`) reference nothing but `DefaultKeyGenerator`,
+  `DefaultRandomSource`, `KeyPair`, `CryptographicException`, the NBitcoin secp256k1 and
+  Nethermind BLS backends, and whole-buffer span operations (construction, conversion, `Clear`) —
+  no slicing or indexing of the drawn buffer, and no other source of bytes.
+- [ ] `AddNetCrypto()` on an empty collection adds exactly four registrations, each a singleton
+  registered by implementation type (no factory, no instance).
+- [ ] No file under `samples/` references `RandomNumberGenerator` (a review-time `grep`; no test).
 - [ ] **No swappable code on the key-generation path** (IL, following every call the
   generator's `Generate*` methods make inside the assembly): none of the code reached invokes a
   delegate, calls through `IRandomSource`, dispatches to an overridable NetCrypto method, or
   reads a static field that can be reassigned. This is what catches a hook that lives in another
   class, or one that only takes effect after some number of draws.
 - [ ] **Key space:** for every `KeyType`, every byte position of the private key varies across
-  128 generated keys; 1,500 generated secp256k1 keys and 1,500 BLS12-381 keys are all distinct.
+  128 generated keys; 1,500 generated keys are all distinct for each of secp256k1, BLS12-381 G1
+  and BLS12-381 G2. (This shows a draw of 16 bits or fewer; a larger shortfall is what the
+  managed-draws criterion above is for.)
 - [ ] No NSec/NBitcoin/Nethermind type in the new signatures (NFR-1); declared in
   `PublicAPI.Unshipped.txt` (additive; semver minor).
 - [ ] The `Encryption` and `DependencyInjection` samples call the API on an `IRandomSource`-typed
