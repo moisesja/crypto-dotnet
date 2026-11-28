@@ -26,8 +26,14 @@ public class BbsUnavailableTests
     private static readonly List<byte[]> OneMessage = new() { "m"u8.ToArray() };
     private static readonly List<int> RevealIndexZero = new() { 0 };
     private static readonly byte[] Nonce = "nonce"u8.ToArray();
-    // BLS12-381-SHA-256 proof size with zero undisclosed messages: 3*48 + 32*(0+1) = 176.
-    private static readonly byte[] WellFormedProof = new byte[176];
+    // BLS12-381-SHA-256 proof size with zero undisclosed messages: 3*48 + 4*32 = 272.
+    private static readonly byte[] WellFormedProof = new byte[272];
+
+    // Issue #33: the shapes that used to be refused by an argument check. That check ran AFTER
+    // the availability check, so these never reached it here; the tests pin that absent mode
+    // answers them exactly as it answers every other BBS call.
+    private static readonly List<byte[]> NoMessages = new();
+    private static readonly List<int> NothingRevealed = new();
 
     [Fact]
     public void IsAvailable_WithoutNativeLibrary_ReturnsFalse()
@@ -75,5 +81,51 @@ public class BbsUnavailableTests
         act.Should().Throw<BbsUnavailableException>()
             .Which.InnerException.Should().NotBeNull(
                 "the original native-load error must be preserved as InnerException");
+    }
+
+    [Fact]
+    public void Sign_ZeroMessages_WithoutNativeLibrary_ThrowsBbsUnavailableException()
+    {
+        var act = () => _bbs.Sign(WellFormedSecretKey, NoMessages);
+
+        act.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Verify_ZeroMessages_WithoutNativeLibrary_ThrowsBbsUnavailableException()
+    {
+        var act = () => _bbs.Verify(WellFormedPublicKey, WellFormedSignature, NoMessages);
+
+        act.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void DeriveProof_RevealingNothing_WithoutNativeLibrary_ThrowsBbsUnavailableException(int messageCount)
+    {
+        var messages = messageCount == 0 ? NoMessages : OneMessage;
+
+        var act = () => _bbs.DeriveProof(WellFormedPublicKey, WellFormedSignature, messages, NothingRevealed, Nonce);
+
+        act.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void VerifyProof_RevealingNothing_WithoutNativeLibrary_ThrowsBbsUnavailableException()
+    {
+        var act = () => _bbs.VerifyProof(WellFormedPublicKey, WellFormedProof, NoMessages, NothingRevealed, Nonce);
+
+        act.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void NullLists_WithoutNativeLibrary_AreStillArgumentNullExceptions()
+    {
+        // Null checks are the only argument validation that runs before the availability check.
+        ((Action)(() => _bbs.Sign(WellFormedSecretKey, null!)))
+            .Should().Throw<ArgumentNullException>().WithParameterName("messages");
+        ((Action)(() => _bbs.DeriveProof(WellFormedPublicKey, WellFormedSignature, NoMessages, null!, Nonce)))
+            .Should().Throw<ArgumentNullException>().WithParameterName("revealedIndices");
     }
 }

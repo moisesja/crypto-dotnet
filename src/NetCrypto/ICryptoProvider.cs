@@ -98,6 +98,23 @@ public interface ICryptoProvider
 /// Separated from <see cref="ICryptoProvider"/> because BBS operates over an ordered
 /// set of messages rather than a single byte span.
 /// </summary>
+/// <remarks>
+/// <para>
+/// <b>Empty shapes are valid input.</b> draft-irtf-cfrg-bbs-signatures-10 makes both the message
+/// list and the disclosed-index list optional, defaulting to empty. Every implementation of this
+/// interface must therefore accept an empty message list in <see cref="Sign"/> and
+/// <see cref="Verify"/> (a signature over the <c>header</c> alone), and an empty revealed set in
+/// <see cref="DeriveProof"/> and <see cref="VerifyProof"/>, over zero or more signed messages (a
+/// proof that discloses no message). An empty list is not a list holding one empty message: the
+/// two are signed differently and do not verify as each other.
+/// </para>
+/// <para>
+/// The W3C <c>bbs-2023</c> cryptosuite needs both: it signs only the non-mandatory statements
+/// as messages and binds the mandatory ones through the header, so a credential whose every
+/// statement is mandatory signs no message, and a holder who shows only the mandatory group
+/// reveals none.
+/// </para>
+/// </remarks>
 public interface IBbsCryptoProvider
 {
     /// <summary>The BBS ciphersuite this provider instance operates with.</summary>
@@ -114,7 +131,12 @@ public interface IBbsCryptoProvider
     /// Sign an ordered set of messages using a BLS12-381 G2 private key.
     /// </summary>
     /// <param name="privateKey">32-byte BLS12-381 secret scalar.</param>
-    /// <param name="messages">The ordered set of messages to sign.</param>
+    /// <param name="messages">
+    /// The ordered set of messages to sign. May be empty: the signature then covers
+    /// <paramref name="header"/> alone. With no messages and an empty header the signature
+    /// carries no application data at all — it shows only that this key signed the empty
+    /// statement.
+    /// </param>
     /// <param name="header">
     /// Optional BBS signature <c>header</c> (draft-irtf-cfrg-bbs-signatures). Fixed by the
     /// signer at sign time and bound into the signature: <see cref="Verify"/> and any derived
@@ -132,7 +154,10 @@ public interface IBbsCryptoProvider
     /// </summary>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key.</param>
     /// <param name="signature">The 80-byte BBS signature to verify.</param>
-    /// <param name="messages">The full ordered set of messages that was signed.</param>
+    /// <param name="messages">
+    /// The full ordered set of messages that was signed; empty for a signature made over no
+    /// messages.
+    /// </param>
     /// <param name="header">
     /// The same BBS signature <c>header</c> that was supplied to <see cref="Sign"/>. Verification
     /// fails (returns <c>false</c>) if it differs from the header bound at sign time. Defaults to
@@ -145,10 +170,29 @@ public interface IBbsCryptoProvider
     /// Derive a zero-knowledge proof that selectively discloses only the messages
     /// at the specified indices, without revealing the original signature.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>A returned proof is not a statement that <paramref name="signature"/> is valid.</b>
+    /// Proof generation does not check the signature against <paramref name="messages"/>,
+    /// <paramref name="header"/> or <paramref name="publicKey"/>: given a signature that decodes
+    /// but does not match them, it still returns a proof, and that proof fails
+    /// <see cref="VerifyProof"/>. Call <see cref="Verify"/> first. This matters most when nothing
+    /// is revealed, because then no disclosed message exists to show a mismatch either.
+    /// </para>
+    /// <para>
+    /// For <see cref="BbsCiphersuite.Bls12381Sha256"/> the proof is 272 bytes plus 32 bytes for
+    /// each message that is not revealed, so it is largest when
+    /// <paramref name="revealedIndices"/> is empty.
+    /// </para>
+    /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
     /// <param name="signature">The 80-byte BBS signature over <paramref name="messages"/>.</param>
-    /// <param name="messages">The full ordered set of signed messages.</param>
-    /// <param name="revealedIndices">Indices of the messages to disclose; must be distinct and in range.</param>
+    /// <param name="messages">The full ordered set of signed messages; empty if none were signed.</param>
+    /// <param name="revealedIndices">
+    /// Indices of the messages to disclose; must be distinct and in range. May be empty, over
+    /// zero or more messages: the proof then discloses no message. See <see cref="VerifyProof"/>
+    /// for what such a proof does and does not show.
+    /// </param>
     /// <param name="presentationHeader">
     /// The BBS presentation header (<c>ph</c>) — chosen by the holder at derive time, typically the
     /// verifier's challenge/nonce so a captured proof cannot be replayed. Bound into the proof and
@@ -171,10 +215,38 @@ public interface IBbsCryptoProvider
     /// <summary>
     /// Verify a derived proof against the revealed messages.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What a proof that reveals nothing shows.</b> With <paramref name="revealedMessages"/>
+    /// and <paramref name="revealedIndices"/> both empty, <c>true</c> means the prover knew a
+    /// valid signature under <paramref name="publicKey"/> over <paramref name="header"/> and
+    /// some list of messages, and made the proof for <paramref name="presentationHeader"/>.
+    /// </para>
+    /// <para>
+    /// It does not show what any of those messages are: the header is then the only signed
+    /// content this call checks, and with an empty header too, <c>true</c> means only that this
+    /// key signed some list of that many messages. It does not show who is presenting the proof
+    /// — BBS proofs carry no holder binding, and a captured proof is replayable unless
+    /// <paramref name="presentationHeader"/> is a value the verifier chose. Whether a disclosure
+    /// that reveals nothing is acceptable is the caller's decision; this method does not refuse
+    /// one.
+    /// </para>
+    /// <para>
+    /// The number of signed messages is not hidden. For
+    /// <see cref="BbsCiphersuite.Bls12381Sha256"/> a proof is 272 bytes plus 32 bytes for each
+    /// message that is not revealed, so its length gives the count of hidden messages.
+    /// </para>
+    /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
     /// <param name="proof">The proof bytes produced by <see cref="DeriveProof"/>.</param>
-    /// <param name="revealedMessages">Only the disclosed messages, in the order of their indices.</param>
-    /// <param name="revealedIndices">The indices the proof discloses, matching <paramref name="revealedMessages"/>.</param>
+    /// <param name="revealedMessages">
+    /// Only the disclosed messages, in the order of their indices; empty for a proof that
+    /// discloses none.
+    /// </param>
+    /// <param name="revealedIndices">
+    /// The indices the proof discloses, matching <paramref name="revealedMessages"/>; empty for a
+    /// proof that discloses none.
+    /// </param>
     /// <param name="presentationHeader">
     /// The BBS presentation header (<c>ph</c>) that was supplied to <see cref="DeriveProof"/>.
     /// Verification fails if it differs.

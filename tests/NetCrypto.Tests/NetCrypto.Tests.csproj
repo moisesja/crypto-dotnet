@@ -21,6 +21,11 @@
     <ProjectReference Include="../../src/NetCrypto/NetCrypto.csproj" />
   </ItemGroup>
 
+  <!-- Test vectors read at run time (Crypto/Vectors/*.json keep their relative path in the output). -->
+  <ItemGroup>
+    <None Include="Crypto/Vectors/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!-- Copy the locally / CI-built zkryptium-ffi binary next to the test assembly when present.
        The no-native CI leg simply never builds the crate, so nothing is copied (FR-20). -->
   <ItemGroup Condition="Exists('../../native/zkryptium-ffi/target/release/libzkryptium_ffi.dylib')">

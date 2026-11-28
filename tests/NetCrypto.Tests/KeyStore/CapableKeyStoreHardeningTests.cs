@@ -369,6 +369,8 @@ public class CapableKeyStoreHardeningTests
     [Theory]
     [InlineData(int.MaxValue)]
     [InlineData(-5)]
+    [InlineData(-1)]            // issue #33: zero is valid now, so -1 is the boundary of this guard
+    [InlineData(int.MinValue)]
     public async Task AMessageListReportingAnAbsurdCount_IsRejectedBeforeAnyAllocation(int reportedCount)
     {
         // PR #27 review: the snapshot allocated new byte[count][] straight from the untrusted
@@ -1070,6 +1072,20 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
 
     internal Action<IReadOnlyList<byte[]>>? BeforeSign { get; set; }
 
+    /// <summary>When set, the real provider signs this list instead of the one it was handed.</summary>
+    internal Func<IReadOnlyList<byte[]>, IReadOnlyList<byte[]>>? SignsInstead { get; set; }
+
+    /// <summary>The message count of the most recent <see cref="Sign"/> call.</summary>
+    internal int? LastSignMessageCount { get; private set; }
+
+    /// <summary>
+    /// When set, written over the header buffer this provider was handed before it signs. The
+    /// header arrives as a read-only span; turning it back into a writable one takes
+    /// <see cref="System.Runtime.InteropServices.MemoryMarshal"/>, the same family of call that
+    /// recovers the array behind a <see cref="ReadOnlyMemory{T}"/> (NFR-6.3).
+    /// </summary>
+    internal byte[]? OverwriteHeaderWith { get; set; }
+
     /// <summary>Returned instead of a real verification result, when set — a provider lying in both halves.</summary>
     internal Func<bool>? VerifyReturns { get; set; }
 
@@ -1084,8 +1100,18 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
     public byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)
     {
         SignCalls++;
+        LastSignMessageCount = messages.Count;
         BeforeSign?.Invoke(messages);
-        return SignReturns is { } producer ? producer() : _inner.Sign(privateKey, messages, header);
+        if (OverwriteHeaderWith is { } forged)
+        {
+            var writable = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(header), header.Length);
+            forged.AsSpan(0, Math.Min(forged.Length, writable.Length)).CopyTo(writable);
+        }
+
+        if (SignReturns is { } producer)
+            return producer();
+        return _inner.Sign(privateKey, SignsInstead?.Invoke(messages) ?? messages, header);
     }
 
     public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> signature, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)

@@ -18,3 +18,7 @@ native/zkryptium-ffi/target/
 .claude/settings.json
 .claude/settings.local.json
 .claude/worktrees/
+
+# Development-only Node tool (tools/bbs-cross-check): dependencies are restored from its
+# lockfile with `npm ci --ignore-scripts`, never committed.
+node_modules/

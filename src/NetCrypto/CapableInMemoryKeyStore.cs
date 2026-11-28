@@ -446,6 +446,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // (it may lie in either direction), the snapshot allocates from it, and MaxInputBytes
         // cannot help because a count of zero-byte messages stays "within" any byte bound — an
         // absurd Count must fail here, never as an OutOfMemoryException at the allocation.
+        // Zero is not absurd: an empty message set is valid BBS input (draft-10 §3.5.1), signed
+        // over the header alone, and takes the same path as any other request from here on.
         int count;
         try
         {
@@ -457,8 +459,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} has an unreadable Count property.",
                 nameof(request), ex);
         }
-        if (count <= 0)
-            throw new ArgumentException("A BBS signature requires at least one message.", nameof(request));
+        if (count < 0)
+            throw new ArgumentException(
+                $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} reports a negative Count ({count}).",
+                nameof(request));
         if (count > MaxBbsMessageCount)
             throw new ArgumentException(
                 $"A BBS signature covers at most {MaxBbsMessageCount} messages in this store, got {count}.",
@@ -506,6 +510,14 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         var providerMessages = new byte[count][];
         for (var i = 0; i < count; i++)
             providerMessages[i] = messages[i].ToArray();
+        // The header gets the same treatment, for the same reason (NFR-6.3): the provider sees it
+        // as a read-only span, but the array behind a span can be written to through
+        // MemoryMarshal just as the array behind a ReadOnlyMemory can be recovered. Verifying
+        // against the buffer the provider was handed would check its rewrite, not the request —
+        // and over an empty message list the header is the whole signed statement. This stops a
+        // provider that writes to what it was handed; it cannot stop one that does address
+        // arithmetic from there to this method's own snapshot (FR-7b rule 11).
+        var providerHeader = (byte[])header.Clone();
 
         var bbs = _bbsProvider
             ?? throw new KeyStoreException(KeyStoreError.Unsupported, "This store has no BBS provider configured.");
@@ -518,7 +530,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(privateKey => bbs.Sign(privateKey, providerMessages, header)),
+                () => entry.KeyPair.WithPrivateKey(privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
                 nameof(request),
                 "BBS signing",
                 ct);

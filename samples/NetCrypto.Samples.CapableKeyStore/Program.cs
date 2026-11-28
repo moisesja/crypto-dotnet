@@ -269,6 +269,14 @@ if (capabilities.Find(KeyType.Bls12381G2, KeyStoreOperation.BbsSign, KeyStoreAlg
     StoredKeyInfo? bbsInfo = await store.GetInfoAsync("bbs-key", bbsKey.InstanceId);
     Console.WriteLine($"  Signed {claims.Length} messages → {bbsSignature.Length} bytes");
     Console.WriteLine($"  Verifies: {bbsProvider.Verify(bbsInfo!.PublicKey, bbsSignature, claims, header)}");
+
+    // An empty message list is valid input: the signature then covers the header
+    // alone. This is what the W3C bbs-2023 cryptosuite signs when every statement
+    // of a credential is mandatory (it binds those through the header).
+    byte[] headerOnly = await store.SignBbsAsync(new KeyBbsSignRequest(
+        "bbs-key", bbsKey.InstanceId, KeyStoreAlgorithms.BbsBls12381Sha256, [], header));
+    Console.WriteLine($"  Signed 0 messages → {headerOnly.Length} bytes");
+    Console.WriteLine($"  Verifies over no messages: {bbsProvider.Verify(bbsInfo.PublicKey, headerOnly, [], header)}");
 }
 else
 {

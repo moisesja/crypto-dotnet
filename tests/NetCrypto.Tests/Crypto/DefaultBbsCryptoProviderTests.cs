@@ -238,12 +238,20 @@ public class DefaultBbsCryptoProviderTests
 
     // --- Edge cases ---
 
+    // Issue #33: an empty message list used to be refused with ArgumentException("messages").
+    // The scheme defines it (draft-10 §3.5.1), and it is what bbs-2023 signs when every
+    // statement is mandatory. The shapes are covered in depth by BbsEmptyShapesTests.
     [Fact]
-    public void Sign_EmptyMessages_ThrowsArgumentException()
+    public void Sign_EmptyMessages_SignsTheHeaderAlone_AndVerifies()
     {
-        var (sk, _) = GenerateBbsKeyPair();
-        var act = () => _bbs.Sign(sk, new List<byte[]>());
-        act.Should().Throw<ArgumentException>();
+        var (sk, pk) = GenerateBbsKeyPair();
+        var noMessages = new List<byte[]>();
+        var header = "header-only"u8.ToArray();
+
+        var signature = _bbs.Sign(sk, noMessages, header);
+
+        signature.Should().HaveCount(80);
+        _bbs.Verify(pk, signature, noMessages, header).Should().BeTrue();
     }
 
     [Fact]

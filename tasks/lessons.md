@@ -330,3 +330,293 @@ at 18/5,000 in an executable probe, every one verifying. Two lessons:
    file a follow-up. The user had to say "you fix it". A confirmed root cause plus a known
    minimal fix means the fix is the deliverable (workflow policy: AGENTS.md §Autonomous Bug
    Fixing).
+
+## L18 — "Proven by mutation" is not a regression test; code that cannot be tested needs a different shape
+
+Issue #32 (PR #37). Answering an adversarial finding — a default random source that wrote
+nothing hung the whole test run in secp256k1 key generation's unbounded retry loop — I added a
+limit of 16 draws to that loop and shipped it in `ef8979d` with no committed test. I had broken
+the source by hand, watched the run fail in nine seconds instead of hanging, and wrote that
+experiment into the plan file as the proof. I even recorded why there was no test: the
+generator's source is deliberately not injectable. The external reviewer changed the limit from
+16 to 1 in a copy of the assembly and all 1,356 tests still passed; an independent pass found
+nine more mutations of the same loop that nothing noticed.
+
+The experiment was real, so the change felt verified. But a one-off run shows that today's code
+works; it leaves nothing behind that fails when the code regresses, which is the whole of what
+AGENTS.md means by a regression test. And "it cannot be tested without an injection seam" was a
+fact about the shape I had chosen, not about the requirement. The reviewer's request — tests,
+with fault injection confined to testing — forced the right move: change the shape.
+`Generate(Secp256k1)` now makes one draw of sixteen candidates and hands them to an internal
+function over *bytes* that picks the first valid scalar. Bytes in, key out is testable with
+chosen values and gives nobody a way to substitute the generator. Reverting the limit would
+also have been an honest answer. Shipping it untested was not.
+
+→ Rule: AGENTS.md §4 ("Prove the regression test is genuine"). It does not yet say that an
+experiment recorded in a plan file is not a test, or that untestable production code is to be
+reshaped or dropped — proposed for promotion.
+
+## L19 — A fix made in answer to an adversarial finding is new code, written when you verify least
+
+Three times in PR #37, each time in the code I had just been shown was wrong:
+
+1. Round 1 showed that a source could keep the array `GetBytes` returns. I added a scratch
+   buffer and a copy, and wrote "never memory the source can reach, whatever the source does"
+   into the XML doc, PRD, README and CHANGELOG. An automated review approved that text. Round 2
+   then reached the returned array in 3,199 of 3,200 draws by walking from the scratch array to
+   the one allocated next to it. The copy was removed and the real boundary stated instead.
+2. The bounded loop of [[L18]], added in answer to round 2.
+3. The single-draw design that answered the review: I left the draw outside the `try/finally`,
+   so 512 drawn bytes stayed on the stack if the generator failed after writing — a regression
+   against the very loop I was replacing, found by round 4.
+
+Having just had a problem demonstrated to me, I was at my most certain that I understood it,
+and I checked the fix least. In the first case the fix also arrived with a *stronger* guarantee
+than the code it replaced, written before anything had attacked it. What finally worked was
+running round 4 against the local commit before pushing: the third defect never reached the
+reviewer. A fix for a finding goes back through the pass, and the sentence that claims the hole
+is closed is written after that, not with the patch.
+
+→ Rule: [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) ("Take the report
+skeptically in both directions"). The skill does not yet say that the fix for a finding is
+itself in scope for a pass before it is pushed or documented — proposed for promotion. See
+[[L4]], [[L9]].
+
+## L20 — A statement about a dependency's internals is a checkable fact
+
+My Phase 1 report told the owner that Ed25519 and X25519 keys "are generated inside
+libsodium", as part of the argument for keeping key generation off an injectable source. I
+never looked. NSec 26.4.0 draws the seed with `RandomNumberGenerator.Fill` in managed code and
+hands it to libsodium; `strings` on the assembly shows `RandomNumberGenerator` and no
+`randombytes` import. That is a thirty-second check. The same report called the generator "the
+operating system CSPRNG"; on Linux, .NET's is OpenSSL's, in process. An adversarial pass found
+both, after the claims were in the plan, the XML docs, the PRD and the CHANGELOG.
+
+The decision survived — five of the eight key types are still drawn inside the backends — but
+the owner had ruled on an argument that contained a false statement, and the owner's own words
+("always from the O.S.") then had to be reworded in every document. This is [[L12]] in a new
+place: there the unchecked claim was "X does not exist"; here it was "X works like this". Any
+sentence about what a backend does internally, if the argument leans on it, gets checked
+against the assembly or the source before it goes into a report.
+
+→ Rule: [[L12]]; AGENTS.md §4 (Verification Before Done). The wording there covers claimed
+limitations, not claims about how a dependency behaves — proposed for widening.
+
+## L21 — Do not open the pull request while a pass that can change the code is still running
+
+I opened PR #37 after the first adversarial round and wrote in its description that the second
+was still running. My reason was mechanical: as a subagent I could not sit idle waiting for it,
+so I used the time to get the PR up. An automated review ran on open and approved head
+`4b57d37`, praising the scratch-buffer `GetBytes` by name. Round 2 then broke that design, and
+four later commits changed the code the approval described. A second reviewer had to state
+that the earlier approval "no longer describes this head".
+
+Opening a PR invites review; that is declaring the work done, and AGENTS.md makes the
+adversarial pass part of done, not a follow-up. The honest options were to wait, to open it as
+a draft, or to stop and say I could not wait. What I learned too late is that the wait was
+avoidable: a subagent started with a fresh call blocks until it reports, while one resumed by
+message runs in the background and leaves the caller with nothing to do.
+
+→ Rule: AGENTS.md §4, Adversarial gate ("Run it BEFORE declaring completion"). It does not name
+opening a pull request as declaring completion — proposed for promotion, with "or open it as a
+draft".
+
+## L22 — Act on a path or a branch you named and checked, not on one you assumed
+
+Two incidents in the same issue, one cause.
+
+**A cleanup command reached another session's worktree.** To run the BBS-absent mode I needed
+the native library's copies out of this checkout's build outputs, and ran, from the repository
+root, `find . -path ./native -prune -o -name "libzkryptium_ffi.dylib" -print | … | xargs rm -f`.
+The prune covered `./native` only. `.claude/worktrees/adoring-brown-ca4ac2/native/…/target/release/`
+matched too, and two of that worktree's cargo outputs were deleted. The command printed what
+it was about to delete; I read the list after it had run. I rebuilt both files there from that
+worktree's own sources, and cannot show they are byte-identical to what was removed.
+
+**The shared checkout changed branch under me.** The external reviewer's session works in the
+same main checkout and switched it to its own branch while one of my subagents ran for hours.
+When I came back I ran `git checkout <sha> -- <file>` and edited four files without looking at
+which branch I was on. A commit would have landed on the reviewer's branch. The orchestrator
+caught it; I saved a patch, restored the files and moved to a dedicated worktree.
+
+Both times I acted on a picture of the workspace that was hours old. The check is one command.
+Delete by explicit path, or list first and read the list before deleting — never `find | xargs
+rm` from the repository root, which contains other sessions' worktrees under
+`.claude/worktrees/`. Run `git branch --show-current` before any git command that writes, and
+always after a long wait. Where a checkout is shared, take a worktree of your own from the
+first edit.
+
+→ Rule: the issue-agent protocol's ground rules (own worktree; `git branch --show-current`
+before every commit; cleanup scoped to an explicit path), added during this issue. They live
+only in that session's protocol file — proposed for promotion to AGENTS.md Task Management §0
+and [`issue-kickoff`](../.claude/skills/issue-kickoff/SKILL.md). See [[L10]].
+
+## L23 — A "narrow" adversarial round ran eight hours: bound it in the brief, and know when to stop adding pins
+
+The third adversarial round on PR #37 was scoped to one commit: a fourteen-line loop, three
+tests and some wording. It ran for 7.9 hours and the orchestrator had to tell me to converge.
+The fourth round, on a change of the same size, took 24 minutes and found a real regression and
+a real test gap.
+
+The difference was my brief. Round 3's had no time limit and no order of priority. It said
+"attack at least these" and "ideas, not a limit", asked for mutants of every test with the
+whole suite run against each, for hundred-run flakiness loops under several runtime settings,
+and for every non-finding to be listed. It also let the scope spread from the loop to the
+exception contracts of five entry points and a key store's idempotency ledger. And a blocking
+subagent call cannot be watched or stopped: once it was out, the brief was the only control I
+had. Round 4's brief said: about 40 minutes, no more than 60; work these six numbered attacks
+in order; say which you did not reach.
+
+The second thing that would not converge was the work itself. Every round found mutants that
+survived the suite; I answered with another reflection or IL test; the next round found
+mutants of that test. Four rounds in, the orchestrator's rule ended it: where a surviving
+mutant can only be killed by more test machinery, narrow the claim — in the PRD, the XML docs
+and the test names — to what the tests show, and list the survivors plainly. Tests that read
+the compiled code are tripwires for a kind of change, not proofs that no change of that kind is
+possible. Saying so, with the list, is the stopping point; "no surviving mutants" is not a
+reachable one.
+
+→ Rule: [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md). "How to run it" has
+no guidance on a time box or an order of attacks, and "Definition of a completed pass" does not
+say what to do with a survivor that only more machinery would kill — both proposed for
+promotion. See [[L9]].
+
+## L24 — A guard that refuses one shape was also refusing everything that looks like it
+
+Issue #33 (BBS: accept an empty message list and an empty revealed set). My plan said the
+change was "three guards, nothing else in `src/`", and its evidence was thorough about the shape
+the issue named: I ran the native library with empty lists and showed it accepts them. What I
+did not ask is what *else* `if (messages.Count == 0) throw` had been stopping. The answer was
+every list that **reports** zero elements — and `IReadOnlyList<T>` is an interface the caller
+implements. Behind the guard, the encoder sized a buffer from `Count` and filled it with
+`foreach`. With the guard gone, the BCL's own `default(ArraySegment<T>)` (zero elements, an
+enumerator that throws) leaked `InvalidOperationException` from `Sign` and `DeriveProof`, and a
+hostile list leaked `NullReferenceException` and `OverflowException` — the exact types NFR-3
+forbids, introduced by a change described as removing a refusal.
+
+I had seen it coming. While writing tests I worked out that a `Count == 0` list with a live
+enumerator would now reach the encoder, labelled it "the same class as lists with `Count ≥ 1`,
+which already misbehave", and left it for the adversarial pass to judge. The orchestrator's
+brief had asked for precisely this inventory ("what else each guard was incidentally
+protecting"). The pass found it in twenty minutes; I could have fixed it before the pass ran.
+
+Before removing a guard, list every input it rejects, not just the one the issue wants
+accepted — for a count check, that is everything that can answer the count. And "it is the
+same class as something already broken" is a reason to look at whether the change widens the
+class, not a reason to move on.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) (family
+(c)). The skill has no step for *relaxing* validation — "enumerate what the removed check was
+incidentally rejecting" — proposed for promotion. See [[L1]], [[L3]].
+
+## L25 — When one input comes to carry the whole statement, re-run the boundary checklist for that input
+
+Same issue. With no messages, a BBS signature covers the header and nothing else. The store's
+return-path defense (NFR-6.3: verify against a private snapshot, hand the backend a separate
+copy) was applied to the messages and not to the header: `SignBbsAsync` gave the injected
+provider the same header array it later verified against. A provider that wrote to that buffer
+signed its own header and the store returned the signature. The hole dates from 1.6.0 and my
+change did not create it, but my change made the header the entire signed content, and I added
+a PRD acceptance criterion — "a zero-message signature over another header is rejected" —
+whose test used a provider that politely left the buffer alone. The asymmetry sat in ten lines
+of a method I was editing, under a comment explaining why the *messages* are copied.
+
+Two things to keep. First, a shape change can promote an input from "one of several things
+covered" to "the only thing covered"; that input then deserves the full delegating-type
+checklist on its own, even when the code path is old. Second, a test double that cooperates
+proves the cooperative case: the test was named for rejection and exercised only a provider
+that returned a stale signature, never one that tampered. [[L15]] said a test's name is a claim;
+this is the same lesson at a trust boundary.
+
+The fix has an edge worth stating as plainly as the fix: the pass then reached the store's own
+snapshot from the handed span with `Unsafe.Subtract`, because the two arrays are allocated side
+by side. The copy stops a provider that writes to what it was handed, and nothing more — the
+docs say exactly that, as [[L19]] taught after the same thing happened to `GetBytes`.
+
+→ Rule: NFR-6.3; [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) ("Mutable
+buffers, both directions"). Neither says to re-apply the checklist per input when a change
+alters what an input is responsible for — proposed for promotion. See [[L9]], [[L13]].
+
+## L26 — Bytes cannot prove who made a randomized artifact; say what the test shows instead
+
+Same issue. The draft has no fixture for the new shapes, so the vectors come from a second
+implementation. I named the tests `…AcceptsTheSecondImplementationsProof…` and wrote that the
+tool "carries the provenance of the vectors". The pass replaced all four pinned proofs with
+proofs NetCrypto had derived itself: every test and the tool's check stayed green. A BBS proof
+is randomized, so nothing in its bytes says where it came from; only the deterministic
+signatures can be re-derived and compared. The claim was unprovable by construction, and no
+amount of test machinery would have changed that.
+
+The honest version cost nothing: the tests say "the pinned proof", and the docs say what is
+shown (NetCrypto verifies it; the second implementation verifies it too), what is recorded
+rather than shown (who produced it), and how to see it again (regenerate, then run the tests).
+When a vector is not published bytes, ask of each field whether its origin is checkable —
+deterministic output is, randomized output is not — before naming a test after its source.
+
+→ Rule: AGENTS.md §2a, spec-vector coverage sweep ("pinned against **published bytes**, not
+writer/reader parity"). It does not cover cross-implementation vectors or randomized
+artifacts — proposed for a sentence there. See [[L15]], [[L23]].
+
+## L27 — [[L19]] and [[L21]] held again, an hour after I read them
+
+Same issue; two recurrences, recorded because reading a lesson did not prevent either.
+
+*A fix for a finding, least checked.* Answering the lists finding ([[L24]]) I wrote a helper
+that reads each caller list once — and sized its snapshot with `new T[count]` before reading
+any element. A list claiming `int.MaxValue` elements now threw `OutOfMemoryException` in calls
+that had allocated nothing before. My own plan cites the store's rule against exactly this
+(FR-7b rule 9: an absurd `Count` must never surface "as an `OutOfMemoryException` at the
+snapshot allocation"). I held it as a rule about the store rather than about reading an
+untrusted `Count`, and wrote the opposite into new code while fixing something else. Round 2,
+run against the local commit before anything was pushed, caught it — which is the half of
+[[L19]] that did work.
+
+*Waiting, as a subagent.* [[L21]] notes that a subagent resumed by message runs in the
+background while one started fresh blocks. I resumed the round-1 agent by message to reuse its
+harness, then ended my turn to wait as the protocol says — and the harness required a
+hand-back, so the orchestrator received a status report in place of a finished phase. For
+round 3 I started a fresh agent and pointed it at the earlier agent's scratch files, and the
+call simply returned when it was done. When I am the subagent and need the result before I can
+continue, the fresh, blocking call is the one that lets me wait.
+
+→ Rule: [[L19]], [[L21]]; the issue-agent protocol ("If you are waiting on a subagent, end your
+turn") does not say that ending a turn hands back — proposed for a correction there.
+
+## L28 — "Same results, same exceptions" is not "same behavior": compare the work done before a rejection
+
+PR #45 review, issue #33. The single read of [[L24]] copied each caller list and validated it
+afterwards. Three adversarial rounds compared it with the code before it — exception type,
+`ParamName`, message text, signatures byte for byte across nine container kinds — and found the
+outcomes identical. Round 3 even measured allocation, on *valid* input, and I answered by
+narrowing a CHANGELOG sentence to "same results and exceptions, one transient copy". The
+reviewer measured the other path: a 100,000-element list whose first message is `null` had cost
+one read and 1 KB, and now cost 100,000 reads and 1.8 MB. Validation had moved from "as each
+element is read" to "after all of them", and nothing I compared could see that, because every
+comparison was of what came out, never of what was done to get there.
+
+Two things went wrong, and the second is the one to keep. The first: an equivalence check has
+axes — outcome, order of faults, reads, bytes, time — and I checked the first two and called
+it "behaves as before". The second: when round 3 handed me a cost, I treated it as a claim to
+narrow. The protocol's convergence rule says to narrow a claim when only more test machinery
+could support it; it does not say to narrow a claim when a small change to `src/` would make
+it true again. I applied the rule that ends rounds to a finding that deserved a fix.
+
+The repair then took two tries, each instructive. Checking indices before the messages are
+read means checking them against a message count that is still only a claim, so the flag array
+`DeriveProof` had always used would be sized from a claim again ([[L27]]). I replaced it with
+a hash set — and round 4 drove the set quadratic with indices chosen to collide, and showed it
+costing fifty-odd bytes an index. The version that held keeps the flags while they are harmless
+if the claim is false (1 MiB) and uses a sorted set beyond. What finally made the code stable
+was writing its four rules down in one place — read once; check each element as it is read;
+no allocation sized from a claim; the caller's own exceptions pass through — and deriving both
+the code and the tests from that list, instead of adding each property as a patch on the last.
+
+When replacing how input is read, write the invariants first, and when comparing with the old
+code, measure reads and bytes on the *rejecting* inputs — first element bad, last element bad —
+as well as outcomes on the accepted ones.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) step 2
+("validate … *before* the call"). It says nothing about preserving *when* a check fires
+relative to reading the input — proposed for promotion, with "measure work before rejection
+against the previous code". The issue-agent protocol's convergence rule could say that
+narrowing is for claims, not for regressions a small fix removes. See [[L2]], [[L19]], [[L23]].

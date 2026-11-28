@@ -220,6 +220,13 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// by-reference counterpart to <see cref="IBbsCryptoProvider.Sign"/>, which takes a raw
     /// private scalar and therefore excludes exactly the keys a custody store exists to hold.
     /// </summary>
+    /// <remarks>
+    /// An empty <see cref="KeyBbsSignRequest.Messages"/> list is valid input, exactly as it is
+    /// for <see cref="IBbsCryptoProvider.Sign"/>: the signature then covers
+    /// <see cref="KeyBbsSignRequest.Header"/> alone. A store that advertises
+    /// <see cref="KeyStoreOperation.BbsSign"/> must accept it rather than report an argument
+    /// fault.
+    /// </remarks>
     /// <param name="request">The BBS signing request.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>The BBS signature.</returns>
@@ -227,10 +234,11 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// <paramref name="request"/> or its <see cref="KeyBbsSignRequest.Messages"/> is <c>null</c>.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// The request's alias, instance id, or algorithm id is invalid; the message set is empty or
-    /// exceeds the store's message-count bound (its <c>Count</c> is untrusted, and a byte bound
-    /// cannot limit a count of zero-byte messages); or the total message and header size exceeds
-    /// the advertised <see cref="KeyStoreCapability.MaxInputBytes"/>.
+    /// The request's alias, instance id, or algorithm id is invalid; the message list reports a
+    /// negative <c>Count</c> or one above the store's message-count bound (its <c>Count</c> is
+    /// untrusted, and a byte bound cannot limit a count of zero-byte messages); or the total
+    /// message and header size exceeds the advertised
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/>. An empty message list is not a fault.
     /// </exception>
     /// <exception cref="KeyNotFoundException">
     /// The alias holds no key in this namespace, or holds a different key instance.

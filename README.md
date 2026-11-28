@@ -174,7 +174,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | Signatures | ECDSA secp256k1 (SHA-256 prehash, 64-byte compact; low-S signing, low/high-S verification) | NBitcoin.Secp256k1 | SEC 2 / RFC 8812 ES256K | round-trip + high-S interop |
 | Signatures | Recoverable secp256k1 over a caller-supplied digest | NBitcoin.Secp256k1 | SEC 2; raw recovery id (no EVM `v`-encoding) | EIP-155 example vector |
 | Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs | round-trip + parity |
-| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.6 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | §8.4.1 BLS12-381-SHA-256 KeyGen fixture |
+| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.6 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | §8.4.1 BLS12-381-SHA-256 KeyGen fixture; zero-message and nothing-revealed shapes against a second implementation (the draft has no fixture for them — see [BBS shapes](#bbs-shapes)) |
 | Key agreement | X25519 (+ HKDF-SHA256 convenience) | NSec | RFC 7748 / RFC 5869 | two-party equality |
 | Key agreement | Raw ECDH Z: X25519, P-256, P-384, P-521 | BCL | RFC 7518 §4.6 usage | two-party equality |
 | KDF | Concat KDF | managed | NIST SP 800-56A §5.8.1 | parity tests |
@@ -216,6 +216,61 @@ canonicality decision to the caller.
 > cryptosuite binds its mandatory-disclosure group here). It is distinct from the
 > `presentationHeader` (`ph`) on `DeriveProof`/`VerifyProof`, which the *holder* chooses at
 > derive time (typically the verifier's challenge).
+
+### BBS shapes
+
+Both the message list and the revealed-index list may be empty — the scheme makes them optional,
+and the W3C `bbs-2023` cryptosuite needs both: it signs only the *non-mandatory* statements as
+BBS messages and binds the mandatory ones through the `header`, so a credential whose every
+statement is mandatory signs no message, and a holder who shows only the mandatory group reveals
+none.
+
+| Signed messages | Revealed | `Sign` / `Verify` | `DeriveProof` / `VerifyProof` | Checked against |
+|---|---|---|---|---|
+| one or more | one or more (or all) | ✅ 80-byte signature | ✅ proof of `272 + 32·hidden` bytes | round-trip and tamper tests |
+| one or more | **none** | ✅ | ✅ proof of `272 + 32·L` bytes for `L` messages — the largest proof for that count | a second implementation, both directions |
+| **none** (header only) | none — there is nothing to reveal, and any index is out of range | ✅ 80-byte signature | ✅ 272-byte proof | a second implementation, both directions; signature bytes equal |
+
+`ICapableKeyStore.SignBbsAsync` accepts an empty message list too. Zero messages is not one
+empty message: the two are signed differently and do not verify as each other. Signing no message
+with an empty header is allowed; such a signature carries no application data at all.
+
+**What a proof that reveals nothing shows.** When
+`VerifyProof(publicKey, proof, [], [], presentationHeader, header)` returns `true`, the prover
+knew a valid signature by that key over **that `header`** and some list of messages, and made the
+proof for **that `presentationHeader`**. That is all:
+
+- **It says nothing about what the messages are.** The header is the only signed content the
+  verifier has checked. With an empty header as well, `true` means only that this key signed
+  *some* list of that many messages — put what a verifier must be able to rely on into the
+  header, as `bbs-2023` does.
+- **It does not say who is presenting.** BBS proofs carry no holder binding, and a captured proof
+  can be replayed unless the presentation header is a value the verifier chose.
+- **It does not hide how many messages were signed.** A proof is 272 bytes plus 32 for each
+  message that is not revealed, so its length gives the count.
+- **Whether a disclosure that reveals nothing is acceptable is your decision.** The provider used
+  to refuse one; it no longer does, so a caller that must reject it has to check for it.
+
+**`DeriveProof` succeeding does not mean the signature is valid.** Proof generation does not
+check the signature against the messages, header or public key: given a signature that decodes
+but does not match, it still returns a proof, and that proof fails `VerifyProof`. With nothing
+revealed, no disclosed message exposes the mismatch either. Call `Verify` before `DeriveProof`.
+
+**How the empty shapes are checked.** draft-10 publishes no fixture for them: every signature
+fixture has at least one message and every proof fixture discloses at least one. They are
+checked against a second implementation instead, [`@digitalbazaar/bbs-signatures`](https://github.com/digitalbazaar/bbs-signatures)
+— the BBS library under Digital Bazaar's `bbs-2023` cryptosuite — which first has to reproduce
+the draft's published signature bytes and verify its published proofs. Its output for these shapes
+is pinned in [`tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json`](tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json)
+and asserted by the test suite on each of the three CI legs that build the native library (the
+fourth leg has no BBS to run): NetCrypto's zero-message signature is byte-equal to it, and
+NetCrypto verifies the pinned proofs. Those vectors are another implementation's bytes, not
+published IETF bytes. A signature is deterministic, so the pinned bytes can be re-derived and
+compared; a proof is randomized, so that the second implementation made the pinned proofs rests
+on the file's provenance record and on regenerating them with the tool. The reverse direction — that implementation verifying what NetCrypto signs
+and derives — is run by the development tool in [`tools/bbs-cross-check`](tools/bbs-cross-check),
+which is not part of the build, the tests, CI or the package and is the only thing in this
+repository that needs Node.
 
 ## Native BBS library and the supported "BBS-absent" mode
 

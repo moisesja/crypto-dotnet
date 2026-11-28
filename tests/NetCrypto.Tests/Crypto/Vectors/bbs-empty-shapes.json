@@ -1,0 +1,69 @@
+{
+  "description": "BBS (BLS12-381-SHA-256) shapes that draft-irtf-cfrg-bbs-signatures-10 has no fixture for: a signature over zero messages, and proofs that disclose no message. Produced by a second implementation; these are not published IETF bytes. Signatures are deterministic. Proofs are randomized, so regenerating this file changes every proofRevealingNothing value.",
+  "provenance": {
+    "producedBy": "tools/bbs-cross-check/cross-check.mjs",
+    "command": "cd tools/bbs-cross-check && npm ci --ignore-scripts && npm run generate",
+    "implementation": "@digitalbazaar/bbs-signatures",
+    "versions": {
+      "@digitalbazaar/bbs-signatures": "3.1.0",
+      "@noble/curves": "2.4.0",
+      "@noble/hashes": "2.4.0"
+    },
+    "node": "v24.18.0",
+    "generatedOn": "2026-11-28",
+    "ciphersuite": "BLS12-381-SHA-256",
+    "qualifiedAgainst": "draft-irtf-cfrg-bbs-signatures-10: reproduces 8.4.1 (public key), 8.4.4.1 and 8.4.4.2 (signature bytes); verifies the published proofs of 8.4.5.1, 8.4.5.2 and 8.4.5.3",
+    "inputs": "key pair of draft-10 8.4.1; messages are the first N of draft-10 8.2 (m_1..m_10); header and presentation header, where present, are the values of draft-10 8.4.4 and 8.4.5"
+  },
+  "keyPair": {
+    "secretKey": "60e55110f76883a13d030b2f6bd11883422d5abde717569fc0731f51237169fc",
+    "publicKey": "a820f230f6ae38503b86c70dc50b61c58a77e45c39ab25c0652bbaa8fa136f2851bd4781c9dcde39fc9d1d52c9e60268061e7d7632171d91aa8d460acee0e96f1e7c4cfb12d3ff9ab5d5dc91c277db75c845d649ef3c4f63aebc364cd55ded0c"
+  },
+  "cases": [
+    {
+      "name": "zero messages, header, presentation header",
+      "messages": [],
+      "header": "11223344556677889900aabbccddeeff",
+      "presentationHeader": "bed231d880675ed101ead304512e043ade9958dd0241ea70b4b3957fba941501",
+      "signature": "b2400767ba587b79d61fb09630ce03a2e8b3970efad84daca2e8776eab369b47a2a07a97ea066a25257e351fbcc0e16b3ecb1bc9fefd4ef3e7dc9e5921f5e7f2a032d0adb034b8b78e49b5c518c1f89a",
+      "proofRevealingNothing": "988375f20cf7d9d20bfae975009beefbaec4ef010421cdd284e7676de6878a44bc8de3f340d034051f1c51bc3fb21b1689065f1917d6ba6243a841b86bb3f6ab9d8c83f311a71e640669acd45108b4bfd3481a534e44f953e96339e166de541faa0091b3987d3fb5a6e4ea49284ae47a22b25988baba76c459cedf56505cdfacfae3b689ad2b630669f88b1ac8c5168d3942a80ec957bdb82683275f4a7472437276f553b3f056277e25e748e8ea7cc25b2ad3499b142913da321ef81acfd0ce759b4889f1b4132ac82605d54833e75b2f02e9940f3fd94110cb511d56120f8577022fbf112e8ed7172894f716702a181b09724b897f376a47191cc9629c8daeda29acc6c94de27465cce26d939ef8ab"
+    },
+    {
+      "name": "zero messages, no header, no presentation header",
+      "messages": [],
+      "header": "",
+      "presentationHeader": "",
+      "signature": "933b67aa14d25672fcc081be8524285a5236380b9e39d44a0422b82cbc054acb600dcfc8d3e74796b129908326f293792f786cbf62e561836b2eff5cb38fb2ab7c75409df88d7456e0e521910564fc82",
+      "proofRevealingNothing": "928d0a1524058768c62b66cddbae5971604e4a380c07cc50aeb754a288e797e3c8977f7273792bbcef9f2c681bd0bfef8c77cf8408a93a4a415ed107a7e02d51eb0aa8907353a3e508f85f1dab958c8ac5ea9967cb1eec1c9e8fe6e879a889178f0b9cc95596baecb1af9ff8bd43b102bb6e818934edf6e155e5db559d51ea4e8c74756b58f50737348a03dbe0bf74680daaf5d89246c2c12373c92c9880a94b7eb3612a6ff9ff0713f86d64f04a6a8d1ee991aa80a8f07ba6f1428f9397de53af127b5e0ddabe49c03021603df544bc1c004a6bdb9ddd89439724c23c9b69675a46bac5ae25bae821214a7241eedd9a156af7e2b13f5bb30899e1141a683b78cdf53e585ad53bba8b805f1d373840e6"
+    },
+    {
+      "name": "one message, nothing revealed",
+      "messages": [
+        "9872ad089e452c7b6e283dfac2a80d58e8d0ff71cc4d5e310a1debdda4a45f02"
+      ],
+      "header": "11223344556677889900aabbccddeeff",
+      "presentationHeader": "bed231d880675ed101ead304512e043ade9958dd0241ea70b4b3957fba941501",
+      "signature": "84773160b824e194073a57493dac1a20b667af70cd2352d8af241c77658da5253aa8458317cca0eae615690d55b1f27164657dcafee1d5c1973947aa70e2cfbb4c892340be5969920d0916067b4565a0",
+      "proofRevealingNothing": "a28a0cbcf74fc31c4641bce787a9a62c17cba797a034f571cbdb1d8c21cfd0ea870a04c230eb5740161c44c2fa9ff2f5838b56188dccf011dd4bc1a2c7d4dbbb01ceed00841b6a4300e521af4eb84f2cf8ff9a95aa97abd8f32b7941bcf99097b7503f6e6e5768af7c9d963c928ca60d1d5cf7e2bdd6b1748b388f5b5fca1e626d315dd64a6092af0a82cecab440774614070d328e047a0ac08f4d21128ec6e20aee82af506b74bfce97dd03107a1b2b19d12ba1788ece814be3da5c4896fcc8d44a8fcbb83dfd2f9a020cb095bdcbda3242c1d3bdd81f8fbb2e797dce73ef1b99015109d2cd67aa5cf18b5e9530972310e8da091293a672315e934da3fa10b334c20c4aecf13b0199b159c7edc256c24f5f0e251bd005aa55d8a8a5a9062e375ace860216d1957a1a80d6a253dffdb5"
+    },
+    {
+      "name": "ten messages, nothing revealed",
+      "messages": [
+        "9872ad089e452c7b6e283dfac2a80d58e8d0ff71cc4d5e310a1debdda4a45f02",
+        "c344136d9ab02da4dd5908bbba913ae6f58c2cc844b802a6f811f5fb075f9b80",
+        "7372e9daa5ed31e6cd5c825eac1b855e84476a1d94932aa348e07b73",
+        "77fe97eb97a1ebe2e81e4e3597a3ee740a66e9ef2412472c",
+        "496694774c5604ab1b2544eababcf0f53278ff50",
+        "515ae153e22aae04ad16f759e07237b4",
+        "d183ddc6e2665aa4e2f088af",
+        "ac55fb33a75909ed",
+        "96012096",
+        ""
+      ],
+      "header": "11223344556677889900aabbccddeeff",
+      "presentationHeader": "bed231d880675ed101ead304512e043ade9958dd0241ea70b4b3957fba941501",
+      "signature": "8339b285a4acd89dec7777c09543a43e3cc60684b0a6f8ab335da4825c96e1463e28f8c5f4fd0641d19cec5920d3a8ff4bedb6c9691454597bbd298288abed3632078557b2ace7d44caed846e1a0a1e8",
+      "proofRevealingNothing": "b37d891ab0fd8e775dffff8b68a9eb6e5c64e4c81181c130f2e36fae7b6ca638f41eb8bdfd7eade26d2bf00cbeceac1e86607527c945b465e6a353ff57696826b7684d0b7f21280bc45c8557081aab9f3fca3f27c352ee10343da878fbce36e7966cb5b6c6cbc475564de1ea1e796cab3542f000f97f3b915ef5a50d53afd14f804fc034a4ae82c0ce4c1f55049d3e9f6c233a1dc93103c0534cc3528c523cced7e3dec5933848621137a970a7cd10cf4558a2fab1594813f222f7b95e710cb32c65aed8d84f0ae891a1074c7eeb44a963b8497181160d5c966123c393e5a2c6c51fa14eecf117e176bcd7a81bce202e051a8e2c6d926a423da5934cbd5daba02bc94638c6e628ee5f30960cb5e13ea1033e345711e346e08525ec0bd52e577cc8970de429e5d5bddc6e4dcfceb16b813dd36b0c51d1bff2f17ac65fa25ef1a3a3b448f599dc35c1ccfc55ccb31d28121516f93ca0238cc895958284975a1815d5d27d613dd1485b750437ace3be24a04c8760c3d26b2babfe1d2bc533d613039847e57d1bc6655c82cee6690615332f46f0dc0f4545c1e746dbfc80a13f95d097d3004e636d83c54783241746e8664442eaaa668a56dec875417189d7c2d948886bb167b5f03538e25df0168d52d451590d6947795d464582a3d4874ee6ef95fa580905aeeb7c25720372b4160368921013b9848af466de745813b7d7a460fc73bc2cc470641569fb92c5031ec86a8171d64e07b7d7c13205ecc99692cedb624aaf0df038b0d5a87a0bff5d886c8baa34c222f35cec0ad104fddb6598fd54200e8bb4030b467ffae85d598219ee4811"
+    }
+  ]
+}
