@@ -21,10 +21,12 @@ namespace NetCrypto.Tests.NonFunctional;
 /// </para>
 /// <para>
 /// The structural tests are tripwires for the direct routes, not a proof. A signature scan cannot
-/// see a source carried in a field typed <see cref="object"/> or wrapped in a delegate.
-/// <c>RandomSourceWiringTests</c> stands behind both kinds: it reads the compiled code that key
-/// generation actually runs, whatever the source would have travelled as and whenever it would
-/// have taken effect.
+/// see a source carried in a field typed <see cref="object"/> or wrapped in a delegate, and a
+/// <c>readonly</c> field can still hold an array or a box that is written into.
+/// <c>RandomSourceWiringTests</c> adds a third kind of tripwire: it reads the compiled code that
+/// key generation runs and what that code references, which catches several routes the other two
+/// miss. None of the three, alone or together, proves that no route exists; the mutants known to
+/// survive all of them are listed in the issue's plan file.
 /// </para>
 /// </remarks>
 public class RandomSourceIsolationTests
@@ -188,11 +190,12 @@ public class RandomSourceIsolationTests
     }
 
     [Fact]
-    public void DefaultKeyGenerator_HoldsNoReplaceableState()
+    public void DefaultKeyGenerator_HasNoAssignableField_AndTakesNothingAtConstruction()
     {
         // A hook does not need IRandomSource in its signature: a settable delegate, a thread-static
-        // override or a constructor argument of any type would do. So the generator may hold
-        // nothing that can be assigned after construction and takes nothing at construction.
+        // override or a constructor argument of any type would do. So the generator may have no
+        // field that can be reassigned and takes nothing at construction. (This does not see what
+        // a readonly field's object holds, nor state kept in another class.)
         var generatorTypes = new[] { typeof(DefaultKeyGenerator) }
             .Concat(typeof(DefaultKeyGenerator).GetNestedTypes(AllDeclared)
                 // Compiler-generated lambda caches are assigned lazily by the compiler's own code.

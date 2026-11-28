@@ -791,20 +791,28 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
    (rule 3); and it would govern three of the eight key types while appearing to govern all of
    them. The supported ways to get a chosen key are `IKeyGenerator.FromPrivateKey` (a specific
    key) and `ICapableKeyStore.GenerateAsync` (a key generated inside a custody boundary).
-   `DefaultKeyGenerator` holds no state that can be assigned after construction and takes
-   nothing at construction; none of the code its `Generate*` methods run inside NetCrypto
-   invokes a delegate, calls through `IRandomSource`, or reads assignable static state; its two
-   managed draws reference nothing but the fixed source, the curve backend and the key model;
-   and `AddNetCrypto()` registers every provider by implementation type, never by factory or
-   instance. These are checked from the compiled code (acceptance criteria below). They are
-   tripwires for the routes a well-meant change would take, not a proof against every possible
-   one. Adding an `IRandomSource` parameter, property or field — or any other way to supply
-   randomness — to a NetCrypto type is a threat-model change that must be made in this FR first.
+   As shipped: `DefaultKeyGenerator` has no field that can be reassigned and a single
+   parameterless constructor; none of the code its `Generate*` methods run inside NetCrypto
+   invokes a delegate, calls through `IRandomSource`, or reads a static field that can be
+   reassigned; its two draw methods reference only members on a closed list; and `AddNetCrypto()`
+   registers every provider by implementation type. Tests read the compiled code and the
+   registrations to hold these (acceptance criteria below). **They are tripwires, not a proof.**
+   Each one sees a kind of change — a new parameter, a hook, a call to another source — and each
+   has known blind spots, stated in the criteria and listed with the mutants that survive them in
+   the issue's plan file. What they cannot replace is review of any change to
+   `DefaultKeyGenerator`. Adding an `IRandomSource` parameter, property or field — or any other
+   way to supply randomness — to a NetCrypto type is a threat-model change that must be made in
+   this FR first.
 
-   Key generation also **fails closed on a generator that is not producing random bytes**:
-   secp256k1 generation draws a fresh scalar when one is rejected (probability about 2^-128 per
-   draw), at most 16 times, and then throws `CryptographicException` instead of retrying without
-   bound. A working generator reaches that limit with probability about 2^-2048.
+   **secp256k1 rejection is bounded.** A 32-byte value is a valid secp256k1 scalar unless it is
+   zero or not below the group order (probability about 2^-127.65). `Generate(Secp256k1)` draws
+   sixteen candidates in a single call, uses the first valid one, and throws
+   `CryptographicException` if none is valid (probability about 2^-2042 with a working
+   generator); it has no retry loop. The choice among candidates is a deterministic internal
+   function over bytes (`CreateSecp256k1FromCandidates`), which is what makes it testable
+   without any way to substitute the generator. This bounds rejection and nothing more: it does
+   **not** detect a generator that has lost its entropy. One that repeats a valid value yields
+   the same key every time, for secp256k1 and for every other key type, with no error.
 2. **`GetBytes` belongs to NetCrypto, not to the implementation.** It is an extension method
    over the one-method interface, so it is the method that runs whenever the receiver is typed
    as `IRandomSource` — which is what a container hands out. (A class that declares an instance
@@ -818,10 +826,10 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
 3. **NFR-6, as it applies to an injected source.**
    - *Trust boundary.* An `IRandomSource` is trusted, in-process code. The guarantees below hold
      for an implementation that stays within memory safety. One that uses the runtime's
-     unverifiable facilities — `unsafe` code, platform invoke, runtime code generation, or the
-     unsafe helper APIs (`Unsafe`, `MemoryMarshal`, `Marshal`, `GCHandle`) — can read and write
-     any memory in the process, the result array and every key included, and nothing a managed
-     library does can prevent that. A copy through a scratch buffer does not move that boundary
+     unverifiable facilities — for example `unsafe` code, platform invoke, runtime code
+     generation, or the unsafe helper APIs (`Unsafe`, `MemoryMarshal`, `Marshal`, `GCHandle`);
+     the list is not exhaustive — can read and write any memory in the process, the result array
+     and every key included, and nothing a managed library does can prevent that. A copy through a scratch buffer does not move that boundary
      and is deliberately not made: it was built and attacked during this FR's adversarial pass,
      and such a source found the result array next to the scratch buffer at every size tried —
      in all but one of 3,200 draws on the small-object heap and in most draws on the
@@ -899,18 +907,33 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
     is sealed, field-less and parameterless;
   - every field of `DefaultKeyGenerator` is `readonly` or `const`, it has one constructor with
     no parameters, and its one random-source field is a `static readonly DefaultRandomSource`.
+    (A `readonly` field holding an array or other mutable object is not seen.)
 - [ ] **Wiring** (read from the compiled IL): `DefaultRandomSource.Fill` is the only method in
   the assembly that calls `RandomNumberGenerator`, and it calls `RandomNumberGenerator.Fill` and
   nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; the
   only caller of `IRandomSource.Fill` is `RandomSourceExtensions.GetBytes`, and nothing in the
   assembly calls `GetBytes`; no method calls `System.Random`.
-- [ ] **The managed draws** (IL): the two methods that call `DefaultRandomSource.Fill`
-  (`GenerateSecp256k1`, `GenerateBls`) reference nothing but `DefaultKeyGenerator`,
-  `DefaultRandomSource`, `KeyPair`, `CryptographicException`, the NBitcoin secp256k1 and
-  Nethermind BLS backends, and whole-buffer span operations (construction, conversion, `Clear`) —
-  no slicing or indexing of the drawn buffer, and no other source of bytes.
-- [ ] `AddNetCrypto()` on an empty collection adds exactly four registrations, each a singleton
-  registered by implementation type (no factory, no instance).
+- [ ] **The two draw methods** (IL): `GenerateSecp256k1` and `GenerateBls`, the callers of
+  `DefaultRandomSource.Fill`, each call it from exactly one place and reference only: three named
+  members of `DefaultKeyGenerator` (the fixed source and the helpers `BuildBlsKeyPair` and
+  `CreateSecp256k1FromCandidates`), `DefaultRandomSource.Fill`, members of the NBitcoin secp256k1
+  and Nethermind BLS namespaces, and span construction, conversion and `Clear`. This catches a
+  draw method that reaches for another source of bytes (a GUID, a timestamp, a hash code,
+  reflection, `dynamic`). It does **not** constrain the helpers those methods call, instructions
+  that name no member (array element access, arithmetic), which backend members are used, or
+  whether any of it is used correctly.
+- [ ] **secp256k1 candidates** (deterministic, through `CreateSecp256k1FromCandidates` with chosen
+  bytes): a rejected scalar — zero, the group order `n`, `n + 1`, `2^256 − 1` — followed by a
+  valid one yields the valid one's key; the first valid candidate is used, not a later one; `1`
+  and `n − 1` are accepted; fifteen rejected candidates followed by a valid sixteenth succeed;
+  sixteen rejected candidates throw exactly `CryptographicException`; a buffer of 0, 1, 15 or 17
+  candidates, or one byte short or long, is refused with `ArgumentException` (`candidates`) — with
+  seventeen, the only valid scalar is the seventeenth; the candidates are cleared on the success,
+  failure and refusal paths. The tests write sixteen as a literal, so a changed limit fails them.
+- [ ] `AddNetCrypto()` on an **empty** collection adds exactly four registrations, each a
+  singleton registered by implementation type (no factory, no instance). What a non-empty
+  collection gets is covered only for `ICryptoProvider` and `IRandomSource` (the "registered
+  first wins" tests above).
 - [ ] No file under `samples/` references `RandomNumberGenerator` (a review-time `grep`; no test).
 - [ ] **No swappable code on the key-generation path** (IL, following every call the
   generator's `Generate*` methods make inside the assembly): none of the code reached invokes a
@@ -919,8 +942,8 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   class, or one that only takes effect after some number of draws.
 - [ ] **Key space:** for every `KeyType`, every byte position of the private key varies across
   128 generated keys; 1,500 generated keys are all distinct for each of secp256k1, BLS12-381 G1
-  and BLS12-381 G2. (This shows a draw of 16 bits or fewer; a larger shortfall is what the
-  managed-draws criterion above is for.)
+  and BLS12-381 G2. (This shows a missing draw or one of 16 bits or fewer. No test here shows a
+  larger shortfall: a key drawn from 24 or 32 bits passes.)
 - [ ] No NSec/NBitcoin/Nethermind type in the new signatures (NFR-1); declared in
   `PublicAPI.Unshipped.txt` (additive; semver minor).
 - [ ] The `Encryption` and `DependencyInjection` samples call the API on an `IRandomSource`-typed

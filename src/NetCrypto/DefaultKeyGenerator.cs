@@ -17,11 +17,18 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     // (PRD FR-23 rule 1; pinned by RandomSourceIsolationTests).
     private static readonly DefaultRandomSource PlatformRandom = new();
 
-    // Draws allowed for one secp256k1 key. With a working generator the second is needed about
-    // once in 2^128 keys, so reaching this limit (probability about 2^-2048) means it is broken.
-    private const int MaxSecp256k1ScalarDraws = 16;
+    // A secp256k1 key is made from the first valid scalar among this many 32-byte candidates,
+    // all drawn in one call. A random value is rejected (it is zero, or not below the group
+    // order) with probability about 2^-127.65, so the first candidate is the one used in
+    // practice; all sixteen are rejected with probability about 2^-2042.
+    internal const int Secp256k1ScalarCandidates = 16;
+    private const int Secp256k1ScalarSize = 32;
 
     /// <inheritdoc />
+    /// <exception cref="CryptographicException">For <see cref="KeyType.Secp256k1"/>: none of the
+    /// sixteen candidate scalars drawn from the platform generator was valid. This bounds
+    /// rejection; it does not detect a generator that has lost its entropy, which can repeat a
+    /// valid value and so repeat a key for any key type.</exception>
     public KeyPair Generate(KeyType keyType)
     {
         return keyType switch
@@ -311,24 +318,44 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
 
     private static KeyPair GenerateSecp256k1()
     {
-        ECPrivKey? privKey = null;
-        Span<byte> keyBytes = stackalloc byte[32];
-        Span<byte> privateKeyBytes = stackalloc byte[32];
+        // One draw, for all the candidates: there is no retry loop here, so there is nothing that
+        // can run without bound, and what happens to the drawn bytes is the pure function below.
+        Span<byte> candidates = stackalloc byte[Secp256k1ScalarCandidates * Secp256k1ScalarSize];
+        PlatformRandom.Fill(candidates);
+        return CreateSecp256k1FromCandidates(candidates);
+    }
+
+    /// <summary>
+    /// Builds a secp256k1 key pair from the first valid scalar among
+    /// <see cref="Secp256k1ScalarCandidates"/> consecutive 32-byte candidates, and clears the
+    /// candidates before returning or throwing.
+    /// </summary>
+    /// <remarks>
+    /// Takes bytes, not a source of them: it is the deterministic half of key generation, so
+    /// that the handling of rejected scalars can be tested with chosen values. It gives a caller
+    /// nothing <see cref="FromPrivateKey"/> does not, and is not a way to supply randomness to
+    /// <see cref="Generate"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentException"><paramref name="candidates"/> is not exactly
+    /// <see cref="Secp256k1ScalarCandidates"/> × 32 bytes.</exception>
+    /// <exception cref="CryptographicException">No candidate is a valid scalar.</exception>
+    internal static KeyPair CreateSecp256k1FromCandidates(Span<byte> candidates)
+    {
+        Span<byte> privateKeyBytes = stackalloc byte[Secp256k1ScalarSize];
         try
         {
-            // A random 32-byte value is a valid scalar with probability about 1 - 2^-128, so the
-            // first draw succeeds in practice and the retry exists only for that corner. A
-            // generator that fails this many times in a row is not producing random bytes:
-            // stop, rather than loop forever on it.
-            for (var attempt = 0; privKey is null; attempt++)
-            {
-                if (attempt == MaxSecp256k1ScalarDraws)
-                    throw new CryptographicException(
-                        "The platform random number generator did not produce a valid secp256k1 scalar.");
+            if (candidates.Length != Secp256k1ScalarCandidates * Secp256k1ScalarSize)
+                throw new ArgumentException(
+                    $"Expected {Secp256k1ScalarCandidates} candidates of {Secp256k1ScalarSize} bytes, got {candidates.Length} bytes.",
+                    nameof(candidates));
 
-                PlatformRandom.Fill(keyBytes);
-                ECPrivKey.TryCreate(keyBytes, out privKey);
-            }
+            ECPrivKey? privKey = null;
+            for (var offset = 0; privKey is null && offset < candidates.Length; offset += Secp256k1ScalarSize)
+                ECPrivKey.TryCreate(candidates.Slice(offset, Secp256k1ScalarSize), out privKey);
+
+            if (privKey is null)
+                throw new CryptographicException(
+                    $"None of the {Secp256k1ScalarCandidates} values drawn from the platform random number generator is a valid secp256k1 scalar.");
 
             var pubKey = privKey.CreatePubKey();
 
@@ -342,7 +369,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         }
         finally
         {
-            keyBytes.Clear();
+            candidates.Clear();
             privateKeyBytes.Clear();
         }
     }

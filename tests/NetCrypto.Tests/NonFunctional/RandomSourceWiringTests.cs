@@ -12,9 +12,12 @@ namespace NetCrypto.Tests.NonFunctional;
 /// the platform generator, and what the default source and the key generator's draws call.
 /// </summary>
 /// <remarks>
-/// This pins the wiring, not the amount of entropy a key ends up with: code that drew correctly
-/// and then discarded most of what it drew would pass here. <c>DefaultKeyGeneratorTests</c> covers
-/// that side as far as a black-box test can.
+/// These are tripwires for a change that reaches for another source of bytes, or for another way
+/// to be handed one. They pin what the code references, not what it computes: code that drew
+/// correctly and then used only part of what it drew, through members these tests already allow,
+/// passes here. <c>DefaultKeyGeneratorTests</c> covers that side as far as a black-box test can,
+/// which is a missing or very small draw. The mutants known to survive both are listed in the
+/// issue's plan file.
 /// </remarks>
 public class RandomSourceWiringTests
 {
@@ -87,25 +90,28 @@ public class RandomSourceWiringTests
     }
 
     [Fact]
-    public void TheManagedDraws_UseNothingButTheSourceTheBackendAndTheKeyModel()
+    public void TheTwoDrawMethods_ReferenceOnlyMembersOnAClosedList_AndEachDrawOnce()
     {
-        // The two methods whose random bytes NetCrypto draws itself. Calling the default source
-        // is not enough: a method could call it, discard the result, and build the key from a
-        // timestamp, a GUID, a hash code, reflection, or a slice of what it drew. So everything
-        // these methods reference is held to a closed list: the fixed source, the curve backend,
-        // the key model, and whole-buffer span operations (no slicing, no indexing) — by member
-        // name, so that a new helper on the generator is not let through either. A change to
-        // either method that reaches for anything else has to change this list, on purpose.
+        // The two methods through which NetCrypto draws random bytes for a key. Calling the
+        // default source is not enough: a method could call it, discard the result, and build
+        // the key from a timestamp, a GUID, a hash code or reflection. So every member these two
+        // methods reference must be on the list below. A change to either method that reaches for
+        // anything else has to change this list, on purpose.
+        //
+        // What this does NOT show, and is not meant to: it does not constrain the helpers the two
+        // methods call (BuildBlsKeyPair, CreateSecp256k1FromCandidates), instructions that name
+        // no member (array element access, arithmetic), which backend members are used, or
+        // whether the listed members are used correctly. A change that weakened a key using only
+        // those would pass here. It is a tripwire for reaching for another source of bytes in
+        // these two methods, not a proof of what they compute.
         var fill = typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!;
         var draws = Calls.Where(call => call.Callee == fill).Select(call => call.Caller).Distinct().ToList();
         draws.Select(method => method.Name).Should().BeEquivalentTo("GenerateSecp256k1", "GenerateBls");
 
         var named = new Dictionary<Type, string[]>
         {
-            [typeof(DefaultKeyGenerator)] = ["PlatformRandom", "BuildBlsKeyPair"],
+            [typeof(DefaultKeyGenerator)] = ["PlatformRandom", "BuildBlsKeyPair", "CreateSecp256k1FromCandidates"],
             [typeof(DefaultRandomSource)] = [nameof(DefaultRandomSource.Fill)],
-            [typeof(KeyPair)] = [".ctor"],
-            [typeof(CryptographicException)] = [".ctor"],
             [typeof(Span<byte>)] = [".ctor", "op_Implicit", "Clear"],
             [typeof(ReadOnlySpan<byte>)] = [".ctor", "op_Implicit"],
         };
@@ -114,7 +120,8 @@ public class RandomSourceWiringTests
         var unexpected = new List<string>();
         foreach (var draw in draws)
         {
-            foreach (var member in ReferencedBy(draw))
+            var references = ReferencedBy(draw).ToList();
+            foreach (var member in references)
             {
                 var owner = member.DeclaringType!;
                 var allowed =
@@ -124,10 +131,13 @@ public class RandomSourceWiringTests
                 if (!allowed)
                     unexpected.Add($"{draw.Name} -> {owner.FullName}.{member.Name}");
             }
+
+            // One call site for the draw: secp256k1 takes all its candidates at once, so there
+            // is no second or seventeenth draw to bound.
+            references.Count(member => member.Equals(fill)).Should().Be(1, $"{draw.Name} draws once");
         }
 
-        unexpected.Should().BeEmpty(
-            "the managed draws may use only DefaultRandomSource, the curve backend, the key model and whole-buffer span operations");
+        unexpected.Should().BeEmpty("the two draw methods may reference only the members listed in this test");
     }
 
     [Fact]

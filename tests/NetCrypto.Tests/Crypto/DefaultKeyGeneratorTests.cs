@@ -249,4 +249,167 @@ public class DefaultKeyGeneratorTests
 
         keys.Should().HaveCount(keyCount);
     }
+
+    // ── secp256k1: the first valid scalar among sixteen candidates (FR-23 rule 1) ──
+    //
+    // Generate(Secp256k1) draws sixteen 32-byte candidates in one call and hands them to
+    // CreateSecp256k1FromCandidates, which is deterministic: bytes in, key out. These tests drive
+    // that function with chosen bytes, so the handling of rejected scalars is covered without any
+    // way to substitute the generator. The count of sixteen is written as a literal here on
+    // purpose: a changed limit in the product must fail these tests, not move with them.
+
+    private const int ScalarSize = 32;
+    private const int CandidateCount = 16;
+
+    // The secp256k1 group order n. A scalar is valid when it is in [1, n − 1].
+    private static readonly byte[] GroupOrder =
+        Convert.FromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141");
+
+    private static readonly byte[] Zero = new byte[ScalarSize];
+    private static readonly byte[] GroupOrderPlusOne =
+        Convert.FromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364142");
+    private static readonly byte[] AllOnes = Enumerable.Repeat((byte)0xFF, ScalarSize).ToArray();
+
+    private static readonly byte[] One =
+        Convert.FromHexString("0000000000000000000000000000000000000000000000000000000000000001");
+    private static readonly byte[] GroupOrderMinusOne =
+        Convert.FromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364140");
+    private static readonly byte[] ValidA =
+        Convert.FromHexString("1111111111111111111111111111111111111111111111111111111111111111");
+    private static readonly byte[] ValidB =
+        Convert.FromHexString("2222222222222222222222222222222222222222222222222222222222222222");
+
+    private static readonly byte[][] Rejected = [Zero, GroupOrder, GroupOrderPlusOne, AllOnes];
+
+    /// <summary>The given scalars, in order, followed by <paramref name="filler"/> up to sixteen.</summary>
+    private static byte[] Candidates(byte[] filler, params byte[][] leading)
+    {
+        leading.Length.Should().BeLessThanOrEqualTo(CandidateCount);
+        return leading.Concat(Enumerable.Repeat(filler, CandidateCount - leading.Length))
+            .SelectMany(scalar => scalar).ToArray();
+    }
+
+    private void AssertIsTheKeyFor(KeyPair keyPair, byte[] scalar)
+    {
+        keyPair.KeyType.Should().Be(KeyType.Secp256k1);
+        keyPair.PrivateKey.Should().Equal(scalar);
+        using var restored = _generator.FromPrivateKey(KeyType.Secp256k1, scalar);
+        keyPair.PublicKey.Should().Equal(restored.PublicKey);
+    }
+
+    public static TheoryData<string, byte[]> RejectedScalars() => new()
+    {
+        { "zero", Zero },
+        { "the group order n", GroupOrder },
+        { "n + 1", GroupOrderPlusOne },
+        { "2^256 - 1", AllOnes },
+    };
+
+    [Theory]
+    [MemberData(nameof(RejectedScalars))]
+    public void Secp256k1Candidates_ARejectedScalarFollowedByAValidOne_UsesTheValidOne(string what, byte[] rejected)
+    {
+        var candidates = Candidates(filler: ValidB, rejected, ValidA);
+
+        using var keyPair = DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+        keyPair.PrivateKey.Should().Equal(ValidA, $"{what} is not a valid scalar, so the next candidate is the key");
+        AssertIsTheKeyFor(keyPair, ValidA);
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_TheFirstValidScalarIsUsed_NotALaterOne()
+    {
+        using var keyPair = DefaultKeyGenerator.CreateSecp256k1FromCandidates(Candidates(filler: ValidB, ValidA));
+
+        AssertIsTheKeyFor(keyPair, ValidA);
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_TheSmallestAndLargestValidScalarsAreAccepted()
+    {
+        using var smallest = DefaultKeyGenerator.CreateSecp256k1FromCandidates(Candidates(filler: ValidB, One));
+        using var largest = DefaultKeyGenerator.CreateSecp256k1FromCandidates(Candidates(filler: ValidB, GroupOrderMinusOne));
+
+        AssertIsTheKeyFor(smallest, One);
+        AssertIsTheKeyFor(largest, GroupOrderMinusOne);
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_FifteenRejectedThenAValidOne_Succeeds()
+    {
+        // The sixteenth and last candidate is the only valid one.
+        var fifteenRejected = Enumerable.Range(0, CandidateCount - 1).Select(i => Rejected[i % Rejected.Length]).ToArray();
+        var candidates = fifteenRejected.Append(ValidA).SelectMany(scalar => scalar).ToArray();
+        candidates.Should().HaveCount(CandidateCount * ScalarSize);
+
+        using var keyPair = DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+        AssertIsTheKeyFor(keyPair, ValidA);
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_SixteenRejected_ThrowsCryptographicException()
+    {
+        var candidates = Enumerable.Range(0, CandidateCount).SelectMany(i => Rejected[i % Rejected.Length]).ToArray();
+
+        var act = () => DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+        act.Should().ThrowExactly<System.Security.Cryptography.CryptographicException>();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(15)]
+    [InlineData(17)]
+    public void Secp256k1Candidates_AnyOtherNumberOfCandidates_IsRefused(int count)
+    {
+        // Exactly sixteen, never fewer and never a seventeenth: with seventeen, the first sixteen
+        // here are rejected and only the extra one is valid, so a function that looked at it
+        // would return a key instead of throwing.
+        var candidates = Enumerable.Range(0, count)
+            .SelectMany(i => i < CandidateCount ? (count > CandidateCount ? GroupOrder : ValidA) : ValidA).ToArray();
+
+        var act = () => DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+        act.Should().ThrowExactly<ArgumentException>().WithParameterName("candidates");
+    }
+
+    [Theory]
+    [InlineData(CandidateCount * ScalarSize - 1)]
+    [InlineData(CandidateCount * ScalarSize + 1)]
+    public void Secp256k1Candidates_ALengthThatIsNotSixteenWholeScalars_IsRefused(int length)
+    {
+        var candidates = Enumerable.Repeat((byte)0x11, length).ToArray();
+
+        var act = () => DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+        act.Should().ThrowExactly<ArgumentException>().WithParameterName("candidates");
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_AreClearedOnEveryPath()
+    {
+        // Success, no valid scalar, and a refused buffer: the bytes handed in never outlive the call.
+        var accepted = Candidates(filler: ValidB, ValidA);
+        var allRejected = Enumerable.Range(0, CandidateCount).SelectMany(_ => AllOnes).ToArray();
+        var wrongLength = Enumerable.Repeat((byte)0x11, ScalarSize).ToArray();
+
+        DefaultKeyGenerator.CreateSecp256k1FromCandidates(accepted).Dispose();
+        ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(allRejected)))
+            .Should().Throw<System.Security.Cryptography.CryptographicException>();
+        ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(wrongLength)))
+            .Should().Throw<ArgumentException>();
+
+        accepted.Should().OnlyContain(b => b == 0);
+        allRejected.Should().OnlyContain(b => b == 0);
+        wrongLength.Should().OnlyContain(b => b == 0);
+    }
+
+    [Fact]
+    public void Secp256k1ScalarCandidates_IsSixteen()
+    {
+        DefaultKeyGenerator.Secp256k1ScalarCandidates.Should().Be(CandidateCount);
+    }
 }

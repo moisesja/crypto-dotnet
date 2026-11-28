@@ -119,11 +119,14 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddNetCrypto_RegistersEachProviderOnce_ByImplementationType_AsASingleton()
+    public void AddNetCrypto_OnAnEmptyCollection_RegistersEachProviderOnce_ByImplementationType_AsASingleton()
     {
-        // Read the registrations themselves. Resolving twice from the root provider cannot tell a
-        // singleton from a scoped service, and a factory or a pre-built instance — unlike an
-        // implementation type — could hand something from the container to a provider.
+        // Read the registrations themselves: resolving twice from the root provider cannot tell a
+        // singleton from a scoped service. A registration by implementation type leaves the
+        // container nothing to give a provider but what its constructors ask for —
+        // DefaultKeyGenerator's asks for nothing — where a factory or a pre-built instance could
+        // build the provider any way it liked. This reads an empty collection only; it says
+        // nothing about what is added when registrations are already present.
         var expected = new Dictionary<Type, Type>
         {
             [typeof(ICryptoProvider)] = typeof(DefaultCryptoProvider),

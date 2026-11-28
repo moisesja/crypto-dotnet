@@ -33,17 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the result is never null, never the wrong length, and a byte the source leaves unwritten is
   zero rather than leftover memory. What it cannot guarantee is the quality of the bytes: that
   is the source's. A source is trusted code — it sees the array only as a span, which
-  memory-safe code cannot keep, and a source that uses unverifiable facilities (`unsafe` code,
-  `Unsafe`, `Marshal`, platform invoke, emitted IL) is outside every guarantee this library
+  memory-safe code cannot keep, and a source that uses unverifiable facilities (for example
+  `unsafe` code, platform invoke, runtime code generation, or the unsafe helper APIs such as
+  `Unsafe`, `MemoryMarshal`, `Marshal` and `GCHandle`) is outside every guarantee this library
   makes.
 
 ### Changed
 
-- **secp256k1 key generation no longer retries without bound.** A drawn value that is not a
-  valid scalar (probability about 2^-128) is still redrawn, but after 16 rejected draws in a row
-  `Generate(KeyType.Secp256k1)` throws `CryptographicException`: a generator that fails that
-  often is not producing random bytes, and generation now stops instead of spinning. A working
-  platform generator never reaches the limit. (#32)
+- **secp256k1 key generation no longer retries without bound.** `Generate(KeyType.Secp256k1)`
+  used to redraw 32 bytes until they formed a valid scalar. It now draws sixteen 32-byte
+  candidates in one call, uses the first valid one, and throws `CryptographicException` if none
+  is valid. A random value is rejected with probability about 2^-127.65, so the first candidate
+  is used in practice and all sixteen are rejected with probability about 2^-2042. This bounds
+  rejection; it does not detect a generator that has lost its entropy — one that repeats a valid
+  value repeats the key, for every key type. (#32)
 
 ## [1.7.1] - 2026-08-20
 

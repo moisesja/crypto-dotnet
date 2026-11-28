@@ -297,8 +297,9 @@ as release assets.
     repeats itself repeats every salt and nonce drawn from it; keep one out of production
     registrations.
   - **A source is trusted code.** It sees the buffer it fills only as a span, which memory-safe
-    code cannot keep. A source that uses unverifiable facilities (`unsafe` code, `Unsafe`,
-    `Marshal`, platform invoke, emitted IL) can reach that buffer later and any other memory in
+    code cannot keep. A source that uses unverifiable facilities (for example `unsafe` code,
+    platform invoke, runtime code generation, or the unsafe helper APIs such as `Unsafe`,
+    `MemoryMarshal`, `Marshal` and `GCHandle`) can reach that buffer later and any other memory in
     the process; nothing in a managed library defends against that, and none of the guarantees
     above survive it.
   - **Write a replacement as a class.** A struct is copied each time it is converted to the
