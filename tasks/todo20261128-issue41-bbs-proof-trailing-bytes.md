@@ -1,0 +1,279 @@
+# Issue #41 — BBS: `VerifyProof` accepts a proof with 1 to 31 trailing bytes
+
+- **Branch:** `fix/bbs-proof-trailing-bytes-issue-41` (worktree `.claude/worktrees/issue-41`),
+  rebased onto `origin/main` @ `f844b37` (merge of PR #55, issue #51: zkryptium 0.9.0, CHANGELOG
+  `## [1.8.0] - 2026-11-28`, not yet tagged).
+- **Governing requirements:** FR-5 (BBS provider; change 8 from #51), NFR-3 (verify-style methods
+  return a documented `false`), AGENTS.md §2a (encoding canonicalization) and §4 (prove a
+  regression test genuine), PRD §8, lessons L16, L23, L28, L29.
+- **Pinned specification:** draft-irtf-cfrg-bbs-signatures-10, §4.2.4.3, §4.2.4.5, §4.2.4.6, §3.4.2.
+
+## Status
+
+Phase 1, **revised after #51 merged**. The first version of this plan (written against zkryptium
+0.6.1, commit `66ef1e0`) is replaced by this one. **Awaiting owner approval. No implementation
+edit has been made.**
+
+Phase 4 note from the orchestrator: do not merge until the owner has tagged `v1.8.0`; check
+`git ls-remote --tags origin v1.8.0` before merging and stop if it is missing.
+
+---
+
+## 1. What changed under this issue
+
+- `native/zkryptium-ffi` now builds against **zkryptium 0.9.0** (`zkryptium = "0.9"`, pinned by
+  `Cargo.lock`); `lib.rs` is unchanged.
+- 0.9.0's `BBSplusPoKSignature::from_bytes` checks the length first
+  (`src/bbsplus/proof.rs:91-98`): `bytes.len() < 272 || (bytes.len() − 144) % 32 != 0` → error.
+  That is draft-10 §4.2.4.5 steps 1–2 and 17 exactly.
+- The 1.8.0 CHANGELOG already records both symptoms as fixed by the upgrade: "A proof with
+  trailing bytes no longer verifies … (#41)" and "A short proof no longer writes to the host's
+  standard error … (#42 covers the rest of the native surface)". No test in the suite pins the
+  first: the only length tests (#33) cut or extend a proof by whole 32-byte scalars.
+- `VerifyProof` now reads the messages (a `null` throws), then the indices (anything but strictly
+  ascending returns `false`), then calls the native library. #51 states that order: "a null
+  message is still reported whatever the indices are".
+- PRD FR-5 change 8 (#51, owner-approved) sets the precedent for checks the backend now makes:
+  "The check lives in the native library (zkryptium 0.9.0 runs it on every verification path);
+  NetCrypto adds no managed duplicate. A regression in a future zkryptium is caught by the forgery
+  tests below". #51 proved its tests genuine by rebuilding against 0.6.1.
+
+## 2. Findings on `f844b37` (executed)
+
+Build: `cargo build --release --locked` (the binary's strings name `zkryptium-0.9.0`; SHA-256
+`48db33bb53abca10…`, the same bytes in the test output and in the scratch harness);
+`cargo test --release --locked` 3/3; `dotnet build NetCrypto.sln -c Release -warnaserror`
+0 warnings; the BBS tests (`Category!=BbsAbsent&FullyQualifiedName~Bbs`) 215/215 pass. The
+scratch harness (outside the repository, session scratchpad `issue41/harness`; results in
+`issue41/harness/run-f844b37/`) drives the public API and, separately, `bbs_proof_verify` by direct
+P/Invoke (what a different wrapper over the shipped native library would see).
+
+### 2.1 Trailing bytes: fixed at the source
+
+| Proof | Length | Accepted with r bytes appended (random non-zero, `0x00`, `0xFF`) | On `f72aec3` (0.6.1) |
+|---|---|---|---|
+| 3 messages, reveal {0,2} | 304 | none of 1..64 | 1..31 |
+| 3 messages, reveal none | 368 | none of 1..64 | 1..31 |
+| 0 messages, reveal none | 272 | none of 1..64 | 1..31 |
+| 10 messages, reveal {3} | 560 | none of 1..64 | 1..31 |
+| draft-10 §8.4.5.1 / .2 / .3 published proofs | 272 / 272 / 464 | none of +1, +7, +31, +32, +33 | +1, +7, +31 |
+
+Untouched proofs verify; truncation by 1..32 bytes never verifies. A direct native call returns
+`0` for the untouched proof and `-1` for +1, +31, +32.
+
+### 2.2 Short proofs: `false`, and nothing on stderr
+
+`VerifyProof` returns `false` for lengths 0, 1, 100, 239, 240, 271, and the process's stderr is
+empty (it carried four panic messages on `f72aec3`). The same through a direct native call. No
+probe in any mode made the native library write to stderr. (The secret-key probe printed a .NET
+stack trace from the harness itself: it tried to sign with the zero key, which now throws.)
+
+### 2.3 Cost, and how this relates to #56
+
+| Proof | `VerifyProof` | Time |
+|---|---|---|
+| valid, 336 B | `true` | 4.8 ms |
+| valid length, 32,336 B (1,000 extra scalars) | `false` | 427 ms |
+| valid length, 320,336 B (10,000 extra scalars) | `false` | 4,151 ms |
+| each of the three with 1 byte appended | `false` | 0.17–0.18 ms |
+
+An invalid length is rejected at decoding, before any generator is created, in constant time.
+A valid but oversized length is the attacker-chosen work #56 describes. #41 is length
+**validity** (is this a proof length at all?) and is now enforced by the backend in O(1); #56 is a
+length **bound** (how many scalars will this verifier accept?) and needs a managed check. They do
+not overlap in what they reject: no #41 input is expensive, and no #56 input has an invalid
+length.
+
+### 2.4 Parser audit (the issue's third "Done when" item), re-run on 0.9.0
+
+| Parser | Length | Draft-10 semantic rules | Observed through the public API |
+|---|---|---|---|
+| **Proof** (`VerifyProof`) | **Strict** (0.9.0 `from_bytes`; §2.1–2.2) | Identity `Abar`/`Bbar`/`D` → INVALID (step 7): rejected by 0.9.0 (#51's tests). Zero scalar → INVALID (step 14): **still accepted at decoding** (0.9.0 `ScalarExt::from_bytes_be` rejects only ≥ r; source, `src/utils/util.rs:234-244`). | Zeroing or setting to r any of `e^`, `r1^`, `r3^`, `m^`, `c` in an honest proof → `false`. The zero-scalar leniency is **not observable**. |
+| **Signature** (`Verify`, `DeriveProof`) | **Strict.** Managed code requires 80 bytes (`Verify` → `false`, `DeriveProof` → `ArgumentException("signature")`; 79, 81, 112 tried); the export reads a fixed 80 | Identity `A` (step 6): rejected by 0.9.0. `e = 0` (step 11): **still accepted at decoding** (same `from_bytes_be`). | `Verify` → `false` for both. `DeriveProof` → `CryptographicException` for identity `A` (was: a proof), but **still returns a proof for `e = 0`** (draft: ProofGen INVALID). That proof does not verify; this is the documented "success ≠ validity", which #52 covers. |
+| **Public key** (all four) | **Strict.** Managed code requires 96 bytes (`ArgumentException("publicKey")`; 95, 97 tried); the export reads a fixed 96 | Identity (§4.2.4.6 step 4): rejected by 0.9.0. | Identity, `0xFF·96`, random and flag-cleared keys: `Verify` and `VerifyProof` → `false`; `DeriveProof` → `CryptographicException` for all of them. The zero-key round trip from the first plan can no longer be built (`Sign` refuses the zero key); #51's tests make an identity-key signature without a secret and show `Verify` rejects it. Import (`FromPublicKey`) is #54. |
+| **Secret key** (`Sign`) | **Strict.** Managed code requires 32 bytes (`ArgumentException("privateKey")`; 31, 33 tried) | §3.4.2: `0 < SK < r`. | SK = 0 → `CryptographicException("BBS+ signing failed.")` (was: signed). SK = r and 2²⁵⁶−1 → `CryptographicException("Failed to derive BBS+ public key …")`. SK = 1 and r−1 sign. #47 owns the exception type, and its "Done when" leaves the zero key to this audit. |
+
+**Result for the issue:** the proof is the only variable-length encoding behind the FFI, and the
+only parser that had the trailing-byte leniency; 0.9.0 removes it. Signature, public key and
+secret key are fixed-length at the managed boundary and fixed-size at the native one, so the same
+leniency cannot occur there. What remains of the draft's decoding rules is the zero scalar (unobservable
+in `VerifyProof`; reaches the caller only as `DeriveProof` making a proof from a signature with
+`e = 0`), and the exception type for malformed values (NFR-3). Both are recorded, not fixed here
+(D4).
+
+**Pre-existing, recorded:** the FFI's internal `decode_messages` / `decode_indices`
+(`native/zkryptium-ffi/src/lib.rs:38-81`) ignore bytes after the declared count (source). That is
+NetCrypto's private wire format, written at exact size by `ZkryptiumNative`, so it cannot be reached
+through the public API.
+
+### 2.5 L29: what did the old `true` claim?
+
+Each input that flips from `true` (≤ 1.7.1) to `false` is a valid proof plus 1–31 bytes that were
+never read. The old `true` claimed what the proof showed, and that claim was true, so this is not a
+forgery and the 1.8.0 entry rightly sits under Changed. The consequence was malleability: a
+verifier that keyed a replay or de-duplication cache on the proof's bytes would see a captured
+proof as new once bytes were appended. The README sentence (§5) says so, so verifiers on 1.7.1
+know.
+
+## 3. "Done when", re-checked against 0.9.0
+
+| Issue #41 "Done when" | State on `f844b37` | Left for this PR |
+|---|---|---|
+| `VerifyProof` rejects any length other than 272 + 32k; the plan decides `false` vs `ArgumentException`, and where the check lives | **Met at the source** (§2.1–2.2): `false`, enforced by zkryptium 0.9.0 | Record the decision in FR-5 (D1, D2) |
+| Regression tests for 1 and 31 trailing bytes, ordinary and reveal-nothing, proven by revert | **Not met**: no test pins it | The tests in §6, proven against 0.6.1 (D3) |
+| Other byte parsers checked for the same leniency, result recorded | Done in Phase 1, re-run here (§2.4) | Record it in the PR description and FR-5 |
+| README's BBS section states proof encodings are checked strictly | **Not met** | One paragraph, worded per §5 |
+
+---
+
+## 4. Decisions that are the owner's (recommendations)
+
+**D1 — Add a managed length check as well? Recommendation: no.** The backend's check is exact,
+and the new tests guard it.
+
+- *For adding it:* defence in depth if a future zkryptium regresses; a `false` without a native
+  call; a starting point for #56.
+- *Against, and why it wins:*
+  - It would duplicate 0.9.0's exact rule (§1), and the owner already chose "no managed duplicate"
+    for the identity check in #51 (FR-5 change 8), on the same reasoning.
+  - A regression in a later zkryptium is caught by the tests in §6. CI runs them on the three
+    native legs against the binary built from the lock, and the caret requirement `"0.9"` already
+    excludes the lenient releases.
+  - "No native call" buys nothing: the native rejection takes 0.2 ms even for a 320 KB proof (§2.3).
+    The `false` is already consistent.
+  - With both layers, removing the managed check leaves every test green, so it is a survivor
+    that only more test machinery would kill (L23). #51 rejected its identity duplicate for the
+    same reason.
+  - #56 has to design its own managed bound. One of its options, an exact expected length
+    (`272 + 32·(total − R)`), would reject invalid lengths as a side effect. A check added here
+    would pre-empt that design, and #41's tests stay valid whatever #56 chooses.
+- A different wrapper over the shipped native library now gets `-1` and no stderr output (§2.1–2.2),
+  so the first plan's argument for a native-crate guard is moot as well.
+- Since no code changes, there is no change in which fault is reported first: a `null` message
+  still throws before anything about the proof is checked.
+
+**D2 — What a malformed-length proof returns.** `false`, as it already does. Keep it: it matches
+`Verify` for a wrong-length signature and every other malformed proof, and draft-10's INVALID. An
+`ArgumentException` would need the managed check D1 rejects.
+
+**D3 — How each regression test is proven genuine.** There is no managed check to remove. The fix
+is the dependency, so the revert is the dependency:
+
+1. Restore `native/zkryptium-ffi/Cargo.toml` and `Cargo.lock` from `f72aec3` (zkryptium 0.6.1),
+   `cargo build --release --locked`, and check the binary's strings name `zkryptium-0.6.1`.
+2. Rebuild the test project and check the dylib in the test output has the 0.6.1 build's hash.
+3. Run the new tests: every trailing-byte case must fail at `.Should().BeFalse()` ("expected
+   False, found True"), as the first plan's harness showed on `f72aec3` (1..31 accepted on every
+   shape). The non-vacuity assertion (the untouched proof verifies) must pass.
+4. `git checkout` both files, rebuild, and confirm the hash is back to `48db33bb…` and all tests pass.
+
+Inputs whose result is the same on 0.6.1 and 0.9.0 are **not** added as regression tests: lengths
+below 272 (`false` on both; the stderr difference is #42's), and a whole extra scalar (`false` on
+both, already in #33's tests).
+
+**D4 — The audit's other findings: record here, hand to the issues that own them.**
+- The zero secret key: recorded (§2.4). It now throws `CryptographicException`, like SK ≥ r.
+  Recommend #47 reject it with the same parameter-named `ArgumentException` (`0 < SK < r` is one
+  range check).
+- `DeriveProof` throws `CryptographicException` for any signature or public key that does not decode
+  (NFR-3 asks for a parameter-named `ArgumentException`). FR-5 change 8 currently says "which
+  exception that is stays with issues #41 and #47". Recommend widening #47 to cover `DeriveProof`'s
+  `signature` and `publicKey`, and this PR changing that sentence to point at #47 only.
+- A signature with `e = 0` still yields a proof from `DeriveProof`. That belongs with #52
+  (verify before derive); otherwise record it.
+- Zero scalars in a proof: unobservable through the API; record only.
+
+**D5 — Issue #42.** The PR says `Refs #42`, not `Closes #42`, and adds nothing for it. `VerifyProof`'s
+short-proof stderr is fixed at the source (§2.2). #42 keeps: all six exports driven with stderr
+captured, a stderr-asserting regression test, the `panic = "unwind"` pin, and the panic-hook
+decision.
+
+**D6 — Version and CHANGELOG.** No version bump. Recommend **no CHANGELOG entry**: the behaviour
+change shipped in 1.8.0 and is already recorded there, citing #41, and this PR changes no
+behaviour (tests, one interface XML-doc sentence, README, PRD). Alternative: a one-line
+`### Documentation` entry under `[Unreleased]` for the README statement. A test-and-docs PR is
+not a release reason.
+
+## 5. Decisions I made (alternative rejected)
+
+1. **Tests use derived proofs over three shapes, every remainder 1..31.** The shapes are: ordinary
+   (3 messages, reveal {0,2}), revealing nothing over messages (3 messages), and the 272-byte floor
+   (0 messages). The README sentence says "any other length", so the tests cover every remainder,
+   not just 1 and 31. One proof per shape, about 93 verifications. Appended bytes are a fixed
+   non-zero pattern (L3). Rejected: only 1 and 31 (that proves the issue's examples, not the
+   sentence).
+2. **No tests of the published fixtures.** Pinning §8.4.5 through the public API is #44, which can
+   carry a trailing-byte negative case. The fixture results stay plan evidence (§2.1).
+3. **No Rust-level test.** One test layer, as #51 chose for the forgery. The C# test runs the native
+   path on three OS legs.
+4. **README wording, narrowed.** The issue asks for "proof encodings are checked strictly". After
+   §2.4 that would overclaim, because a zero scalar is not refused at decoding. Proposed text, in
+   the "BBS verification" section: *Proof length is checked strictly. A BLS12-381-SHA-256 proof is
+   exactly 272 bytes plus 32 for each undisclosed message (draft-10 §4.2.4.5), and `VerifyProof`
+   returns `false` for any other length, including a valid proof with bytes appended. Through 1.7.1
+   (zkryptium 0.6.1), 1 to 31 appended bytes were ignored and the proof still verified. A verifier
+   on those versions that compares, de-duplicates or caches proofs by their bytes, for example to
+   detect replay, would see the same proof under many encodings.* Rejected: the issue's wording
+   verbatim.
+5. **The interface contract.** One sentence on `IBbsCryptoProvider.VerifyProof`'s `proof`
+   parameter: any other length does not verify. The remarks already give the size formula.
+   Doc-only.
+6. **PRD:** an FR-5 acceptance criterion for the tests and the revert method, a note under change 8
+   that the length rule is also the backend's, and the #41/#47 sentence fix (D4).
+
+## 6. Tests (Phase 2)
+
+New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
+
+- `VerifyProof_ReturnsFalse_ForAProofWithBytesAfterTheLastScalar(shape, r)`: `[Theory]` with
+  `MemberData` over the three shapes × r ∈ 1..31. Each case asserts the untouched proof verifies
+  (`true`), then that the proof with r pattern bytes appended returns `false`. Proofs are derived
+  once per shape (class fixture).
+- Not added: below-272 lengths and whole-scalar extensions (same result on both versions, D3).
+- The no-native leg runs none of these (category `NativeFFI`). Nothing about BBS-absent mode
+  changes, because no code changes.
+
+## 7. Implementation checklist (Phase 2, after approval)
+
+- [ ] `git branch --show-current` = `fix/bbs-proof-trailing-bytes-issue-41`, in the worktree.
+- [ ] Tests (§6).
+- [ ] Genuineness against 0.6.1 (D3), with dylib hashes and the failing assertion recorded.
+- [ ] `IBbsCryptoProvider.VerifyProof` `proof` parameter: one sentence (§5.5).
+- [ ] README "BBS verification": the paragraph in §5.4.
+- [ ] PRD FR-5: acceptance criterion; note under change 8; the #41/#47 sentence (D4).
+- [ ] CHANGELOG: per D6 (none, unless the owner wants the Documentation line).
+- [ ] Local CI parity: `cargo build/test --release --locked`; `dotnet build -warnaserror`; suite with
+      native (`Category!=BbsAbsent`) and BBS-absent (`Category!=NativeFFI`, native copies removed
+      from the test output by explicit path only, L22); all ten samples; API coverage check.
+- [ ] `input-validation-sweep` over `VerifyProof`'s `proof` (families a/b/c); record it.
+- [ ] `adversarial-pass`: a fresh, blocking subagent, about 30 minutes and at most 45 (L23), on
+      the claims: every remainder on more shapes; boundaries 271/272/273 and 303/304/305; very large
+      invalid lengths; BBS-absent; each new doc sentence true as written; the tests fail on 0.6.1.
+      Out of scope, stated in the brief: #56 (bound), #52, #54, #47, #42, and the zero scalar (recorded).
+- [ ] Review section filled in; lessons added if a round teaches one.
+- [ ] Commit, push, PR (`Closes #41`, `Refs #42`), CI green on all four jobs.
+- [ ] Phase 4: merge only after `git ls-remote --tags origin v1.8.0` shows the tag.
+
+## 8. Acceptance evidence, mapped to issue #41 "Done when"
+
+| Done when | Evidence |
+|---|---|
+| Rejects any length but 272 + 32k; `false` vs exception; where the check lives | §2.1–2.2 (executed on `f844b37`); D1, D2; FR-5 note |
+| Tests for 1 and 31 bytes, ordinary and reveals-nothing, proven by revert | §6 (all of 1..31, three shapes); D3 against 0.6.1 |
+| Other parsers checked, result recorded | §2.4; PR description; FR-5 |
+| README states the encoding check | §5.4 paragraph |
+
+## 9. Risks and things not verified
+
+- Linux and Windows not run in Phase 1. Nothing platform-specific changes, and CI covers both in
+  Phase 2.
+- The timings in §2.3 are one run each on one macOS arm64 machine. They show the scale, not a
+  bound.
+- The identity-key rejection is cited from #51's tests, not re-executed here: building such a
+  signature without a secret is #51's test forger.
+- The 0.6.1 rebuild for D3 uses crates already in the local cargo cache (they built on `f72aec3`
+  in Phase 1).
+
+## Review
+
+_To be filled in Phase 2: commands, results, revert proofs, sweep and adversarial results._
