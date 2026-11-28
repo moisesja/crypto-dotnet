@@ -10,6 +10,13 @@ namespace NetCrypto;
 /// </summary>
 public sealed class DefaultKeyGenerator : IKeyGenerator
 {
+    // Key generation always draws from the platform CSPRNG. This instance is fixed here and is
+    // deliberately not a constructor parameter, a settable member or a DI dependency: an
+    // injectable generator on a key-generation path could weaken every key, and its output
+    // cannot be validated. A replaced IRandomSource registration never reaches this type
+    // (PRD FR-23 rule 1; pinned by RandomSourceIsolationTests).
+    private static readonly DefaultRandomSource PlatformRandom = new();
+
     /// <inheritdoc />
     public KeyPair Generate(KeyType keyType)
     {
@@ -307,7 +314,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         {
             while (privKey is null)
             {
-                RandomNumberGenerator.Fill(keyBytes);
+                PlatformRandom.Fill(keyBytes);
                 ECPrivKey.TryCreate(keyBytes, out privKey);
             }
 
@@ -350,7 +357,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     {
         // Generate 32 bytes of random IKM, then use blst keygen
         Span<byte> ikm = stackalloc byte[32];
-        RandomNumberGenerator.Fill(ikm);
+        PlatformRandom.Fill(ikm);
 
         var sk = new Bls.SecretKey();
         sk.Keygen(ikm);

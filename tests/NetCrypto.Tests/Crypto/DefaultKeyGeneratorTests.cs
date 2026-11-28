@@ -188,4 +188,63 @@ public class DefaultKeyGeneratorTests
         restored.PublicKey.Should().Equal(original.PublicKey);
         restored.PrivateKey.Should().Equal(original.PrivateKey);
     }
+
+    // ── Generated keys use the whole key space (FR-23: the generator's draws cover the whole buffer) ──
+    //
+    // No test can measure the entropy of a key. These two catch the coarse failures a refactor of
+    // the random draws could introduce: a draw that covers only part of the buffer, and a draw
+    // from so few bits that keys start repeating.
+
+    [Theory]
+    [InlineData(KeyType.Ed25519)]
+    [InlineData(KeyType.X25519)]
+    [InlineData(KeyType.P256)]
+    [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
+    [InlineData(KeyType.Secp256k1)]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public void Generate_EveryPrivateKeyByteVariesAcrossKeys(KeyType keyType)
+    {
+        // A byte position that holds the same value in every generated key was never drawn. The
+        // weakest honest position is the top byte of a P-521 scalar, which has one free bit: it
+        // is the same in all 128 keys with probability 2^-127. Every other position is far below
+        // that.
+        const int keyCount = 128;
+        var keys = Enumerable.Range(0, keyCount).Select(_ =>
+        {
+            using var keyPair = _generator.Generate(keyType);
+            return keyPair.PrivateKey;
+        }).ToList();
+
+        var length = keys[0].Length;
+        keys.Should().OnlyContain(key => key.Length == length);
+
+        var constantPositions = Enumerable.Range(0, length)
+            .Where(position => keys.All(key => key[position] == keys[0][position]));
+
+        constantPositions.Should().BeEmpty(
+            $"every byte of a generated {keyType} private key must come from the random draw");
+    }
+
+    [Theory]
+    [InlineData(KeyType.Secp256k1)]
+    [InlineData(KeyType.Bls12381G1)]
+    public void Generate_ManagedDrawKeyTypes_ManyKeysAreAllDistinct(KeyType keyType)
+    {
+        // These are the two paths whose random bytes NetCrypto draws itself. The BLS scalar is
+        // derived from the drawn bytes by a hash, so a short draw leaves no constant byte to see;
+        // it shows up as repeated keys instead. 1,500 keys from a draw of 16 bits or fewer collide
+        // with probability above 0.9999999; honest keys collide with probability below 2^-230.
+        const int keyCount = 1_500;
+        var keys = new HashSet<string>();
+
+        for (var i = 0; i < keyCount; i++)
+        {
+            using var keyPair = _generator.Generate(keyType);
+            keys.Add(Convert.ToHexString(keyPair.PrivateKey));
+        }
+
+        keys.Should().HaveCount(keyCount);
+    }
 }

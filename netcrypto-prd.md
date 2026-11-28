@@ -447,11 +447,12 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 
 ### FR-9 — Dependency-injection registration
 
-New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5).
+New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` and (issue #32) `IRandomSource → DefaultRandomSource` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5). `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
 
 **Acceptance criteria:**
-- [ ] `AddNetCrypto()` then resolve: all three interfaces yield the defaults.
+- [ ] `AddNetCrypto()` then resolve: all four interfaces yield the defaults.
 - [ ] Registering a fake `ICryptoProvider` **before** `AddNetCrypto()` → fake wins (TryAdd semantics proven).
+- [ ] Registering an `IRandomSource` **before** `AddNetCrypto()` → it wins and is the only `IRandomSource` registration; the other three defaults are still registered.
 - [ ] `IKeyStore` is **not** registered (no default store exists).
 
 ---
@@ -647,9 +648,9 @@ Every public API is exemplified by simple, runnable programs under `samples/`, f
    | `KeyAgreement` | X25519 `KeyAgreement`, raw `DeriveSharedSecret` (X25519 + P-256), feeding `ConcatKdf` and `Hkdf` — two parties deriving the same key |
    | `Hashing` | `Hash` (SHA-256/384/512), `Keccak256`, including a comment-level warning that Keccak-256 ≠ SHA3-256 |
    | `EvmSigning` | `Secp256k1Recoverable` sign over a Keccak-256 digest, `RecoverPublicKey`, deriving an Ethereum address from the recovered key (usage illustration only — the `v`-encoding boundary note from FR-12 repeated in comments); the `IRecoverableDigestSigner`/`RecoverableSignature` abstraction over key-store-held keys (FR-12b) |
-   | `Encryption` | `AesGcmCipher`, `AesCbcHmacCipher`, `XChaCha20Poly1305Cipher`, `AesKeyWrap` — encrypt/decrypt round-trips with AAD, plus a deliberate tamper showing the authentication failure |
+   | `Encryption` | `AesGcmCipher`, `AesCbcHmacCipher`, `XChaCha20Poly1305Cipher`, `AesKeyWrap` — encrypt/decrypt round-trips with AAD, plus a deliberate tamper showing the authentication failure; every key, nonce and IV drawn from `DefaultRandomSource` (`GetBytes`, and `Fill` into a caller-owned buffer) rather than from the BCL (FR-23) |
    | `Jwk` | `JwkConverter` and `KeyPair.ToPublicJwk()/ToPrivateJwk()` round-trips; printing the JWK JSON |
-   | `DependencyInjection` | `AddNetCrypto()`, resolving the interfaces, and overriding a default registration (the Posture-1 swap seam) |
+   | `DependencyInjection` | `AddNetCrypto()`, resolving the interfaces, and overriding a default registration (the Posture-1 swap seam); resolving and replacing `IRandomSource`, and showing that key generation does not draw from the replacement (FR-23) |
 2. Each sample: a single `Program.cs` (top-level statements), target ≤ ~150 lines, every step commented in plain language explaining *why*, not just *what*; `Console.WriteLine` output showing the result of each step; exit code 0 on success and non-zero on any failed expectation.
 3. Samples reference the `NetCrypto` project (ProjectReference in the solution) and **no** test framework (`xunit`, `NUnit`, `MSTest`, `FluentAssertions` are forbidden in `samples/`).
 4. `samples/README.md` indexes the ten projects with a one-line description and a "start here" order.
@@ -753,6 +754,138 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
   Ethereum-address derivation from a bare compressed key.
+
+### FR-23 — Random-byte source (`IRandomSource`, issue #32)
+
+**New.** Libraries built on NetCrypto draw random values of their own — SD-JWT salts, JWE
+IVs, BBS presentation headers, challenges. Before this FR each of them bound to the BCL
+`RandomNumberGenerator` behind a seam of its own, against concept §1 ("no domain library ever
+binds directly to … the .NET base class library") and, for credentials-dotnet, as a recorded
+deviation from its own PRD. This FR gives them one abstraction in the foundation and the stack
+one place to replace the generator. (Numbered 23 because FR-20…FR-22 are the CI requirements of
+§5; it is a new primitive and is specified here with the others.)
+
+"The platform CSPRNG" below means the generator behind the BCL `RandomNumberGenerator`: CNG on
+Windows, OpenSSL on Linux, CommonCrypto on macOS.
+
+**Surface** (namespace `NetCrypto`):
+
+- `public interface IRandomSource { void Fill(Span<byte> destination); }`
+- `public sealed class DefaultRandomSource : IRandomSource` — the platform CSPRNG. Stateless and
+  thread-safe. It is the **only** place NetCrypto's own code calls `RandomNumberGenerator`.
+- `public static class RandomSourceExtensions { public static byte[] GetBytes(this IRandomSource source, int count); }`
+- `AddNetCrypto()` registers `IRandomSource → DefaultRandomSource` (FR-9). Code without a
+  container constructs `DefaultRandomSource` directly.
+
+**Rules:**
+
+1. **Key generation always draws from the platform CSPRNG, never from an injectable source.**
+   Apart from the `GetBytes` helper, no NetCrypto member takes or holds an `IRandomSource`.
+   `DefaultKeyGenerator`'s two managed draws (the secp256k1 scalar and the BLS12-381 IKM) go
+   through a `DefaultRandomSource` fixed in the class; the other five key types are generated
+   inside the backends (NSec draws the Ed25519/X25519 seed from the BCL generator itself; the
+   platform's elliptic-curve implementation generates P-256/P-384/P-521 keys). Replacing the
+   `IRandomSource` registration therefore changes nothing about NetCrypto's key generation,
+   ECDSA signing nonces, or BBS proof randomness. Reasons: an injectable generator on a
+   key-generation path can weaken every key silently and its output cannot be validated
+   (rule 3); and it would govern three of the eight key types while appearing to govern all of
+   them. The supported ways to get a chosen key are `IKeyGenerator.FromPrivateKey` (a specific
+   key) and `ICapableKeyStore.GenerateAsync` (a key generated inside a custody boundary).
+   `DefaultKeyGenerator` holds no state that can be assigned after construction and takes
+   nothing at construction, so no hook of any type can stand in for the fixed source. Adding an
+   `IRandomSource` parameter, property or field — or any other way to supply randomness — to a
+   NetCrypto type is a threat-model change that must be made in this FR first.
+2. **`GetBytes` belongs to NetCrypto, not to the implementation.** It is an extension method
+   over the one-method interface, so it is the method that runs whenever the receiver is typed
+   as `IRandomSource` — which is what a container hands out. (A class that declares an instance
+   method of the same name, called through a variable of its own type, runs its own method; that
+   is outside this contract.) It rejects a null source (`ArgumentNullException`, `source`) and a
+   `count` that is negative or greater than `Array.MaxLength` (`ArgumentOutOfRangeException`,
+   `count`) before allocating or calling the source (NFR-3: an oversized length parameter is
+   input, and unguarded it leaks `OverflowException` / `OutOfMemoryException`). It then has the
+   source fill a **scratch buffer** in a single `Fill` call over the whole length, copies the
+   bytes into a new array, and clears the scratch buffer.
+3. **NFR-6, as it applies to an injected source.**
+   - *Shape* is NetCrypto's: the result is never null and never the wrong length, and a byte the
+     source leaves unwritten is zero, never leftover memory.
+   - *Defensive copy* (NFR-6.3): the source is never handed the array the caller receives. A
+     source can recover and keep the array behind a span it is given — without the `unsafe`
+     keyword — so the array it sees is the scratch buffer, which is cleared before `GetBytes`
+     returns. A later write through a kept buffer reaches nothing the caller holds. (`Fill`
+     called directly hands the source the caller's own buffer; that is the caller's choice.)
+   - *Identity* (NFR-6.2) does not apply: random bytes carry none.
+   - *Content* **cannot be verified** — nothing distinguishes a CSPRNG's output from a
+     counter's. NetCrypto applies no heuristic (an all-zero or unchanged-buffer check passes a
+     source that writes `0x01` forever, and reports assurance that does not exist) and does not
+     mix platform randomness into an injected source's output (that would defeat reproducing a
+     published test vector, one of the seam's two purposes). This limit is the reason for rule 1.
+   - An exception thrown by a source's `Fill` propagates unchanged — the same instance, whatever
+     its type — under NFR-3's caller-supplied-code boundary, and no array is returned.
+4. **No deterministic implementation and no global default ship.** A fixed-bytes source is a few
+   lines in a consumer's test project; shipped in `src/` it is one registration away from
+   production. `DefaultRandomSource` is the only implementation in the assembly and nothing
+   extends the interface. There is no static, settable default: a process-wide hook could be
+   replaced by any code, invisibly at the call site.
+5. **Implementer contract** (stated in the interface's XML doc): write every byte of the
+   destination or throw — never a partial fill; be safe for concurrent calls, because the source
+   is a singleton; be a class, because a struct is copied each time it is converted to the
+   interface and its state then does not advance from one `GetBytes` call to the next; be a
+   CSPRNG outside test code.
+6. **Synchronous only.** Both known consumers draw synchronously and a span cannot cross an
+   `await`. A remote generator buffers or seeds a local one. An asynchronous member, if ever
+   needed, goes on a derived interface so existing implementations stay source-compatible — and
+   is a change to rule 4's "nothing extends the interface" to be made here first.
+7. **Not covered:** uniform integers in a range, and the randomness the backends draw internally
+   (rule 1).
+
+**Acceptance criteria:**
+- [ ] `DefaultRandomSource.Fill` overwrites every byte of destinations of 1, 7, 16, 32, 33, 4096,
+  4097 and 100,000 bytes (asserted over repeated draws, with the false-failure probability
+  stated in the test), leaves the bytes outside a slice untouched, and accepts an empty span.
+- [ ] `GetBytes` returns exactly `count` bytes for 0, 1, 16, 32, 1024 and 4 MiB, and a different
+  array instance on every call (checked at 1, 32, 2048 and 100,000 bytes).
+- [ ] `GetBytes` negatives pin the parameter: null source → `ArgumentNullException` (`source`);
+  `-1`, `int.MinValue`, `Array.MaxLength + 1` and `int.MaxValue` → `ArgumentOutOfRangeException`
+  (`count`), with the source never called.
+- [ ] With test-double sources: the source is asked once, for the whole length; a scripted
+  source's bytes come back unaltered across two draws of different lengths; a source that writes
+  nothing yields exactly `count` zero bytes even after freed memory has been filled with
+  garbage; a source's exception — including `OperationCanceledException`,
+  `ObjectDisposedException`, `ArgumentOutOfRangeException` and `CryptographicException` —
+  propagates as the same instance and nothing is returned.
+- [ ] **Kept buffer (NFR-6.3):** a double that recovers and keeps the array it was handed holds
+  an array that is not the one returned and is all zero when `GetBytes` returns; writing to it
+  afterwards does not change the returned array. When the source throws after writing, the kept
+  array is all zero as well (NFR-3: postconditions hold when caller-supplied code throws).
+- [ ] NFR-4: eight dedicated threads released together, 100 operations each on one shared
+  `DefaultRandomSource`, complete with correct lengths and pairwise-distinct output.
+- [ ] **Isolation, behavioral:** with a constant-writing, call-counting `IRandomSource` registered
+  before `AddNetCrypto()`: two keys of every `KeyType` generated through the resolved
+  `IKeyGenerator` differ; every signing-capable key signs; key agreement runs; `InMemoryKeyStore`
+  and `CapableInMemoryKeyStore` built from the resolved services generate a key of every type;
+  BBS signs and derives two different proofs (native library present) — and the source records
+  zero calls.
+- [ ] **Isolation, structural** (tripwires for the direct routes, not a proof — a source carried
+  in an `object` field or a delegate is invisible to a signature scan):
+  - over every type and member of the assembly, public or not, the only constructor or method
+    parameter, return type, property, field or type parameter that is `IRandomSource`, derived
+    from it, or constrained to it is the `source` parameter of `RandomSourceExtensions.GetBytes`
+    (the sealed `DefaultRandomSource` type is exempt: nothing can be substituted for it);
+  - `DefaultRandomSource` is the only type in the assembly assignable to `IRandomSource`, and it
+    is sealed, field-less and parameterless;
+  - every field of `DefaultKeyGenerator` is `readonly` or `const`, it has one constructor with
+    no parameters, and its one random-source field is a `static readonly DefaultRandomSource`.
+- [ ] **Wiring** (read from the compiled IL): `DefaultRandomSource.Fill` is the only method in
+  the assembly that calls `RandomNumberGenerator`, and it calls `RandomNumberGenerator.Fill` and
+  nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; no
+  method calls `System.Random`. No file under `samples/` references `RandomNumberGenerator`.
+- [ ] **Key space:** for every `KeyType`, every byte position of the private key varies across
+  128 generated keys; 1,500 generated secp256k1 keys and 1,500 BLS12-381 keys are all distinct.
+- [ ] No NSec/NBitcoin/Nethermind type in the new signatures (NFR-1); declared in
+  `PublicAPI.Unshipped.txt` (additive; semver minor).
+- [ ] The `Encryption` and `DependencyInjection` samples call the API on an `IRandomSource`-typed
+  value (FR-17). The coverage script's substring match is satisfied by unrelated text for `Fill`
+  and `GetBytes`, so this criterion is checked by reading the samples, not by the script alone.
 
 ---
 
@@ -894,6 +1027,7 @@ Normative completeness check for concept §8 package-level criterion 6 ("surface
 | §2.6 | Capability discovery, namespace + key-instance identity, idempotent mutations, algorithm/encoding-bearing sign & agreement, one-way import, BBS-by-reference, portable error taxonomy | production custody backends (cloud KMS, HSM, encrypted keystore) | FR-7b |
 | §2.7 | JWK ⇄ raw key conversion | net-did, dataproofs-dotnet, didcomm-dotnet | FR-8 |
 | §2.8 | DI registration (`AddNetCrypto`, TryAdd seam) | all consumers | FR-9 |
+| §2.9 | Random bytes for consumer-drawn values; one replaceable source for the stack | credentials-dotnet (salts, BBS presentation headers), dataproofs-dotnet (SD-JWT salts, JWE IVs) | FR-23, FR-9 |
 | §5 | Ciphersuite parameterization; Posture-1 swap seam; API hygiene | architecture decisions 6, 10 | FR-5, FR-9, NFR-1 |
 | §6 | 5-RID native distribution; BBS-absent supported mode | concept decisions 7, 8 | FR-20, FR-21, FR-22, FR-5 |
 | §2 (cross-cutting) | Developer examples for the entire public surface | maintainer requirement | FR-17 |

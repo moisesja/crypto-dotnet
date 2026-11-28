@@ -201,6 +201,21 @@ public class InputValidationFuzzTests
         act.Should().Throw<ArgumentException>().WithParameterName("hashAlgorithm");
     }
 
+    // ── RandomSourceExtensions ──
+
+    [Theory]
+    [InlineData(int.MinValue)]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(10_000)]
+    [InlineData(int.MaxValue)]
+    public void RandomSource_GetBytes_AnyCount_ThrowsOnlyContractExceptions(int count)
+        // The length parameter is the whole input here. Unguarded, a negative count leaks
+        // OverflowException from the allocation and an oversized one OutOfMemoryException.
+        => AssertValidationContract("RandomSourceExtensions.GetBytes", KeyType.Ed25519, $"count {count}",
+            () => new DefaultRandomSource().GetBytes(count));
+
     // ── JwkConverter ──
 
     [Fact]
