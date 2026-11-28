@@ -292,11 +292,13 @@ as release assets.
     `ICapableKeyStore`.
   - **NetCrypto cannot check what a replacement returns.** Nothing distinguishes a good
     generator's output from a counter's. Over any source, `GetBytes` guarantees the shape of
-    what you get back — exactly the length you asked for, in an array the source was never
-    handed and cannot write to later, with zeros (not leftover memory) wherever the source wrote
-    nothing — and never its quality. NetCrypto ships no deterministic source. A source that
-    repeats itself repeats every salt and nonce drawn from it; keep one out of production
-    registrations.
+    what you get back — exactly the length you asked for, with zeros (not leftover memory)
+    wherever the source wrote nothing — and never its quality. NetCrypto ships no deterministic
+    source. A source that repeats itself repeats every salt and nonce drawn from it; keep one
+    out of production registrations.
+  - **A source is trusted code.** It sees the buffer it fills only as a span, which memory-safe
+    code cannot keep. An implementation that leaves memory safety can reach that buffer later,
+    and any other memory in the process; nothing in a managed library defends against that.
   - **Write a replacement as a class.** A struct is copied each time it is converted to the
     interface, so its state does not advance between `GetBytes` calls.
 - **Backend isolation.** No type from NSec, NBitcoin, Nethermind, or the FFI appears in

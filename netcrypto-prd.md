@@ -802,17 +802,24 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
    is outside this contract.) It rejects a null source (`ArgumentNullException`, `source`) and a
    `count` that is negative or greater than `Array.MaxLength` (`ArgumentOutOfRangeException`,
    `count`) before allocating or calling the source (NFR-3: an oversized length parameter is
-   input, and unguarded it leaks `OverflowException` / `OutOfMemoryException`). It then has the
-   source fill a **scratch buffer** in a single `Fill` call over the whole length, copies the
-   bytes into a new array, and clears the scratch buffer.
+   input, and unguarded it leaks `OverflowException` / `OutOfMemoryException`). It then
+   allocates a zero-initialised array itself and has the source fill it in a single `Fill` call
+   over the whole length.
 3. **NFR-6, as it applies to an injected source.**
    - *Shape* is NetCrypto's: the result is never null and never the wrong length, and a byte the
      source leaves unwritten is zero, never leftover memory.
-   - *Defensive copy* (NFR-6.3): the source is never handed the array the caller receives. A
-     source can recover and keep the array behind a span it is given — without the `unsafe`
-     keyword — so the array it sees is the scratch buffer, which is cleared before `GetBytes`
-     returns. A later write through a kept buffer reaches nothing the caller holds. (`Fill`
-     called directly hands the source the caller's own buffer; that is the caller's choice.)
+   - *Retained buffers* (NFR-6.3): the source sees the result only as a `Span<byte>`, for the
+     duration of one call. A span cannot be stored, so a **memory-safe** implementation cannot
+     keep the array or change it after `GetBytes` returns — the compiler enforces what a
+     defensive copy would. That is the boundary of this guarantee and of every other in this
+     library: an implementation that leaves memory safety (`unsafe` code, or the reinterpreting
+     helpers of `System.Runtime.CompilerServices.Unsafe`) can recover the array behind the span —
+     and equally read or write any other memory in the process, keys included. A copy through a
+     scratch buffer does not move that boundary and is deliberately not made: it was built and
+     attacked during this FR's adversarial pass, and the same kind of code that keeps a span's
+     array found the result array next to the scratch buffer at every size tried, in nearly
+     every draw. It would have cost a second allocation and left a second copy of the drawn
+     bytes to clear, for assurance that does not exist.
    - *Identity* (NFR-6.2) does not apply: random bytes carry none.
    - *Content* **cannot be verified** — nothing distinguishes a CSPRNG's output from a
      counter's. NetCrypto applies no heuristic (an all-zero or unchanged-buffer check passes a
@@ -853,10 +860,10 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   garbage; a source's exception — including `OperationCanceledException`,
   `ObjectDisposedException`, `ArgumentOutOfRangeException` and `CryptographicException` —
   propagates as the same instance and nothing is returned.
-- [ ] **Kept buffer (NFR-6.3):** a double that recovers and keeps the array it was handed holds
-  an array that is not the one returned and is all zero when `GetBytes` returns; writing to it
-  afterwards does not change the returned array. When the source throws after writing, the kept
-  array is all zero as well (NFR-3: postconditions hold when caller-supplied code throws).
+- [ ] **Retained buffers (NFR-6.3):** `IRandomSource.Fill` takes a `Span<byte>` and nothing in the
+  surface hands a source a `Memory<byte>`, an array or any other storable reference to the
+  result (the public-API baseline is the check). No runtime test is claimed for this: that a
+  span cannot be stored is a compile-time property of the language.
 - [ ] NFR-4: eight dedicated threads released together, 100 operations each on one shared
   `DefaultRandomSource`, complete with correct lengths and pairwise-distinct output.
 - [ ] **Isolation, behavioral:** with a constant-writing, call-counting `IRandomSource` registered

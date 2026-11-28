@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.Crypto;
@@ -240,53 +238,6 @@ public class RandomSourceTests
         source.Inner.Should().Equal(0x22, 0x22);
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(32)]
-    [InlineData(4096)]
-    [InlineData(100_000)]
-    public void GetBytes_SourceThatKeepsTheBufferItWasHanded_CannotReachTheReturnedArray(int count)
-    {
-        // NFR-6: a backend that keeps a buffer it was handed and writes to it after returning must
-        // not change what the caller observes. The double recovers the array behind the span and
-        // keeps it — which a source can do without the unsafe keyword — then writes to it later.
-        var source = new BufferKeepingSource();
-
-        var result = source.GetBytes(count);
-
-        result.AsSpan().IndexOfAnyExcept((byte)0x7E).Should().Be(-1, "the bytes the source wrote are what comes back");
-
-        // Premise: the double did get hold of the buffer. If it could not, this test proves nothing.
-        source.Kept.Should().NotBeNull("the double must recover the array it was handed for this test to mean anything");
-        source.Kept.Should().NotBeSameAs(result, "the source must never be handed the array the caller receives");
-        source.Kept.AsSpan().IndexOfAnyExcept((byte)0).Should().Be(-1,
-            "the scratch buffer is cleared before GetBytes returns, so no second copy of the drawn bytes outlives the call");
-
-        Array.Fill(source.Kept!, (byte)0xFF); // the late write
-
-        result.AsSpan().IndexOfAnyExcept((byte)0x7E).Should().Be(-1,
-            "a write through the kept buffer must not reach the array the caller holds");
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(32)]
-    [InlineData(4096)]
-    public void GetBytes_SourceThatWritesThenThrows_LeavesNoDrawnBytesBehind(int count)
-    {
-        // NFR-3: a security postcondition holds even when caller-supplied code throws. The bytes
-        // the source had already written must not survive in the scratch buffer.
-        var thrown = new InvalidOperationException("failed after writing");
-        var source = new BufferKeepingSource(thrown);
-
-        var act = () => source.GetBytes(count);
-
-        act.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(thrown);
-        source.Kept.Should().NotBeNull("the double must recover the array it was handed for this test to mean anything");
-        source.Kept.AsSpan().IndexOfAnyExcept((byte)0).Should().Be(-1,
-            "the scratch buffer is cleared on the failure path too");
-    }
-
     // ── NFR-4 ──
 
     [Fact]
@@ -394,56 +345,5 @@ public class RandomSourceTests
             _inside = false;
             destination.Fill(0x11);
         }
-    }
-
-    /// <summary>
-    /// Writes <c>0x7E</c> everywhere and keeps the array behind the span it was handed, the way a
-    /// hostile source can: no <c>unsafe</c> keyword and no reflection, only
-    /// <see cref="Unsafe"/> and <see cref="MemoryMarshal"/>. It relies on how the runtime lays out
-    /// an array (a type word and a length word in front of the first element) and checks both
-    /// before trusting them, so on a span that is not a whole <c>byte[]</c> it keeps nothing.
-    /// </summary>
-    private sealed class BufferKeepingSource(Exception? throwAfterWriting = null) : IRandomSource
-    {
-        private static readonly nint ByteArrayTypeWord = ReadTypeWord(new byte[1]);
-
-        public byte[]? Kept { get; private set; }
-
-        public void Fill(Span<byte> destination)
-        {
-            destination.Fill(0x7E);
-
-            ref byte objectStart = ref ObjectStart(ref MemoryMarshal.GetReference(destination));
-            var typeWord = Unsafe.ReadUnaligned<nint>(ref objectStart);
-            var length = Unsafe.ReadUnaligned<int>(ref Unsafe.AddByteOffset(ref objectStart, (nint)IntPtr.Size));
-            if (typeWord == ByteArrayTypeWord && length == destination.Length)
-            {
-                // A managed pointer to the first word of an object has the bits of a reference to it.
-                var holder = new RefHolder { Reference = ref objectStart };
-                Kept = Unsafe.As<RefHolder, ArrayHolder>(ref holder).Array;
-            }
-
-            if (throwAfterWriting is not null)
-                throw throwAfterWriting;
-        }
-
-        private static nint ReadTypeWord(byte[] array) =>
-            Unsafe.ReadUnaligned<nint>(ref ObjectStart(ref MemoryMarshal.GetArrayDataReference(array)));
-
-        private static ref byte ObjectStart(ref byte firstElement) =>
-            ref Unsafe.SubtractByteOffset(ref firstElement, (nint)(2 * IntPtr.Size));
-
-        private ref struct RefHolder
-        {
-            public ref byte Reference;
-        }
-
-        // Never assigned by name: it is read through a reinterpreted RefHolder.
-#pragma warning disable CS0649
-        private struct ArrayHolder
-        {
-            public byte[]? Array;
-        }
-#pragma warning restore CS0649
     }
 }

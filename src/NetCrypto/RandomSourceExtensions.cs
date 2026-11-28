@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace NetCrypto;
 
 /// <summary>
@@ -13,17 +11,24 @@ public static class RandomSourceExtensions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The source never sees the array that is returned. It fills a scratch buffer in one
-    /// <see cref="IRandomSource.Fill"/> call over the whole length; the bytes are then copied into
-    /// a new array and the scratch buffer is cleared. So whatever the source does — including
-    /// keeping hold of the buffer it was handed and writing to it later — the result is never
-    /// <c>null</c>, never shorter or longer than <paramref name="count"/>, and never memory the
-    /// source can reach. A byte the source leaves unwritten is zero, never leftover memory.
+    /// The array is allocated here and filled by one <see cref="IRandomSource.Fill"/> call over
+    /// its whole length. The source therefore never chooses a length and never returns a buffer:
+    /// whatever it does, the result is never <c>null</c> and never shorter or longer than
+    /// <paramref name="count"/>, and a byte the source leaves unwritten is zero, never leftover
+    /// memory. The bytes themselves are the source's: see <see cref="IRandomSource"/> for what
+    /// NetCrypto cannot check.
     /// </para>
     /// <para>
-    /// The bytes themselves are the source's: see <see cref="IRandomSource"/> for what NetCrypto
-    /// cannot check. An exception thrown by the source's <see cref="IRandomSource.Fill"/>
-    /// propagates unchanged, and no array is returned.
+    /// The source sees the array only as a span, for the duration of that one call. A span
+    /// cannot be stored, so an implementation written in memory-safe code has no way to keep the
+    /// array or to change it after this method returns. That is the limit of the guarantee: an
+    /// implementation that leaves memory safety (<c>unsafe</c> code, or the reinterpreting
+    /// helpers of <see cref="System.Runtime.CompilerServices.Unsafe"/>) can read and write any
+    /// memory in the process, this array included, and no managed API can prevent that.
+    /// </para>
+    /// <para>
+    /// An exception thrown by the source's <see cref="IRandomSource.Fill"/> propagates unchanged,
+    /// and no array is returned.
     /// </para>
     /// <para>
     /// This is the method that runs when the receiver is typed as <see cref="IRandomSource"/>,
@@ -38,7 +43,7 @@ public static class RandomSourceExtensions
     /// <exception cref="ArgumentNullException"><paramref name="source"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> is negative or
     /// greater than <see cref="Array.MaxLength"/>.</exception>
-    /// <exception cref="OutOfMemoryException">The process cannot allocate two buffers of
+    /// <exception cref="OutOfMemoryException">The process cannot allocate an array of
     /// <paramref name="count"/> bytes. The source is not called.</exception>
     public static byte[] GetBytes(this IRandomSource source, int count)
     {
@@ -46,21 +51,12 @@ public static class RandomSourceExtensions
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, Array.MaxLength);
 
-        // Both buffers exist before the source runs, so an allocation failure cannot leave drawn
-        // bytes behind. The source is handed the scratch buffer only: code that recovers the array
-        // behind a span and keeps it (NFR-6) ends up holding a cleared buffer nobody reads, not
-        // the array the caller goes on to use.
-        var scratch = new byte[count];
+        // Zero-initialised on purpose: whatever the source fails to write must not be leftover
+        // memory. Filled in place: a copy through a scratch buffer was tried and does not stop
+        // code that leaves memory safety (it finds the adjacent array), so it bought nothing
+        // and left a second copy of the drawn bytes to clear. See PRD FR-23 rule 3.
         var bytes = new byte[count];
-        try
-        {
-            source.Fill(scratch);
-            scratch.CopyTo(bytes, 0);
-            return bytes;
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(scratch);
-        }
+        source.Fill(bytes);
+        return bytes;
     }
 }

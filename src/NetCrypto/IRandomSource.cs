@@ -48,9 +48,8 @@ public interface IRandomSource
     /// </summary>
     /// <remarks>
     /// Writes into a buffer the caller already has — a stack buffer, a slice, a field — with no
-    /// array allocated in between. The implementation is handed that buffer itself;
-    /// <see cref="RandomSourceExtensions.GetBytes"/> hands it a scratch buffer instead and returns
-    /// a copy.
+    /// array allocated. <see cref="RandomSourceExtensions.GetBytes"/> allocates one of a given
+    /// length and fills it through this method.
     /// </remarks>
     /// <param name="destination">The buffer to fill. Every byte is overwritten. An empty buffer is
     /// valid and leaves nothing to do.</param>

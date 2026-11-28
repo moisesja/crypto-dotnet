@@ -479,7 +479,7 @@ come from CI.
   `ServiceCollectionExtensions.cs` (fourth `TryAddSingleton`); `PublicAPI.Unshipped.txt` (7 entries).
 - Tests: `Crypto/RandomSourceTests.cs`, `NonFunctional/RandomSourceIsolationTests.cs`,
   `NonFunctional/RandomSourceWiringTests.cs` (new); additions to `DefaultKeyGeneratorTests.cs`,
-  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1352.
+  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1345.
 - Samples: `Samples.Encryption` and `Samples.DependencyInjection`. Docs: PRD (FR-23, FR-9, FR-17
   rows, traceability), concept (§2.8, §2.9, decision 12), README, `samples/README.md`, CHANGELOG
   `[Unreleased]`.
@@ -487,11 +487,17 @@ come from CI.
 
 ### Deviations from the approved plan
 
-1. **`GetBytes` fills a scratch buffer and returns a copy** (plan §3.2 said it fills the array it
-   returns). The adversarial pass showed, with running code and no `unsafe` keyword, that a
-   source can recover and keep the array behind the span it is handed, and rewrite the caller's
-   bytes after the call. The source now only ever sees a scratch buffer, which is cleared in a
-   `finally`. Public API unchanged. Cost: a second allocation and a copy per call.
+1. **None in the shipped `GetBytes`: it fills the array it returns, as planned in §3.2.** For the
+   record: commit `4b57d37` changed it to fill a scratch buffer and return a copy, in response to
+   adversarial finding F1 (a source using `System.Runtime.CompilerServices.Unsafe` can recover
+   and keep the array behind the span it is handed). Round 2 of the adversarial pass attacked
+   that fix and defeated it: the same kind of source walked from the scratch array to the
+   adjacent result array and obtained a reference to the **returned** array in 200 of 200 draws
+   at twelve sizes from 1 to 84,000 bytes (199 of 200 at 4096), and in 32–48 of 50 draws on the
+   large-object heap. The copy also allocated twice the bytes and left a second copy of them to
+   clear. It was removed in the following commit. The guarantee is now stated at its real
+   boundary: a memory-safe implementation cannot keep a span; one that leaves memory safety can
+   reach any memory in the process, and no managed API prevents that (FR-23 rule 3).
 2. **"Operating system" became "platform CSPRNG" in every document.** On Linux the generator
    behind `RandomNumberGenerator` is OpenSSL's, in process, not a kernel call. The owner's ruling
    ("always from the O.S.") is implemented as: always the platform generator, never an injectable
@@ -522,8 +528,8 @@ is the lowest fixed version of that line. Its nuspec pins `Microsoft.Build.Tasks
 | Step | Result |
 |---|---|
 | `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
-| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1352 + 21 passed, 0 failed |
-| BBS-absent: native binary moved aside, copies removed from outputs, rebuilt; `dotnet test … --filter "Category!=NativeFFI"` | 1305 + 21 passed, 0 failed (run before the last three tests were added; they do not need the native library) |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1345 + 21 passed, 0 failed |
+| BBS-absent: native binary moved aside, copies removed from outputs, rebuilt; `dotnet test … --filter "Category!=NativeFFI"` | 1305 + 21 passed, 0 failed locally (run before the last test edits; the CI `no-native` job is the measurement for the final tree) |
 | BBS sample in BBS-absent mode | exit 0 via the unavailable path |
 | all 11 samples | exit 0 |
 | `tools/ApiCoverageCheck` | OK |
@@ -542,10 +548,7 @@ src/NetCrypto/*.cs samples` → only `DefaultRandomSource.cs`.
 | negative-count guard removed | `GetBytes_NegativeCount…` and fuzz-lite: got `OverflowException` |
 | oversized-count guard removed | `GetBytes_CountAboveTheLargestArray…` and fuzz-lite: got `OutOfMemoryException` |
 | null-source guard removed | `GetBytes_NullSource…`: got `NullReferenceException` |
-| source handed the returned array (pre-fix design) | `…KeepsTheBufferItWasHanded…`: `Kept` is the returned array |
-| scratch not cleared | same test: kept buffer not zero |
-| scratch cleared only on success | `…WritesThenThrows_LeavesNoDrawnBytesBehind` |
-| scratch allocated uninitialised | `…WritesNothing_ReturnsZeros…` at 4096 and 100,000 bytes (small arrays are zeroed by the runtime either way, so this one is probabilistic by nature) |
+| result allocated uninitialised | `…WritesNothing_ReturnsZeros…` at 4096 and 100,000 bytes (small arrays are zeroed by the runtime either way, so this one is probabilistic by nature) |
 | result cached above 1024 bytes | `GetBytes_ReturnsANewArrayOnEveryCall` (2048, 100,000) |
 | cap lowered to 1 MiB | `GetBytes_ReturnsExactlyCountBytes(4 MiB)` |
 | `OperationCanceledException` swallowed | `GetBytes_SourceThrows…` |
@@ -578,7 +581,7 @@ Findings and what was done:
 
 | # | Finding | Disposition |
 |---|---|---|
-| F1 | A source can keep the array `GetBytes` returns and rewrite it later (reproduced by me: `ReferenceEquals` true, caller's bytes zeroed after return) | **Fixed in `src/`** — deviation 1; two regression tests |
+| F1 | A source can keep the array `GetBytes` returns and rewrite it later (reproduced by me: `ReferenceEquals` true, caller's bytes zeroed after return). Needs `System.Runtime.CompilerServices.Unsafe` or `unsafe`; the subagent's compile probes show plain safe C# cannot do it (CS8345, CS9108, CS0029) | **Argued down, with evidence, after a fix was tried and broken** — see deviation 1. The doc claim that was false ("never a buffer the source keeps… whatever the source") is replaced by the real boundary, in the XML doc, FR-23 rule 3, README and CHANGELOG |
 | F2 | A struct implementation returns the same bytes on every `GetBytes` (boxed copy per call) | Documented in the implementer contract (XML doc, FR-23 rule 5, README, sample); no code change — the interface cannot prevent a struct implementation |
 | F3 | "No implementation can replace `GetBytes`" is true only for `IRandomSource`-typed receivers | Doc claim scoped (XML doc, FR-23 rule 2); samples now use interface-typed receivers |
 | F4 | "inside libsodium" false; "operating system's CSPRNG" imprecise on Linux | Verified and corrected — deviations 2 and 3 |
@@ -587,7 +590,7 @@ Findings and what was done:
 | F7 | "unwritten bytes are zero" unpinned (uninitialised-allocation mutant survived) | Test added; guarantee stated in docs |
 | F8 | NFR-4 test did not guarantee eight threads on small machines | Rewritten with dedicated threads and a barrier |
 | F9 | A zero-filling platform generator makes secp256k1 key generation loop forever (suite hangs instead of failing) | **Not changed — out of scope, reported to the owner.** Pre-existing loop; unreachable through the new seam because the generator's source cannot be replaced; a test for a bound would need exactly the injection hook the owner ruled out |
-| F10 | Accepted counts can still exhaust memory | `OutOfMemoryException` documented on `GetBytes` (both buffers are allocated before the source is called) |
+| F10 | Accepted counts can still exhaust memory | `OutOfMemoryException` documented on `GetBytes` (the array is allocated before the source is called) |
 | F11 | Smaller doc/sample points ("no type accepts", "prefer Fill for secrets", present-tense claim about consumers, "private seam", "Phase-B", type name only in comments) | All reworded; DI sample now calls `RandomSourceExtensions.GetBytes` statically |
 
 Surviving mutations from round 1 (18) and the test that now kills each: uninitialised allocation,
