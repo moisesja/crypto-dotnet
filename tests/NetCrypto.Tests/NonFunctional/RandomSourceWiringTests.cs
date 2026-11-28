@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using FluentAssertions;
 
@@ -33,7 +34,7 @@ public class RandomSourceWiringTests
     private static readonly IReadOnlyList<(MethodBase Caller, MethodBase Callee)> Calls =
         NetCryptoAssembly.GetTypes()
             .SelectMany(type => type.GetMethods(AllDeclared).Cast<MethodBase>().Concat(type.GetConstructors(AllDeclared)))
-            .SelectMany(caller => CalledBy(caller).Select(callee => (caller, callee)))
+            .SelectMany(caller => ReferencedBy(caller).OfType<MethodBase>().Select(callee => (caller, callee)))
             .ToList();
 
     [Fact]
@@ -95,11 +96,62 @@ public class RandomSourceWiringTests
         uses.Should().BeEmpty("System.Random is predictable and has no place in this library");
     }
 
+    [Fact]
+    public void KeyGeneration_RunsNoCodeThatCouldBeSwappedIn()
+    {
+        // A hook does not have to live on the key generator or mention IRandomSource: a settable
+        // static in another class, a delegate handed over by a factory, or an overridable method
+        // would do, and could be made to take effect only after some number of draws. So follow
+        // every call key generation makes inside this assembly and require that none of that code
+        // invokes a delegate, calls through the IRandomSource interface, dispatches to an
+        // overridable NetCrypto method, or reads a static field that can be reassigned.
+        var generate = typeof(DefaultKeyGenerator).GetMethod(nameof(DefaultKeyGenerator.Generate))!;
+        var reached = new HashSet<MethodBase> { generate };
+        var pending = new Queue<MethodBase>([generate]);
+        var replaceable = new List<string>();
+
+        while (pending.TryDequeue(out var method))
+        {
+            foreach (var member in ReferencedBy(method))
+            {
+                switch (member)
+                {
+                    case MethodBase callee:
+                        if (callee.Name == "Invoke" && typeof(Delegate).IsAssignableFrom(callee.DeclaringType))
+                            replaceable.Add($"{Describe(method)} invokes a delegate ({callee.DeclaringType})");
+                        if (callee.DeclaringType == typeof(IRandomSource))
+                            replaceable.Add($"{Describe(method)} calls through IRandomSource");
+                        if (callee.DeclaringType?.Assembly == NetCryptoAssembly)
+                        {
+                            if (callee.IsVirtual && !callee.IsFinal && !callee.DeclaringType.IsSealed)
+                                replaceable.Add($"{Describe(method)} dispatches to overridable {Describe(callee)}");
+                            if (reached.Add(callee))
+                                pending.Enqueue(callee);
+                        }
+
+                        break;
+
+                    case FieldInfo { IsStatic: true, IsInitOnly: false, IsLiteral: false } field
+                        when field.DeclaringType?.Assembly == NetCryptoAssembly
+                             // The compiler's own lambda caches: assigned once, by generated code.
+                             && !field.DeclaringType.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false):
+                        replaceable.Add($"{Describe(method)} uses assignable static {field.DeclaringType.FullName}.{field.Name}");
+                        break;
+                }
+            }
+        }
+
+        // Canary: the walk did follow the generator into its draws.
+        reached.Should().Contain(typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!);
+        replaceable.Should().BeEmpty(
+            "everything key generation runs inside NetCrypto must be fixed at build time (FR-23 rule 1)");
+    }
+
     private static string Describe(MethodBase method) => $"{method.DeclaringType!.FullName}.{method.Name}";
 
-    // ── A minimal IL reader: just enough to list the methods a method body calls or references ──
+    // ── A minimal IL reader: just enough to list the methods and fields a method body references ──
 
-    private static IEnumerable<MethodBase> CalledBy(MethodBase method)
+    private static IEnumerable<MemberInfo> ReferencedBy(MethodBase method)
     {
         var il = method.GetMethodBody()?.GetILAsByteArray();
         if (il is null)
@@ -117,11 +169,12 @@ public class RandomSourceWiringTests
             var opCode = OpCodesByValue[value];
             position += opCode.Size;
 
-            if (opCode.OperandType is OperandType.InlineMethod or OperandType.InlineTok)
+            if (opCode.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineTok)
             {
                 var token = BitConverter.ToInt32(il, position);
-                if (method.Module.ResolveMember(token, typeArguments, methodArguments) is MethodBase callee)
-                    yield return callee;
+                var member = method.Module.ResolveMember(token, typeArguments, methodArguments);
+                if (member is MethodBase or FieldInfo)
+                    yield return member;
             }
 
             position += opCode.OperandType switch

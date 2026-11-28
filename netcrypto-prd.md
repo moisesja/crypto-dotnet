@@ -806,20 +806,22 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
    allocates a zero-initialised array itself and has the source fill it in a single `Fill` call
    over the whole length.
 3. **NFR-6, as it applies to an injected source.**
+   - *Trust boundary.* An `IRandomSource` is trusted, in-process code. The guarantees below hold
+     for an implementation that stays within memory safety. One that uses the runtime's
+     unverifiable facilities — `unsafe` code, `System.Runtime.CompilerServices.Unsafe`,
+     `Marshal`, platform invoke, emitted IL and the like — can read and write any memory in the
+     process, the result array and every key included, and nothing a managed library does can
+     prevent that. A copy through a scratch buffer does not move that boundary and is
+     deliberately not made: it was built and attacked during this FR's adversarial pass, and
+     such a source found the result array next to the scratch buffer at every size tried, in
+     nearly every draw. It would have cost a second allocation and left a second copy of the
+     drawn bytes to clear, for assurance that does not exist.
    - *Shape* is NetCrypto's: the result is never null and never the wrong length, and a byte the
      source leaves unwritten is zero, never leftover memory.
    - *Retained buffers* (NFR-6.3): the source sees the result only as a `Span<byte>`, for the
-     duration of one call. A span cannot be stored, so a **memory-safe** implementation cannot
-     keep the array or change it after `GetBytes` returns — the compiler enforces what a
-     defensive copy would. That is the boundary of this guarantee and of every other in this
-     library: an implementation that leaves memory safety (`unsafe` code, or the reinterpreting
-     helpers of `System.Runtime.CompilerServices.Unsafe`) can recover the array behind the span —
-     and equally read or write any other memory in the process, keys included. A copy through a
-     scratch buffer does not move that boundary and is deliberately not made: it was built and
-     attacked during this FR's adversarial pass, and the same kind of code that keeps a span's
-     array found the result array next to the scratch buffer at every size tried, in nearly
-     every draw. It would have cost a second allocation and left a second copy of the drawn
-     bytes to clear, for assurance that does not exist.
+     duration of one call. Memory-safe code cannot store a span, so such a source cannot keep the
+     array or change it after `GetBytes` returns — the compiler enforces what a defensive copy
+     would.
    - *Identity* (NFR-6.2) does not apply: random bytes carry none.
    - *Content* **cannot be verified** — nothing distinguishes a CSPRNG's output from a
      counter's. NetCrypto applies no heuristic (an all-zero or unchanged-buffer check passes a
@@ -886,6 +888,11 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   the assembly that calls `RandomNumberGenerator`, and it calls `RandomNumberGenerator.Fill` and
   nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; no
   method calls `System.Random`. No file under `samples/` references `RandomNumberGenerator`.
+- [ ] **No swappable code on the key-generation path** (IL, following every call
+  `DefaultKeyGenerator.Generate` makes inside the assembly): none of the code reached invokes a
+  delegate, calls through `IRandomSource`, dispatches to an overridable NetCrypto method, or
+  reads a static field that can be reassigned. This is what catches a hook that lives in another
+  class, or one that only takes effect after some number of draws.
 - [ ] **Key space:** for every `KeyType`, every byte position of the private key varies across
   128 generated keys; 1,500 generated secp256k1 keys and 1,500 BLS12-381 keys are all distinct.
 - [ ] No NSec/NBitcoin/Nethermind type in the new signatures (NFR-1); declared in

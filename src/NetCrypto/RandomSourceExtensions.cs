@@ -11,20 +11,23 @@ public static class RandomSourceExtensions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The array is allocated here and filled by one <see cref="IRandomSource.Fill"/> call over
-    /// its whole length. The source therefore never chooses a length and never returns a buffer:
-    /// whatever it does, the result is never <c>null</c> and never shorter or longer than
-    /// <paramref name="count"/>, and a byte the source leaves unwritten is zero, never leftover
-    /// memory. The bytes themselves are the source's: see <see cref="IRandomSource"/> for what
-    /// NetCrypto cannot check.
+    /// The array is allocated here, zero-initialised, and filled by one
+    /// <see cref="IRandomSource.Fill"/> call over its whole length. The source never chooses a
+    /// length and never returns a buffer, so the result is never <c>null</c>, is exactly
+    /// <paramref name="count"/> bytes long, and holds zero — never leftover memory — wherever the
+    /// source wrote nothing. The bytes themselves are the source's: see
+    /// <see cref="IRandomSource"/> for what NetCrypto cannot check.
     /// </para>
     /// <para>
-    /// The source sees the array only as a span, for the duration of that one call. A span
-    /// cannot be stored, so an implementation written in memory-safe code has no way to keep the
-    /// array or to change it after this method returns. That is the limit of the guarantee: an
-    /// implementation that leaves memory safety (<c>unsafe</c> code, or the reinterpreting
-    /// helpers of <see cref="System.Runtime.CompilerServices.Unsafe"/>) can read and write any
-    /// memory in the process, this array included, and no managed API can prevent that.
+    /// All of this assumes the source is memory-safe code. It sees the array only as a span, for
+    /// the duration of that one call, and memory-safe code cannot store a span, so such a source
+    /// cannot keep the array or change it after this method returns. A source that uses the
+    /// runtime's unverifiable facilities — <c>unsafe</c> code,
+    /// <see cref="System.Runtime.CompilerServices.Unsafe"/>,
+    /// <see cref="System.Runtime.InteropServices.Marshal"/>, platform invoke, emitted IL and the
+    /// like — can read and write any memory in the process, this array and its length included,
+    /// and nothing a managed library does can prevent that. An <see cref="IRandomSource"/> is
+    /// trusted code.
     /// </para>
     /// <para>
     /// An exception thrown by the source's <see cref="IRandomSource.Fill"/> propagates unchanged,
@@ -53,7 +56,7 @@ public static class RandomSourceExtensions
 
         // Zero-initialised on purpose: whatever the source fails to write must not be leftover
         // memory. Filled in place: a copy through a scratch buffer was tried and does not stop
-        // code that leaves memory safety (it finds the adjacent array), so it bought nothing
+        // a source that leaves memory safety (it finds the adjacent array), so it bought nothing
         // and left a second copy of the drawn bytes to clear. See PRD FR-23 rule 3.
         var bytes = new byte[count];
         source.Fill(bytes);

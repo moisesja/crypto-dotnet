@@ -29,12 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DefaultRandomSource`, which is the single place the library's own code calls
   `RandomNumberGenerator`; the bytes come from the same generator as before.
 
-  **What `GetBytes` guarantees over any source.** NetCrypto allocates the array and the source
-  only fills it, so the result is never null, never the wrong length, and a byte the source
-  leaves unwritten is zero rather than leftover memory. What it cannot guarantee is the quality
-  of the bytes: that is the source's. A source is trusted code — it sees the array only as a
-  span, which memory-safe code cannot keep, and an implementation that leaves memory safety is
-  outside every guarantee this library makes.
+  **What `GetBytes` guarantees.** NetCrypto allocates the array and the source only fills it, so
+  the result is never null, never the wrong length, and a byte the source leaves unwritten is
+  zero rather than leftover memory. What it cannot guarantee is the quality of the bytes: that
+  is the source's. A source is trusted code — it sees the array only as a span, which
+  memory-safe code cannot keep, and a source that uses unverifiable facilities (`unsafe` code,
+  `Unsafe`, `Marshal`, platform invoke, emitted IL) is outside every guarantee this library
+  makes.
 
 ## [1.7.1] - 2026-08-20
 
