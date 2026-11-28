@@ -479,7 +479,7 @@ come from CI.
   `ServiceCollectionExtensions.cs` (fourth `TryAddSingleton`); `PublicAPI.Unshipped.txt` (7 entries).
 - Tests: `Crypto/RandomSourceTests.cs`, `NonFunctional/RandomSourceIsolationTests.cs`,
   `NonFunctional/RandomSourceWiringTests.cs` (new); additions to `DefaultKeyGeneratorTests.cs`,
-  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1356.
+  `ServiceCollectionExtensionsTests.cs`, `InputValidationFuzzTests.cs`. Suite: 1275 → 1375.
 - Samples: `Samples.Encryption` and `Samples.DependencyInjection`. Docs: PRD (FR-23, FR-9, FR-17
   rows, traceability), concept (§2.8, §2.9, decision 12), README, `samples/README.md`, CHANGELOG
   `[Unreleased]`.
@@ -512,16 +512,21 @@ come from CI.
 4. **More tests than planned** (T1–T8 grew): IL-level wiring tests, three structural tests instead
    of one, two key-space tests, a BBS isolation test, an allocation test, a registration test.
    Each exists because a mutation survived an earlier test set.
-6. **One change to key generation that the plan did not contain:** secp256k1 generation now gives
-   up with `CryptographicException` after 16 rejected scalars in a row instead of retrying
-   without bound. Both adversarial rounds reported that a default source which writes nothing
-   hangs the whole test run (the loop never ends) rather than failing it; with the bound, the
-   same broken source fails 109 tests in 9 seconds with that exception. A working generator
-   reaches the limit with probability about 2^-2048. One hunk in `DefaultKeyGenerator.cs`; cheap
-   to drop if the owner prefers key generation untouched.
-5. **Plan D5 wording:** the Encryption sample demonstrates `Fill` with a stack-allocated nonce, not
-   with a key. The first version's comment ("prefer Fill for secret material") overstated the
-   difference; a `GetBytes` array is equally the caller's to clear.
+6. **One change to key generation that the plan did not contain.** `Generate(Secp256k1)` used to
+   redraw 32 bytes until they formed a valid scalar, without bound. It now draws sixteen 32-byte
+   candidates in one call, passes them to an internal deterministic function
+   (`CreateSecp256k1FromCandidates`) that uses the first valid one, and throws
+   `CryptographicException` if none is valid; the candidates are cleared in a `finally`.
+   How it got here: both early adversarial rounds reported that a default source which writes
+   nothing hangs the whole test run in the old loop. `ef8979d` added a limit of 16 to the loop;
+   the external review (P2) and round 3 then showed that limit had no regression test — changing
+   16 to 1 passed all 1,356 tests — and it could not be given one without a way to substitute
+   the generator, which key generation must not have. Splitting the draw (one call, not
+   testable, four lines) from the selection (bytes in, key out, fully testable) removes the loop
+   and puts everything that decides the key under deterministic tests. A random value is
+   rejected with probability about 2^-127.65; all sixteen with about 2^-2042. This bounds
+   rejection only. It does not detect a generator that has lost its entropy (P3): one that
+   repeats a valid value repeats the key, for every key type.
 
 ### Gates
 
@@ -537,8 +542,8 @@ is the lowest fixed version of that line. Its nuspec pins `Microsoft.Build.Tasks
 | Step | Result |
 |---|---|
 | `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
-| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1356 + 21 passed, 0 failed |
-| BBS-absent: native binary moved aside, copies removed from outputs, rebuilt; `dotnet test … --filter "Category!=NativeFFI"` | 1305 + 21 passed, 0 failed locally (run before the last test edits; the CI `no-native` job is the measurement for the final tree) |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1375 + 21 passed, 0 failed (final tree, in the issue worktree) |
+| BBS-absent: native binary moved aside, its four copies removed from the outputs by explicit path, rebuilt; `dotnet test … --filter "Category!=NativeFFI"` | 1331 + 21 passed, 0 failed (final tree) |
 | BBS sample in BBS-absent mode | exit 0 via the unavailable path |
 | all 11 samples | exit 0 |
 | `tools/ApiCoverageCheck` | OK |
@@ -698,6 +703,107 @@ counts 1/2/4, tiering and GC settings) with 0 failures; all 11 samples.
 **Not run by the subagent:** Linux and Windows (IL evidence from the runtime packs only),
 ReadyToRun and trimmed builds, BBS-absent mode.
 
-**Not re-attacked:** the last commit (the bounded loop, the registration, managed-draws and
-key-space pins, and the wording changes) was made after round 2 and was checked by me — with the
-subagent's mutation driver and my own revert proofs — not by a third independent round.
+**Not re-attacked in round 2:** `ef8979d` was made after it. Rounds 3 and 4 below are the
+independent passes on what it added and on what replaced it.
+
+### External review of `ef8979d` (PR comment 7239984887) — two changes requested
+
+| Finding | Reproduced | Disposition |
+|---|---|---|
+| P2: the bounded retry has no effective regression coverage; limit 16 → 1 passes all 1,356 tests | Yes — in the worktree at `ef8979d`: 1356 + 21 pass with the limit at 1 (round 3 found the same, and nine more surviving mutations of that loop) | **Fixed** by deviation 6. The reviewer asked for deterministic tests "without … a production-replaceable RNG": the selection is now a function over bytes, driven by tests with chosen scalars — zero, `n`, `n + 1`, `2^256 − 1` followed by a valid one; first valid wins; `1` and `n − 1` accepted; fifteen rejected then valid; sixteen rejected → exactly `CryptographicException`; 0/1/15/17/32 candidates refused. "Without a 17th draw": there is one draw of exactly sixteen candidates, the function refuses any other count, and an IL shape test holds that `Generate` has no loop and no catch around it |
+| P3: "fails closed on a generator that is not producing random bytes" is false — a generator repeating a valid scalar yields identical keys | Yes — round 3's interposer on the unmodified artifact: all-zero, all-0xFF and write-nothing generators make secp256k1 throw but give the **same key twice, with no error**, for BLS G1/G2, Ed25519 and X25519 | **Fixed**: the sentence is gone. PRD rule 1, the `Generate` XML doc and the CHANGELOG now say it bounds rejection and does not detect loss of entropy |
+
+The earlier automated comment (7234280539) reviewed `4b57d37`. Its gate 1 (CI) is met on every
+head since. Its gate 2 (post the adversarial results) is answered in the PR comment for this
+round. Its approval text describes the scratch-buffer `GetBytes`, which `ea3d227` removed.
+
+### Adversarial pass, round 3 — what `ef8979d` added (independent subagent, 29 mutants)
+
+It reached the throw path on the unmodified artifact with a DYLD interposer under
+`RandomNumberGenerator.Fill`. No defect in the `src/` hunk: the count was exactly 16, the stack
+buffers were wiped on the throw path (validated against a no-wipe mutant), no object leaked, 2,000
+broken/honest alternations and 12 threads × 3,000 calls behaved, `ECPrivKey.TryCreate` rejects
+exactly 0 and `[n, 2^256)`, and 20,000 + 180,000 honest keys were valid.
+
+| Finding | Disposition |
+|---|---|
+| The bounded loop had no behavioural test: 10 of 13 mutations of it survived the suite | Same as P2; fixed by deviation 6 |
+| The draw-method IL test did not enforce what its name and FR-23 claimed: five weak-key mutants passed it (state or slicing in the helper `BuildBlsKeyPair`, the slicing `Span` constructor, array indexing, backend arithmetic) | **Claim narrowed**, per the instruction to prefer that over more machinery: the test is renamed, its comment and the PRD criterion say what it sees (a draw method reaching for another member) and what it does not (helpers, backend usage, arithmetic). One addition was made because the same blind spot defeated the P2 fix itself — see round 4, T1 |
+| "Fails closed on a generator that is not producing random bytes" is broader than the code | Same as P3; fixed |
+| A generator failure escapes the legacy `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` raw, but is wrapped as `KeyStoreException` by the request overload | **Pre-existing, out of scope** — true of any generator exception before this PR (shown with `DllNotFoundException`). Reported to the owner |
+| The registration test reads only an empty collection, and its comment was wrong: a type-registered provider can still be given constructor arguments by the container (`DefaultBbsCryptoProvider` takes a `BbsCiphersuite`) | Comment and name corrected; the PRD criterion says "empty collection". The surviving mutant behind it — `AddSingleton` instead of `TryAdd` for `IKeyGenerator` / `IBbsCryptoProvider` — is a **pre-existing** FR-9 test gap (only `ICryptoProvider` had a "registered first wins" test before this PR); reported to the owner |
+| Wording: "at most 16 times" read as 17 draws; "2^-2048" should be 2^-2042; the memory-safety list differed between files and read as closed | Fixed: exact figures (2^-127.65, 2^-2042), one open-ended list in the XML doc, PRD, README and CHANGELOG |
+
+### Adversarial pass, round 4 — the single draw and the selector (independent subagent, 78 mutants)
+
+Run against the local commit `63e1645`, before anything was pushed. It wrote its own interposer
+(the 512-byte draw passes through round 3's untouched) and a process-memory scanner.
+
+**Held:** 36 scripted cases through the public `Generate` — one draw of exactly 512 bytes, private
+key equal to the first valid candidate, public key equal to BouncyCastle's and `FromPrivateKey`'s;
+all sixteen invalid → exactly `CryptographicException`, one draw, no candidate bytes in it; 5,000
+honest keys valid, distinct and unbiased; the 15 unused candidates found nowhere in process memory
+after success or failure (scanner validated on a no-wipe mutant); the selector fuzzed with 200,000
+buffers against an independent model with 0 disagreements and 0 uncleared buffers; 320,000
+concurrent calls; store behaviour after a failed generate unchanged from before.
+
+| Finding | Disposition |
+|---|---|
+| S1 (`src/`, low, a regression in `63e1645`): the draw sat outside the `try`, so 512 drawn bytes stayed on the stack if the platform generator failed after writing | **Fixed** with the `try/finally` the subagent built and re-ran its scanner against (0 hits). Held by the shape test: the draw and the selection must lie inside the `try` of the clearing `finally` |
+| T1 (tests, medium): four mutants of `Generate` passed the suite — an unbounded retry loop around the one call site, a 4× loop, a catch that returns a fixed key, a catch that returns null | **Fixed**: `TheTwoDrawMethods_AreStraightLineCode_WithNoLoopNoCatchAndNoArray` (no backward branch, no clause but `finally`, no array instruction; one draw and one selection). This is more IL machinery, added deliberately: without it the P2 fix did not hold at the level the reviewer asked for |
+| T2 (tests): a selector using a shared static scratch buffer passed the suite | **Fixed**: an eight-thread test over the selector with per-call candidates |
+| T3 (tests, low): longer buffers, clearing of an over-long refused buffer, and exception content were unpinned | **Fixed**: 32 candidates refused; a too-long buffer cleared; message, `Data` and inner exception carry no candidate bytes |
+| Wording D1–D10 | Fixed: this file now lists the survivors the PRD and test remarks point to; "draws once" claims are made only where the shape test backs them; the `Generate` XML doc names both failure causes; test names say what they test |
+
+**Revert proofs for this round** (worktree; mutate `src/`, watch the named test fail, restore): candidate
+count 1, 2, 15, 17; only the first candidate tried; the last skipped; last valid wins; no throw
+(fallback to scalar 1); wrong exception type; length check removed; candidates not cleared;
+`Generate` drawing 32 bytes; `Generate` drawing twice; an unbounded loop; a swallowed failure
+returning a fixed key, and returning null; the draw outside the `try`; no `finally`; a shared
+static scratch; a 1024-byte buffer accepted; only 512 bytes cleared; candidates quoted in the
+message, and in `Data`. All 24 fail a committed test.
+
+### Mutants known to survive the final suite
+
+**Round 4's 25 survivors, re-run against the final tree** (in a scratch copy; each mutant
+re-applied on top of the final `DefaultKeyGenerator.cs`, so that it differs from the final tree
+only by its mutation — the 12 that rewrite `GenerateSecp256k1` were re-applied by hand inside the
+final `try`/`finally`): **20 killed, 5 alive.**
+
+| Alive | Why | Judgement |
+|---|---|---|
+| The selector copies all sixteen candidates, the key included, into a `static readonly` array and leaves them there | No test looks at what a `readonly` field's array holds, and the selector is not held to a shape | Security-relevant; needs review of any change to `DefaultKeyGenerator` |
+| The selector copies the candidates to a heap array and selects from the copy; or copies the unused ones to an unreferenced heap array | Unit tests cannot see memory nobody references | Hygiene; inherent |
+| `privateKeyBytes.Clear()` removed from the selector's `finally` | Same; and the line predates this PR | Hygiene; inherent |
+| The failure message replaced by an empty string | Nothing pins the wording | Cosmetic |
+
+Killed, with the test that fails: an unbounded or 4× retry loop, a failure swallowed into a fixed
+key or `null`, the selector called twice, a heap buffer for the draw, a 544-byte draw, a 28-byte,
+one-candidate or half-buffer draw, sixteen separate draws in a loop, 32 bits expanded by array
+indexing, a second uncleared buffer, the top bit of every candidate masked — all by
+`TheTwoDrawMethods_AreStraightLineCode_WithNoLoopNoCatchAndNoArray`; a shared static scratch — by
+the eight-thread test; candidates in the message or in `Data`, a 1024-byte buffer accepted by
+either of two length checks, only 512 bytes cleared — by the selector tests. A stack-only variant
+that randomises one candidate through a slice is killed by the closed list.
+
+**Round 3's survivors that were answered by narrowing a claim, not by a test** (not re-run against
+the final tree; the reasons they survived still apply):
+
+| Alive | Why | Judgement |
+|---|---|---|
+| BLS keys taken from state added to the helper `BuildBlsKeyPair` (a stream hook, a counter in a `static readonly` array) | The closed list and the shape rule cover the two draw methods, not the helpers they call; a `readonly` field's contents are not seen | Security-relevant; review |
+| A secp256k1 key built from 32 bits of the draw with backend `Scalar` arithmetic | The backend namespaces are allowed wholesale; 1,500 keys cannot show a 32-bit draw. (Its original form sat in `GenerateSecp256k1`; whether it can be written within the shape rule was not tried) | Security-relevant; review |
+| `AddSingleton` instead of `TryAdd` for `IKeyGenerator` / `IBbsCryptoProvider`; a factory or another lifetime when the collection is not empty | Pre-existing FR-9 test gap: only `ICryptoProvider` had a "registered first wins" test before this PR | Out of scope; reported |
+
+**Earlier rounds, unchanged:** a `GetBytes` cap at 16 MiB or at `Array.MaxLength − 1` (needs a
+multi-GiB allocation to kill); a shared empty array for `count == 0` (harmless); an uninitialised
+array only above 250,000 bytes (inherent to a finite size list); a route for a source that exists
+but is not used for a key — a delegate-typed field, a `dynamic` parameter (a signature scan
+cannot see it; caught once used on a key path).
+
+### The shared checkout
+
+The external reviewer's session switched the main checkout to its own branch while round 3 was
+running. My uncommitted round-3 edits there were saved to a patch, the four files restored, and
+that checkout left clean on the reviewer's branch at the reviewer's commit. All work from the
+review round on was done in the worktree `.claude/worktrees/issue-32`.

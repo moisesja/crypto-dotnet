@@ -25,10 +25,11 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     private const int Secp256k1ScalarSize = 32;
 
     /// <inheritdoc />
-    /// <exception cref="CryptographicException">For <see cref="KeyType.Secp256k1"/>: none of the
-    /// sixteen candidate scalars drawn from the platform generator was valid. This bounds
-    /// rejection; it does not detect a generator that has lost its entropy, which can repeat a
-    /// valid value and so repeat a key for any key type.</exception>
+    /// <exception cref="CryptographicException">The platform generator reported a failure; or,
+    /// for <see cref="KeyType.Secp256k1"/>, none of the sixteen candidate scalars drawn from it
+    /// was valid. The second case bounds rejection and nothing more: it does not detect a
+    /// generator that has lost its entropy, which can repeat a valid value and so repeat a key
+    /// for any key type.</exception>
     public KeyPair Generate(KeyType keyType)
     {
         return keyType switch
@@ -318,11 +319,20 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
 
     private static KeyPair GenerateSecp256k1()
     {
-        // One draw, for all the candidates: there is no retry loop here, so there is nothing that
-        // can run without bound, and what happens to the drawn bytes is the pure function below.
+        // One draw, for all the candidates: no retry loop, so nothing here can run without
+        // bound, and no catch, so a failure is never turned into a key. What happens to the drawn
+        // bytes is the deterministic function below. It clears them itself; the finally is for
+        // the case where the generator writes some and then fails before that function runs.
         Span<byte> candidates = stackalloc byte[Secp256k1ScalarCandidates * Secp256k1ScalarSize];
-        PlatformRandom.Fill(candidates);
-        return CreateSecp256k1FromCandidates(candidates);
+        try
+        {
+            PlatformRandom.Fill(candidates);
+            return CreateSecp256k1FromCandidates(candidates);
+        }
+        finally
+        {
+            candidates.Clear();
+        }
     }
 
     /// <summary>
@@ -332,9 +342,10 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     /// </summary>
     /// <remarks>
     /// Takes bytes, not a source of them: it is the deterministic half of key generation, so
-    /// that the handling of rejected scalars can be tested with chosen values. It gives a caller
-    /// nothing <see cref="FromPrivateKey"/> does not, and is not a way to supply randomness to
-    /// <see cref="Generate"/>.
+    /// that the handling of rejected scalars can be tested with chosen values. The only keys it
+    /// can produce are ones <see cref="FromPrivateKey"/> produces from the same scalar (unlike
+    /// that method, it overwrites the buffer it is given), and it is not a way to supply
+    /// randomness to <see cref="Generate"/>.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="candidates"/> is not exactly
     /// <see cref="Secp256k1ScalarCandidates"/> × 32 bytes.</exception>

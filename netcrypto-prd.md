@@ -808,11 +808,14 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
    zero or not below the group order (probability about 2^-127.65). `Generate(Secp256k1)` draws
    sixteen candidates in a single call, uses the first valid one, and throws
    `CryptographicException` if none is valid (probability about 2^-2042 with a working
-   generator); it has no retry loop. The choice among candidates is a deterministic internal
-   function over bytes (`CreateSecp256k1FromCandidates`), which is what makes it testable
-   without any way to substitute the generator. This bounds rejection and nothing more: it does
-   **not** detect a generator that has lost its entropy. One that repeats a valid value yields
-   the same key every time, for secp256k1 and for every other key type, with no error.
+   generator). The method is straight-line code — no retry loop, and no catch that could turn
+   that failure into another draw or into a key — and it clears the candidates in a `finally`,
+   so they are cleared even when the generator fails after writing some of them. The choice among
+   candidates is a deterministic internal function over bytes
+   (`CreateSecp256k1FromCandidates`), which is what makes it testable without any way to
+   substitute the generator. This bounds rejection and nothing more: it does **not** detect a
+   generator that has lost its entropy. One that repeats a valid value yields the same key every
+   time, for secp256k1 and for every other key type, with no error.
 2. **`GetBytes` belongs to NetCrypto, not to the implementation.** It is an extension method
    over the one-method interface, so it is the method that runs whenever the receiver is typed
    as `IRandomSource` — which is what a container hands out. (A class that declares an instance
@@ -913,23 +916,34 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; the
   only caller of `IRandomSource.Fill` is `RandomSourceExtensions.GetBytes`, and nothing in the
   assembly calls `GetBytes`; no method calls `System.Random`.
-- [ ] **The two draw methods** (IL): `GenerateSecp256k1` and `GenerateBls`, the callers of
-  `DefaultRandomSource.Fill`, each call it from exactly one place and reference only: three named
-  members of `DefaultKeyGenerator` (the fixed source and the helpers `BuildBlsKeyPair` and
-  `CreateSecp256k1FromCandidates`), `DefaultRandomSource.Fill`, members of the NBitcoin secp256k1
-  and Nethermind BLS namespaces, and span construction, conversion and `Clear`. This catches a
-  draw method that reaches for another source of bytes (a GUID, a timestamp, a hash code,
-  reflection, `dynamic`). It does **not** constrain the helpers those methods call, instructions
-  that name no member (array element access, arithmetic), which backend members are used, or
-  whether any of it is used correctly.
+- [ ] **The two draw methods, what they reference** (IL): `GenerateSecp256k1` and `GenerateBls`,
+  the callers of `DefaultRandomSource.Fill`, each call it from exactly one place and reference
+  only: three named members of `DefaultKeyGenerator` (the fixed source and the helpers
+  `BuildBlsKeyPair` and `CreateSecp256k1FromCandidates`), `DefaultRandomSource.Fill`, members of
+  the NBitcoin secp256k1 and Nethermind BLS namespaces, and span construction, conversion and
+  `Clear`. This catches a draw method that reaches for another source of bytes (a GUID, a
+  timestamp, a hash code, reflection, `dynamic`). It does **not** constrain the helpers those
+  methods call, which backend members are used, arithmetic, or whether any of it is used
+  correctly.
+- [ ] **The two draw methods, their shape** (IL): neither contains a backward branch (no loop), an
+  exception clause other than `finally` (no catch or filter), or an array instruction. In
+  `GenerateSecp256k1` there is exactly one draw and one call to `CreateSecp256k1FromCandidates`,
+  and both lie inside the `try` of the `finally` that clears the candidates. This is what holds
+  "one draw, no retry, a failure is never turned into a key" at the level of `Generate`; the
+  helpers are not held to a shape.
 - [ ] **secp256k1 candidates** (deterministic, through `CreateSecp256k1FromCandidates` with chosen
   bytes): a rejected scalar — zero, the group order `n`, `n + 1`, `2^256 − 1` — followed by a
   valid one yields the valid one's key; the first valid candidate is used, not a later one; `1`
   and `n − 1` are accepted; fifteen rejected candidates followed by a valid sixteenth succeed;
-  sixteen rejected candidates throw exactly `CryptographicException`; a buffer of 0, 1, 15 or 17
-  candidates, or one byte short or long, is refused with `ArgumentException` (`candidates`) — with
-  seventeen, the only valid scalar is the seventeenth; the candidates are cleared on the success,
-  failure and refusal paths. The tests write sixteen as a literal, so a changed limit fails them.
+  sixteen rejected candidates throw exactly `CryptographicException`, whose message, `Data` and
+  inner exception carry no candidate bytes; a buffer of 0, 1, 15, 17 or 32 candidates, or one
+  byte short or long, is refused with `ArgumentException` (`candidates`) — with more than
+  sixteen, the only valid scalars are the extra ones; the candidates are cleared on success, on
+  failure, and when a too-short or too-long buffer is refused; eight threads calling it at once
+  each get the key for their own candidates. The tests write sixteen as a literal, so a changed
+  candidate count or a changed loop over the candidates fails them. They do not show how many of
+  the sixteen candidates `Generate` fills with random bytes: that rests on its single whole-buffer
+  call to the source.
 - [ ] `AddNetCrypto()` on an **empty** collection adds exactly four registrations, each a
   singleton registered by implementation type (no factory, no instance). What a non-empty
   collection gets is covered only for `ICryptoProvider` and `IRandomSource` (the "registered

@@ -349,13 +349,19 @@ public class DefaultKeyGeneratorTests
     }
 
     [Fact]
-    public void Secp256k1Candidates_SixteenRejected_ThrowsCryptographicException()
+    public void Secp256k1Candidates_SixteenRejected_ThrowsCryptographicException_CarryingNoCandidateBytes()
     {
-        var candidates = Enumerable.Range(0, CandidateCount).SelectMany(i => Rejected[i % Rejected.Length]).ToArray();
+        // Every rejected value here contains a run of 0xFF, so a message or Data entry that
+        // quoted the candidates would contain that run in hex.
+        byte[][] rejected = [GroupOrder, GroupOrderPlusOne, AllOnes];
+        var candidates = Enumerable.Range(0, CandidateCount).SelectMany(i => rejected[i % rejected.Length]).ToArray();
 
         var act = () => DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
 
-        act.Should().ThrowExactly<System.Security.Cryptography.CryptographicException>();
+        var thrown = act.Should().ThrowExactly<System.Security.Cryptography.CryptographicException>().Which;
+        thrown.Message.ToUpperInvariant().Should().NotContain("FFFFFFFF");
+        thrown.Data.Count.Should().Be(0);
+        thrown.InnerException.Should().BeNull();
     }
 
     [Theory]
@@ -363,10 +369,11 @@ public class DefaultKeyGeneratorTests
     [InlineData(1)]
     [InlineData(15)]
     [InlineData(17)]
-    public void Secp256k1Candidates_AnyOtherNumberOfCandidates_IsRefused(int count)
+    [InlineData(32)]
+    public void Secp256k1Candidates_ZeroOneFifteenSeventeenOrThirtyTwoCandidates_AreRefused(int count)
     {
-        // Exactly sixteen, never fewer and never a seventeenth: with seventeen, the first sixteen
-        // here are rejected and only the extra one is valid, so a function that looked at it
+        // Exactly sixteen, never fewer and never more: with more than sixteen, the first sixteen
+        // here are rejected and only the extra ones are valid, so a function that looked at them
         // would return a key instead of throwing.
         var candidates = Enumerable.Range(0, count)
             .SelectMany(i => i < CandidateCount ? (count > CandidateCount ? GroupOrder : ValidA) : ValidA).ToArray();
@@ -389,22 +396,76 @@ public class DefaultKeyGeneratorTests
     }
 
     [Fact]
-    public void Secp256k1Candidates_AreClearedOnEveryPath()
+    public void Secp256k1Candidates_AreClearedOnSuccess_OnFailure_AndWhenRefused()
     {
-        // Success, no valid scalar, and a refused buffer: the bytes handed in never outlive the call.
+        // The bytes handed in never outlive the call: with a key found, with no valid scalar,
+        // and with a buffer that is refused for being too short or too long.
         var accepted = Candidates(filler: ValidB, ValidA);
         var allRejected = Enumerable.Range(0, CandidateCount).SelectMany(_ => AllOnes).ToArray();
-        var wrongLength = Enumerable.Repeat((byte)0x11, ScalarSize).ToArray();
+        var tooShort = Enumerable.Repeat((byte)0x11, ScalarSize).ToArray();
+        var tooLong = Enumerable.Repeat((byte)0x11, 2 * CandidateCount * ScalarSize).ToArray();
 
         DefaultKeyGenerator.CreateSecp256k1FromCandidates(accepted).Dispose();
         ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(allRejected)))
             .Should().Throw<System.Security.Cryptography.CryptographicException>();
-        ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(wrongLength)))
+        ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(tooShort)))
+            .Should().Throw<ArgumentException>();
+        ((Action)(() => DefaultKeyGenerator.CreateSecp256k1FromCandidates(tooLong)))
             .Should().Throw<ArgumentException>();
 
         accepted.Should().OnlyContain(b => b == 0);
         allRejected.Should().OnlyContain(b => b == 0);
-        wrongLength.Should().OnlyContain(b => b == 0);
+        tooShort.Should().OnlyContain(b => b == 0);
+        tooLong.Should().OnlyContain(b => b == 0);
+    }
+
+    [Fact]
+    public void Secp256k1Candidates_CalledFromEightThreadsAtOnce_EachCallGetsItsOwnKey()
+    {
+        // NFR-4 for the selection: nothing is shared between calls. Every call has its own
+        // candidates — fifteen rejected, then a scalar that encodes the thread and the call — and
+        // must get exactly that key back. Deterministic, so any mismatch is a real one. Dedicated
+        // background threads released together, bounded waits, captured exceptions.
+        const int threadCount = 8;
+        const int callsPerThread = 400;
+        var timeout = TimeSpan.FromSeconds(60);
+        var mismatches = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var failures = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        using var barrier = new Barrier(threadCount);
+
+        var threads = Enumerable.Range(0, threadCount).Select(thread => new Thread(() =>
+        {
+            try
+            {
+                if (!barrier.SignalAndWait(timeout))
+                    throw new TimeoutException("the other worker threads never arrived at the barrier");
+
+                for (var call = 0; call < callsPerThread; call++)
+                {
+                    var expected = (byte[])ValidA.Clone();
+                    expected[0] = (byte)(thread + 1);
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(expected.AsSpan(28), call + 1);
+                    var candidates = Enumerable.Repeat(GroupOrder, CandidateCount - 1).Append(expected)
+                        .SelectMany(scalar => scalar).ToArray();
+
+                    using var keyPair = DefaultKeyGenerator.CreateSecp256k1FromCandidates(candidates);
+
+                    if (!keyPair.PrivateKey.AsSpan().SequenceEqual(expected))
+                        mismatches.Add($"thread {thread} call {call}");
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        })
+        { IsBackground = true }).ToList();
+
+        threads.ForEach(thread => thread.Start());
+        threads.Should().OnlyContain(thread => thread.Join(timeout), "every worker must finish");
+
+        failures.Should().BeEmpty();
+        mismatches.Should().BeEmpty("each call must return the key for its own candidates");
     }
 
     [Fact]

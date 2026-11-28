@@ -90,7 +90,7 @@ public class RandomSourceWiringTests
     }
 
     [Fact]
-    public void TheTwoDrawMethods_ReferenceOnlyMembersOnAClosedList_AndEachDrawOnce()
+    public void TheTwoDrawMethods_ReferenceOnlyMembersOnAClosedList()
     {
         // The two methods through which NetCrypto draws random bytes for a key. Calling the
         // default source is not enough: a method could call it, discard the result, and build
@@ -100,10 +100,10 @@ public class RandomSourceWiringTests
         //
         // What this does NOT show, and is not meant to: it does not constrain the helpers the two
         // methods call (BuildBlsKeyPair, CreateSecp256k1FromCandidates), instructions that name
-        // no member (array element access, arithmetic), which backend members are used, or
-        // whether the listed members are used correctly. A change that weakened a key using only
-        // those would pass here. It is a tripwire for reaching for another source of bytes in
-        // these two methods, not a proof of what they compute.
+        // no member (arithmetic; control flow and array access are the next test's), which
+        // backend members are used, or whether the listed members are used correctly. A change
+        // that weakened a key using only those would pass here. It is a tripwire for reaching for
+        // another source of bytes in these two methods, not a proof of what they compute.
         var fill = typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!;
         var draws = Calls.Where(call => call.Callee == fill).Select(call => call.Caller).Distinct().ToList();
         draws.Select(method => method.Name).Should().BeEquivalentTo("GenerateSecp256k1", "GenerateBls");
@@ -132,12 +132,51 @@ public class RandomSourceWiringTests
                     unexpected.Add($"{draw.Name} -> {owner.FullName}.{member.Name}");
             }
 
-            // One call site for the draw: secp256k1 takes all its candidates at once, so there
-            // is no second or seventeenth draw to bound.
-            references.Count(member => member.Equals(fill)).Should().Be(1, $"{draw.Name} draws once");
+            references.Count(member => member.Equals(fill)).Should().Be(1,
+                $"{draw.Name} calls the source from one place");
         }
 
         unexpected.Should().BeEmpty("the two draw methods may reference only the members listed in this test");
+    }
+
+    [Fact]
+    public void TheTwoDrawMethods_AreStraightLineCode_WithNoLoopNoCatchAndNoArray()
+    {
+        // One call site is not one draw: a loop around it draws again, and a catch around the
+        // secp256k1 selection can turn "no valid scalar" into a retry without bound or into a
+        // made-up key. Neither names a member, so the closed list above cannot see them. Both
+        // draw methods are therefore held to their shape: no backward branch (no loop), no
+        // exception clause other than finally (no catch or filter), and no array instruction
+        // (the drawn bytes stay in the one stack buffer the method hands on whole).
+        var fill = typeof(DefaultRandomSource).GetMethod(nameof(DefaultRandomSource.Fill))!;
+        var draws = Calls.Where(call => call.Callee == fill).Select(call => call.Caller).Distinct().ToList();
+        draws.Select(method => method.Name).Should().BeEquivalentTo("GenerateSecp256k1", "GenerateBls");
+
+        foreach (var draw in draws)
+        {
+            var instructions = Instructions(draw).ToList();
+            var clauses = draw.GetMethodBody()!.ExceptionHandlingClauses;
+
+            instructions.Where(instruction => instruction.BranchesBackward).Should().BeEmpty(
+                $"{draw.Name} must not loop");
+            clauses.Where(clause => clause.Flags != ExceptionHandlingClauseOptions.Finally).Should().BeEmpty(
+                $"{draw.Name} must not catch or filter an exception");
+            instructions.Select(instruction => instruction.OpCode.Name!)
+                .Where(name => new[] { "newarr", "ldelem", "stelem", "ldlen" }.Any(name.StartsWith))
+                .Should().BeEmpty($"{draw.Name} must not allocate or index an array");
+        }
+
+        // secp256k1: one draw, one selection, and both inside the try of the finally that clears
+        // the candidates — so they are cleared even if the generator fails after writing some.
+        var secp256k1 = draws.Single(method => method.Name == "GenerateSecp256k1");
+        var select = typeof(DefaultKeyGenerator).GetMethod("CreateSecp256k1FromCandidates", AllDeclared)!;
+        var body = Instructions(secp256k1).ToList();
+        var drawSite = body.Should().ContainSingle(instruction => fill.Equals(instruction.Member)).Subject;
+        var selectSite = body.Should().ContainSingle(instruction => select.Equals(instruction.Member)).Subject;
+        var cleanup = secp256k1.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle().Subject;
+        foreach (var site in new[] { drawSite, selectSite })
+            site.Offset.Should().BeInRange(cleanup.TryOffset, cleanup.TryOffset + cleanup.TryLength - 1,
+                "the draw and the selection are covered by the finally that clears the candidates");
     }
 
     [Fact]
@@ -223,9 +262,14 @@ public class RandomSourceWiringTests
 
     private static string Describe(MethodBase method) => $"{method.DeclaringType!.FullName}.{method.Name}";
 
-    // ── A minimal IL reader: just enough to list the methods and fields a method body references ──
+    // ── A minimal IL reader: the instructions of a method body, with what each one names ──
 
-    private static IEnumerable<MemberInfo> ReferencedBy(MethodBase method)
+    private static IEnumerable<MemberInfo> ReferencedBy(MethodBase method) =>
+        Instructions(method).Where(instruction => instruction.Member is not null).Select(instruction => instruction.Member!);
+
+    private readonly record struct Instruction(int Offset, OpCode OpCode, MemberInfo? Member, bool BranchesBackward);
+
+    private static IEnumerable<Instruction> Instructions(MethodBase method)
     {
         var il = method.GetMethodBody()?.GetILAsByteArray();
         if (il is null)
@@ -236,6 +280,8 @@ public class RandomSourceWiringTests
 
         for (var position = 0; position < il.Length;)
         {
+            var offset = position;
+
             // Two-byte opcodes are prefixed with 0xFE.
             var value = il[position] == 0xFE
                 ? unchecked((short)(0xFE00 | il[position + 1]))
@@ -243,15 +289,16 @@ public class RandomSourceWiringTests
             var opCode = OpCodesByValue[value];
             position += opCode.Size;
 
+            MemberInfo? member = null;
             if (opCode.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineTok)
             {
                 var token = BitConverter.ToInt32(il, position);
-                var member = method.Module.ResolveMember(token, typeArguments, methodArguments);
-                if (member is MethodBase or FieldInfo)
-                    yield return member;
+                var resolved = method.Module.ResolveMember(token, typeArguments, methodArguments);
+                if (resolved is MethodBase or FieldInfo)
+                    member = resolved;
             }
 
-            position += opCode.OperandType switch
+            var operandSize = opCode.OperandType switch
             {
                 OperandType.InlineNone => 0,
                 OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
@@ -260,6 +307,21 @@ public class RandomSourceWiringTests
                 OperandType.InlineSwitch => 4 + 4 * BitConverter.ToInt32(il, position),
                 _ => 4,
             };
+
+            // A branch target is relative to the end of the instruction; at or before the
+            // instruction's own start means the code can run again.
+            var next = position + operandSize;
+            var backward = opCode.OperandType switch
+            {
+                OperandType.ShortInlineBrTarget => next + (sbyte)il[position] <= offset,
+                OperandType.InlineBrTarget => next + BitConverter.ToInt32(il, position) <= offset,
+                OperandType.InlineSwitch => Enumerable.Range(0, BitConverter.ToInt32(il, position))
+                    .Any(i => next + BitConverter.ToInt32(il, position + 4 + 4 * i) <= offset),
+                _ => false,
+            };
+
+            yield return new Instruction(offset, opCode, member, backward);
+            position = next;
         }
     }
 }
