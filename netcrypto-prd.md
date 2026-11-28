@@ -50,6 +50,7 @@ crypto-dotnet/
 │   ├── NetCrypto.Samples.Jwk/
 │   └── NetCrypto.Samples.DependencyInjection/
 ├── native/zkryptium-ffi/  (Cargo.toml, src/lib.rs, README.md — moved verbatim from net-did/native/zkryptium-ffi; target/ gitignored)
+├── tools/bbs-cross-check/ (development-only Node tool, FR-5: package.json, package-lock.json, cross-check.mjs, README.md; node_modules/ gitignored; not built, run or required by the solution, CI or the package)
 ├── .github/workflows/build.yml
 ├── .github/workflows/release.yml
 ├── Directory.Build.props  (central versioning: $(NetCryptoVersion); nullable enable; TFM net10.0)
@@ -143,6 +144,39 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 4. `DefaultBbsCryptoProvider` gains constructor parameter `BbsCiphersuite ciphersuite = BbsCiphersuite.Bls12381Sha256`; any other value throws `NotSupportedException` naming the unsupported suite.
 5. Define `public sealed class BbsUnavailableException : System.Security.Cryptography.CryptographicException`, carrying the original native-load error as `InnerException`. All five BBS operations throw it (instead of the current generic throw) when the native library failed to load. `IsAvailable` returns the probe result and never throws.
 6. Expose the BBS signature **`header`** on `IBbsCryptoProvider`/`DefaultBbsCryptoProvider` (issue #2). Add an optional `ReadOnlySpan<byte> header = default` (last parameter) to `Sign`, `Verify`, `DeriveProof`, and `VerifyProof`, threaded into the already-present FFI header arguments (the native `zkryptium-ffi` layer already accepts and consumes it; **no Rust change**). The header is fixed by the signer at sign time and committed by both verification and any derived proof — it lets a consumer bind application data the holder cannot drop or alter (the W3C `bbs-2023` cryptosuite binds its mandatory-disclosure group here). Rename the existing `nonce` parameter on `DeriveProof`/`VerifyProof` to `presentationHeader`: it is the BBS presentation header (`ph`), a value distinct from `header` and chosen by the holder at derive time. Default empty preserves the prior behavior for callers that omit it.
+7. **Accept the empty shapes** (issue #33). The scheme makes both lists optional
+   (draft-10 §3.5.1–§3.5.4: `messages` and `disclosed_indexes` default to the empty array), and the
+   W3C `bbs-2023` cryptosuite needs both: it signs only the non-mandatory statements as messages
+   and binds the mandatory ones through the header, so a credential whose every statement is
+   mandatory signs **no message**, and a holder who shows only the mandatory group reveals
+   **none**. Therefore:
+   - `Sign` and `Verify` accept an empty message list — an 80-byte signature over the header
+     alone. Zero messages is not one empty message; the two do not verify as each other. Signing
+     no message with an empty header is allowed too: it is a valid signature that carries no
+     application data.
+   - `DeriveProof` and `VerifyProof` accept an empty revealed set, over one or more messages and
+     over zero messages. Such a proof is `272 + 32·L` bytes for `L` signed messages — the
+     largest proof for that count, since every message is undisclosed.
+   - Every other check stays: null lists and elements, key and signature lengths, and index
+     range and uniqueness are parameter-named faults as before (NFR-3). Over zero messages every
+     index is out of range, so only the empty set passes.
+   - **No signature changes and the Rust crate does not change.** The native layer already
+     encodes an empty list as a zero count. `VerifyProof` needs no total-count argument: the
+     draft derives the count from the proof's length (§3.5.4).
+   - This is part of the **interface contract**: every `IBbsCryptoProvider` implementation must
+     accept both shapes.
+   - **What a proof that reveals nothing shows — and the docs must say exactly this.** `true`
+     from `VerifyProof` means the prover knew a valid signature under that public key over
+     **that header** and some list of `L` messages, made for **that presentation header**. It
+     shows nothing about the messages' content (the header is then the only signed content the
+     verifier checks; with an empty header too, only that the key signed some `L` messages),
+     nothing about who presents it (no holder binding; replay protection is a verifier-chosen
+     presentation header), and it does not hide `L` (draft-10 §5.2). Whether a disclosure that
+     reveals nothing is acceptable is the caller's policy; the provider no longer refuses one.
+   - **Success ≠ validity.** `DeriveProof` does not check the signature against the messages,
+     header or public key; given a signature that decodes but does not match, it returns a proof
+     that then fails `VerifyProof`. With nothing revealed no disclosed message exposes the
+     mismatch either. The XML docs tell callers to `Verify` first.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -152,6 +186,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 - [ ] **Large-end regression.** A test at the *large* end of the parameter space — ≥10 messages revealing 1 — proves the buffer holds. Happy-path small cases (3 messages, reveal 2) cannot detect a shortfall masked by a floor.
 - [ ] With the native library absent (test by running the managed test assembly with no `runtimes/` payload — CI job, FR-22): `IsAvailable == false`; each of the five operations throws `BbsUnavailableException` with non-null `InnerException`; every non-BBS test in the suite still passes.
 - [ ] `new DefaultBbsCryptoProvider((BbsCiphersuite)1)` throws `NotSupportedException`.
+- [ ] **Empty shapes (issue #33).** With the native library present: `Sign(sk, [])` returns 80 bytes that `Verify(pk, sig, [])` accepts, with and without a header, and rejects for one empty message, another header, another key; `DeriveProof(…, revealedIndices: [])` over L ∈ {0, 1, 2, 10, 64, 256} messages returns exactly `272 + 32·L` bytes that `VerifyProof(pk, proof, [], [])` accepts, and rejects for another presentation header, another header, another key, an altered byte, a claimed message, and a proof cut or extended by whole scalars. The L-sweep is the **large-end regression for the maximum proof**: the reveal-one case below leaves one scalar of slack, so a buffer of `272 + 32·(L − 1)` passes it and must fail here.
+- [ ] **Empty shapes are checked against a second implementation, because the draft has no fixture for them** — every draft-10 signature fixture has ≥ 1 message and every proof fixture ≥ 1 disclosed index (§8.4.4, §8.4.5, Appendix D.2), as does the fixture set the draft is generated from. `tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json` holds the output of `@digitalbazaar/bbs-signatures` (version and command in the file's `provenance`) for the draft-10 §8.4.1 key pair: zero-message signatures with and without a header, and proofs revealing nothing over 0, 1 and 10 messages. The suite asserts, on all three OS legs: `Sign` is **byte-equal** to that implementation's signature; `Verify` and `VerifyProof` accept its signatures and proofs and reject them once altered; `DeriveProof` over its signature verifies. These vectors are cross-implementation bytes, **not** published IETF bytes, and test names say so. The reverse direction — the second implementation verifying what NetCrypto signs and derives — is run by `tools/bbs-cross-check` (below), not by CI.
+- [ ] **`tools/bbs-cross-check`** is a development-only Node tool: dependencies pinned by a committed `package-lock.json` with integrity hashes and installed with `npm ci --ignore-scripts`; `node_modules/` is git-ignored. It (1) qualifies the second implementation against draft-10 published bytes (§8.4.1 public key, §8.4.4.1 and §8.4.4.2 signatures, §8.4.5.1–3 proofs), (2) regenerates or checks the vector file, and (3) runs the BBS sample with `--interop-output` and verifies NetCrypto's fresh signatures and proofs. **Nothing in `NetCrypto.sln`, `build.yml`, the samples loop, the API coverage check or the package depends on it or on Node.** Re-run it when the zkryptium version or the FFI crate's sign/proof path changes.
+- [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
+- [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.
 
 ### FR-6 — Key generation
@@ -291,14 +330,20 @@ precisely so that it can — but must never reuse one of these for different obs
    `(Messages, Header)` with the store-held BLS12-381 G2 key, composing `IBbsCryptoProvider`
    internally and adding no protocol semantics. Advertised only where the backend can actually do
    it (for the reference store, exactly when `IBbsCryptoProvider.IsAvailable`); basic BLS signing
-   is never advertised or accepted as BBS, and vice versa.
+   is never advertised or accepted as BBS, and vice versa. An **empty `Messages` list is valid
+   input** (issue #33, FR-5 change 7): the signature covers `Header` alone, and every store that
+   advertises `BbsSign` must accept it rather than report an argument fault. With BBS not
+   advertised it gets the same `Unsupported` as any other BBS request. A provider that refuses
+   the empty list is out of contract and surfaces as `Unavailable`, with its exception preserved
+   — never as a fault of the caller, whose request was valid.
 9. **Bounds are finite.** Every capability carries a positive finite `MaxInputBytes` — `null` and
    `0` are not available to mean "unbounded". What it measures is per operation: alias UTF-8
    length for Generate/Import, `Data` for Sign, `PeerPublicKey` for KeyAgreement, and total
    `Messages` + `Header` for BbsSign. BBS additionally bounds the **message count** (the
    reference store: 4096), because `Messages` is a caller-supplied list whose `Count` is
    untrusted and a byte bound cannot limit a count of zero-byte messages — an absurd count must
-   fail as an argument fault, never as an `OutOfMemoryException` at the snapshot allocation.
+   fail as an argument fault, never as an `OutOfMemoryException` at the snapshot allocation. Zero
+   is not absurd (rule 8); a negative count is.
    Oversize input fails **before** backend work, as a parameter-named `ArgumentException` (NFR-3
    governs shape faults; the taxonomy governs backend conditions).
 10. **Errors are portable.** Routed operations surface `KeyStoreException` with the taxonomy
@@ -403,6 +448,15 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header
   and fails with a different one; `BbsSign` advertised iff `IsAvailable`; the BBS-absent path
   refuses with `Unsupported` without calling the provider.
+- [ ] BBS with an empty message list (issue #33): the store-held signature is 80 bytes and
+  verifies over no messages with the same header, with and without a header; the provider is
+  handed an empty list exactly once and the list's elements are never read; the header alone
+  still counts against `MaxInputBytes`; with BBS not advertised the request is `Unsupported`,
+  not a parameter fault. The return path holds for the empty shape: a provider that refuses the
+  empty list, returns `null` or a length other than 80, signs some other list, or returns a
+  genuine zero-message signature under another key or over another header is rejected as
+  `Unavailable` — and a provider that signs nothing in answer to a request that had messages is
+  rejected the same way.
 - [ ] Adversarial wrap: no `NBitcoin`/NSec/Nethermind/native/platform exception type escapes any
   `ICapableKeyStore` member; a wrongly-sized or retained-and-later-mutated provider result cannot
   reach the caller (NFR-6).
@@ -1122,6 +1176,6 @@ Normative completeness check for concept §8 package-level criterion 6 ("surface
 | AES Key Wrap | RFC 3394 §4.3, §4.6 |
 | AES-GCM | NIST CAVP GCM vectors (cite file/index per test) |
 | XChaCha20-Poly1305 | draft-irtf-cfrg-xchacha-03 Appendix A AEAD vector |
-| BBS | draft-irtf-cfrg-bbs-signatures-10 fixtures (BLS12-381-SHA-256), keygen minimum |
+| BBS | draft-irtf-cfrg-bbs-signatures-10 fixtures (BLS12-381-SHA-256), keygen minimum. For the shapes the draft has **no** fixture for — zero messages, and a proof that reveals nothing — cross-implementation vectors from `@digitalbazaar/bbs-signatures` (`Crypto/Vectors/bbs-empty-shapes.json`; not published IETF bytes), regenerated and reverse-checked by `tools/bbs-cross-check` |
 | Recoverable secp256k1 | Published Ethereum-ecosystem vector (cited in test) + 100× round-trip property |
 | Multibase/Multikey parity | Captured net-did outputs (pre-migration golden values) |

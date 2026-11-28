@@ -40,6 +40,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BBS accepts an empty message list and an empty revealed set.** `IBbsCryptoProvider.Sign`
+  refused an empty message list and `DeriveProof` refused an empty revealed-index list, each with
+  an `ArgumentException`; `CapableInMemoryKeyStore.SignBbsAsync` refused an empty `Messages` list
+  with a guard of its own. The BBS scheme defines all three (draft-10 marks both lists optional,
+  defaulting to empty), and the W3C `bbs-2023` cryptosuite needs them: it signs only the
+  non-mandatory statements as messages and binds the mandatory ones through the header, so a
+  credential whose every statement is mandatory signs no message, and a holder who shows only the
+  mandatory group reveals none. Now: (#33)
+  - `Sign` and `SignBbsAsync` sign zero messages — an 80-byte signature over the header alone —
+    and `Verify` accepts it. Zero messages is not one empty message. Signing no message with an
+    empty header is allowed; it carries no application data.
+  - `DeriveProof` derives a proof that reveals nothing, over one or more messages or over none,
+    and `VerifyProof` verifies it with empty `revealedMessages` and `revealedIndices`. Such a
+    proof is `272 + 32·L` bytes for `L` signed messages.
+  - `Verify` and `VerifyProof` already accepted these shapes; they are now documented and
+    tested. No signature changed, `PublicAPI.*.txt` is untouched, and the native library is
+    unchanged. Every other check is as before: null lists and elements, key and signature
+    lengths, index range and uniqueness, and `BbsUnavailableException` when the native library
+    is absent.
+
+  **This is now part of the interface contract.** Every `IBbsCryptoProvider` implementation, and
+  every `ICapableKeyStore` that advertises `BbsSign`, must accept the empty shapes. An injected
+  provider that still refuses an empty list surfaces from `CapableInMemoryKeyStore` as
+  `KeyStoreException` (`Unavailable`) with the provider's exception inside, because the
+  caller's request was valid. With BBS not advertised, an empty-list `SignBbsAsync` is
+  `Unsupported` like any other BBS request, where it used to be an `ArgumentException`.
+
+  **What a proof that reveals nothing shows.** `VerifyProof` returning `true` means the prover
+  knew a valid signature by that key over that header and some list of messages, and made the
+  proof for that presentation header. It says nothing about what the messages are — the header
+  is the only signed content the verifier has checked — nothing about who is presenting, and it
+  does not hide how many messages were signed (the proof's length gives the count).
+  `DeriveProof` succeeding does not mean the signature is valid: it does not check the signature,
+  and with nothing revealed no disclosed message exposes a mismatch, so call `Verify` first.
+
+  **If you relied on the old refusals:** nothing in NetCrypto now stops an empty message list
+  from being signed or a disclosure that reveals nothing from being derived and verified. A
+  caller whose policy forbids either has to check for it.
+
+  **How it is checked.** The draft publishes no fixture for these shapes, so they are checked
+  against a second implementation, `@digitalbazaar/bbs-signatures` 3.1.0, which first reproduces
+  the draft's published signature bytes and verifies its published proofs. Its zero-message
+  signatures and nothing-revealed proofs are pinned in the test suite (NetCrypto's signature is
+  byte-equal; NetCrypto verifies its proofs), and the development tool `tools/bbs-cross-check`
+  runs the other direction. The tool needs Node; the build, the tests, CI and the package do not.
+
 - **secp256k1 key generation no longer retries without bound.** `Generate(KeyType.Secp256k1)`
   used to redraw 32 bytes until they formed a valid scalar. It now draws sixteen 32-byte
   candidates in one call, uses the first valid one, and throws `CryptographicException` if none
