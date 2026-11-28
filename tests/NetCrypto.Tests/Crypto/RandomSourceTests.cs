@@ -210,7 +210,13 @@ public class RandomSourceTests
         new ObjectDisposedException("generator"),
         new ArgumentOutOfRangeException("count", "raised by the source, not by GetBytes"),
         new System.Security.Cryptography.CryptographicException("hardware fault"),
+        new TimeoutException("the hardware did not answer"),
+        // GetBytes documents this type for its own allocation; one raised by the source is the source's.
+        new OutOfMemoryException("raised by the source"),
+        new SourceSpecificException(),
     };
+
+    private sealed class SourceSpecificException : Exception;
 
     [Theory]
     [MemberData(nameof(SourceFailures))]
@@ -221,8 +227,31 @@ public class RandomSourceTests
 
         var act = () => result = source.GetBytes(16);
 
-        act.Should().Throw<Exception>().Which.Should().BeSameAs(thrown);
+        var caught = act.Should().Throw<Exception>().Which;
+        caught.Should().BeSameAs(thrown);
+        caught.StackTrace.Should().Contain(nameof(ThrowingSource),
+            "the exception is not caught and rethrown on the way: its trace still starts in the source");
         result.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(1024 * 1024)]
+    public void GetBytes_AllocatesTheArrayItReturnsAndNothingElse(int count)
+    {
+        // FR-23 rule 3: no scratch buffer. A second buffer would be a second copy of every byte
+        // drawn, left on the heap for someone to remember to clear. The thread's allocation
+        // counter is exact, so the array (count bytes plus its header) is all that may show up.
+        IRandomSource source = new DefaultRandomSource();
+        source.GetBytes(count); // warm up: JIT and one-time allocations happen here
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = source.GetBytes(count);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        result.Should().HaveCount(count);
+        allocated.Should().BeInRange(count, count + 256,
+            "GetBytes allocates the result array and no other buffer");
     }
 
     [Fact]

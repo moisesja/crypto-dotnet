@@ -87,6 +87,21 @@ public class RandomSourceWiringTests
     }
 
     [Fact]
+    public void TheInterface_IsCalledOnlyByGetBytes_AndNothingInNetCryptoCallsGetBytes()
+    {
+        // Whatever type a smuggled source travels as — object, dynamic, a base interface — using
+        // it as a random source ends in a call to IRandomSource.Fill or to the GetBytes helper.
+        // NetCrypto's own code makes neither, anywhere, apart from the helper's one call.
+        var interfaceFill = typeof(IRandomSource).GetMethod(nameof(IRandomSource.Fill))!;
+        var getBytes = typeof(RandomSourceExtensions).GetMethod(nameof(RandomSourceExtensions.GetBytes))!;
+
+        Calls.Where(call => call.Callee == interfaceFill).Select(call => Describe(call.Caller)).Distinct()
+            .Should().Equal("NetCrypto.RandomSourceExtensions.GetBytes");
+        Calls.Where(call => call.Callee == getBytes).Select(call => Describe(call.Caller))
+            .Should().BeEmpty("the helper is for consumers; NetCrypto's own draws are fixed to DefaultRandomSource");
+    }
+
+    [Fact]
     public void NoNetCryptoCode_UsesTheNonCryptographicGenerator()
     {
         var uses = Calls
@@ -105,9 +120,14 @@ public class RandomSourceWiringTests
         // every call key generation makes inside this assembly and require that none of that code
         // invokes a delegate, calls through the IRandomSource interface, dispatches to an
         // overridable NetCrypto method, or reads a static field that can be reassigned.
-        var generate = typeof(DefaultKeyGenerator).GetMethod(nameof(DefaultKeyGenerator.Generate))!;
-        var reached = new HashSet<MethodBase> { generate };
-        var pending = new Queue<MethodBase>([generate]);
+        // Every Generate* method on the generator is a starting point, so an added overload is
+        // walked too rather than skipped.
+        var roots = typeof(DefaultKeyGenerator).GetMethods(AllDeclared)
+            .Where(method => method.Name.StartsWith(nameof(DefaultKeyGenerator.Generate), StringComparison.Ordinal))
+            .ToList<MethodBase>();
+        roots.Should().Contain(typeof(DefaultKeyGenerator).GetMethod(nameof(DefaultKeyGenerator.Generate), [typeof(KeyType)])!);
+        var reached = new HashSet<MethodBase>(roots);
+        var pending = new Queue<MethodBase>(roots);
         var replaceable = new List<string>();
 
         while (pending.TryDequeue(out var method))

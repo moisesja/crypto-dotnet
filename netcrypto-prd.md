@@ -860,8 +860,12 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   source's bytes come back unaltered across two draws of different lengths; a source that writes
   nothing yields exactly `count` zero bytes even after freed memory has been filled with
   garbage; a source's exception — including `OperationCanceledException`,
-  `ObjectDisposedException`, `ArgumentOutOfRangeException` and `CryptographicException` —
-  propagates as the same instance and nothing is returned.
+  `ObjectDisposedException`, `ArgumentOutOfRangeException`, `CryptographicException`,
+  `TimeoutException`, `OutOfMemoryException` and a type of the source's own — propagates as the
+  same instance, with its stack trace still starting in the source, and nothing is returned.
+- [ ] `GetBytes` allocates the array it returns and nothing else (measured on the calling
+  thread's allocation counter at 4096 bytes and 1 MiB): no scratch buffer, so no second copy of
+  the drawn bytes exists to be cleared.
 - [ ] **Retained buffers (NFR-6.3):** `IRandomSource.Fill` takes a `Span<byte>` and nothing in the
   surface hands a source a `Memory<byte>`, an array or any other storable reference to the
   result (the public-API baseline is the check). No runtime test is claimed for this: that a
@@ -886,10 +890,12 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
     no parameters, and its one random-source field is a `static readonly DefaultRandomSource`.
 - [ ] **Wiring** (read from the compiled IL): `DefaultRandomSource.Fill` is the only method in
   the assembly that calls `RandomNumberGenerator`, and it calls `RandomNumberGenerator.Fill` and
-  nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; no
-  method calls `System.Random`. No file under `samples/` references `RandomNumberGenerator`.
-- [ ] **No swappable code on the key-generation path** (IL, following every call
-  `DefaultKeyGenerator.Generate` makes inside the assembly): none of the code reached invokes a
+  nothing else; the only callers of `DefaultRandomSource.Fill` are in `DefaultKeyGenerator`; the
+  only caller of `IRandomSource.Fill` is `RandomSourceExtensions.GetBytes`, and nothing in the
+  assembly calls `GetBytes`; no method calls `System.Random`. No file under `samples/` references
+  `RandomNumberGenerator`.
+- [ ] **No swappable code on the key-generation path** (IL, following every call the
+  generator's `Generate*` methods make inside the assembly): none of the code reached invokes a
   delegate, calls through `IRandomSource`, dispatches to an overridable NetCrypto method, or
   reads a static field that can be reassigned. This is what catches a hook that lives in another
   class, or one that only takes effect after some number of draws.
