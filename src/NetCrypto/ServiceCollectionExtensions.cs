@@ -11,8 +11,9 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Add the default NetCrypto providers to the dependency injection container:
     /// <see cref="ICryptoProvider"/> → <see cref="DefaultCryptoProvider"/>,
-    /// <see cref="IBbsCryptoProvider"/> → <see cref="DefaultBbsCryptoProvider"/>, and
-    /// <see cref="IKeyGenerator"/> → <see cref="DefaultKeyGenerator"/>, each as a singleton.
+    /// <see cref="IBbsCryptoProvider"/> → <see cref="DefaultBbsCryptoProvider"/>,
+    /// <see cref="IKeyGenerator"/> → <see cref="DefaultKeyGenerator"/>, and
+    /// <see cref="IRandomSource"/> → <see cref="DefaultRandomSource"/>, each as a singleton.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -21,6 +22,12 @@ public static class ServiceCollectionExtensions
     /// <see cref="AddNetCrypto"/> wins, replacing the default implementation without
     /// any change to NetCrypto itself (e.g. a FIPS-validated or HSM-backed
     /// <see cref="ICryptoProvider"/>).
+    /// </para>
+    /// <para>
+    /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
+    /// resolve it for the salts and nonces they draw. NetCrypto's own providers do not consume
+    /// it: replacing the registration does not change how <see cref="DefaultKeyGenerator"/>
+    /// generates keys.
     /// </para>
     /// <para>
     /// <see cref="IKeyStore"/> is intentionally <b>not</b> registered: NetCrypto ships no
@@ -39,6 +46,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ICryptoProvider, DefaultCryptoProvider>();
         services.TryAddSingleton<IBbsCryptoProvider, DefaultBbsCryptoProvider>();
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
+        services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 
         return services;
     }

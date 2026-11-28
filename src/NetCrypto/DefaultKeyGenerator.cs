@@ -10,7 +10,26 @@ namespace NetCrypto;
 /// </summary>
 public sealed class DefaultKeyGenerator : IKeyGenerator
 {
+    // Key generation always draws from the platform CSPRNG. This instance is fixed here and is
+    // deliberately not a constructor parameter, a settable member or a DI dependency: an
+    // injectable generator on a key-generation path could weaken every key, and its output
+    // cannot be validated. A replaced IRandomSource registration never reaches this type
+    // (PRD FR-23 rule 1; pinned by RandomSourceIsolationTests).
+    private static readonly DefaultRandomSource PlatformRandom = new();
+
+    // A secp256k1 key is made from the first valid scalar among this many 32-byte candidates,
+    // all drawn in one call. A random value is rejected (it is zero, or not below the group
+    // order) with probability about 2^-127.65, so the first candidate is the one used in
+    // practice; all sixteen are rejected with probability about 2^-2042.
+    internal const int Secp256k1ScalarCandidates = 16;
+    private const int Secp256k1ScalarSize = 32;
+
     /// <inheritdoc />
+    /// <exception cref="CryptographicException">The platform generator reported a failure; or,
+    /// for <see cref="KeyType.Secp256k1"/>, none of the sixteen candidate scalars drawn from it
+    /// was valid. The second case bounds rejection and nothing more: it does not detect a
+    /// generator that has lost its entropy, which can repeat a valid value and so repeat a key
+    /// for any key type.</exception>
     public KeyPair Generate(KeyType keyType)
     {
         return keyType switch
@@ -300,16 +319,54 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
 
     private static KeyPair GenerateSecp256k1()
     {
-        ECPrivKey? privKey = null;
-        Span<byte> keyBytes = stackalloc byte[32];
-        Span<byte> privateKeyBytes = stackalloc byte[32];
+        // One draw, for all the candidates: no retry loop, so nothing here can run without
+        // bound, and no catch, so a failure is never turned into a key. What happens to the drawn
+        // bytes is the deterministic function below. It clears them itself; the finally is for
+        // the case where the generator writes some and then fails before that function runs.
+        Span<byte> candidates = stackalloc byte[Secp256k1ScalarCandidates * Secp256k1ScalarSize];
         try
         {
-            while (privKey is null)
-            {
-                RandomNumberGenerator.Fill(keyBytes);
-                ECPrivKey.TryCreate(keyBytes, out privKey);
-            }
+            PlatformRandom.Fill(candidates);
+            return CreateSecp256k1FromCandidates(candidates);
+        }
+        finally
+        {
+            candidates.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Builds a secp256k1 key pair from the first valid scalar among
+    /// <see cref="Secp256k1ScalarCandidates"/> consecutive 32-byte candidates, and clears the
+    /// candidates before returning or throwing.
+    /// </summary>
+    /// <remarks>
+    /// Takes bytes, not a source of them: it is the deterministic half of key generation, so
+    /// that the handling of rejected scalars can be tested with chosen values. The only keys it
+    /// can produce are ones <see cref="FromPrivateKey"/> produces from the same scalar (unlike
+    /// that method, it overwrites the buffer it is given), and it is not a way to supply
+    /// randomness to <see cref="Generate"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentException"><paramref name="candidates"/> is not exactly
+    /// <see cref="Secp256k1ScalarCandidates"/> × 32 bytes.</exception>
+    /// <exception cref="CryptographicException">No candidate is a valid scalar.</exception>
+    internal static KeyPair CreateSecp256k1FromCandidates(Span<byte> candidates)
+    {
+        Span<byte> privateKeyBytes = stackalloc byte[Secp256k1ScalarSize];
+        try
+        {
+            if (candidates.Length != Secp256k1ScalarCandidates * Secp256k1ScalarSize)
+                throw new ArgumentException(
+                    $"Expected {Secp256k1ScalarCandidates} candidates of {Secp256k1ScalarSize} bytes, got {candidates.Length} bytes.",
+                    nameof(candidates));
+
+            ECPrivKey? privKey = null;
+            for (var offset = 0; privKey is null && offset < candidates.Length; offset += Secp256k1ScalarSize)
+                ECPrivKey.TryCreate(candidates.Slice(offset, Secp256k1ScalarSize), out privKey);
+
+            if (privKey is null)
+                throw new CryptographicException(
+                    $"None of the {Secp256k1ScalarCandidates} values drawn from the platform random number generator is a valid secp256k1 scalar.");
 
             var pubKey = privKey.CreatePubKey();
 
@@ -323,7 +380,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         }
         finally
         {
-            keyBytes.Clear();
+            candidates.Clear();
             privateKeyBytes.Clear();
         }
     }
@@ -350,7 +407,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     {
         // Generate 32 bytes of random IKM, then use blst keygen
         Span<byte> ikm = stackalloc byte[32];
-        RandomNumberGenerator.Fill(ikm);
+        PlatformRandom.Fill(ikm);
 
         var sk = new Bls.SecretKey();
         sk.Keygen(ikm);

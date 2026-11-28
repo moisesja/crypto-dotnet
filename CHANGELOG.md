@@ -5,6 +5,49 @@ All notable changes to **NetCrypto** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A public source of cryptographically secure random bytes: `IRandomSource`, with
+  `DefaultRandomSource` over the platform CSPRNG** (the generator behind the BCL
+  `RandomNumberGenerator`). Libraries built on NetCrypto draw values of their own — SD-JWT
+  salts, JWE IVs, BBS presentation headers — and until now each bound to the BCL behind a seam
+  of its own. `IRandomSource.Fill(Span<byte>)` fills a buffer the caller already has;
+  `GetBytes(int)`, an extension method on `IRandomSource`, returns a new array of exactly the
+  requested length. `AddNetCrypto()` registers `DefaultRandomSource` with `TryAdd`, so a
+  registration made before it replaces the source for everything that resolves `IRandomSource`
+  from the container: the place to inject known bytes when a test reproduces a published vector,
+  or to plug in a hardware generator. (#32)
+
+  **Key generation is not affected by a replacement, by design.** `DefaultKeyGenerator` key
+  generation, ECDSA signing nonces and BBS proof generation keep drawing from the platform
+  CSPRNG or from inside the cryptographic backends, and nothing in NetCrypto except the
+  `GetBytes` helper takes an `IRandomSource`. NetCrypto cannot check the quality of the bytes a
+  replaced source returns, so such a source must not be able to weaken a key.
+  `DefaultKeyGenerator`'s own two draws (secp256k1 and BLS12-381) now go through
+  `DefaultRandomSource`, which is the single place the library's own code calls
+  `RandomNumberGenerator`; the bytes come from the same generator as before.
+
+  **What `GetBytes` guarantees.** NetCrypto allocates the array and the source only fills it, so
+  the result is never null, never the wrong length, and a byte the source leaves unwritten is
+  zero rather than leftover memory. What it cannot guarantee is the quality of the bytes: that
+  is the source's. A source is trusted code — it sees the array only as a span, which
+  memory-safe code cannot keep, and a source that uses unverifiable facilities (for example
+  `unsafe` code, platform invoke, runtime code generation, or the unsafe helper APIs such as
+  `Unsafe`, `MemoryMarshal`, `Marshal` and `GCHandle`) is outside every guarantee this library
+  makes.
+
+### Changed
+
+- **secp256k1 key generation no longer retries without bound.** `Generate(KeyType.Secp256k1)`
+  used to redraw 32 bytes until they formed a valid scalar. It now draws sixteen 32-byte
+  candidates in one call, uses the first valid one, and throws `CryptographicException` if none
+  is valid. A random value is rejected with probability about 2^-127.65, so the first candidate
+  is used in practice and all sixteen are rejected with probability about 2^-2042. This bounds
+  rejection; it does not detect a generator that has lost its entropy — one that repeats a valid
+  value repeats the key, for every key type. (#32)
+
 ## [1.7.1] - 2026-08-20
 
 ### Fixed

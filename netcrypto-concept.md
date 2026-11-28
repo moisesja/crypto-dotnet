@@ -91,7 +91,15 @@ All driven by DIDComm v2.1 (`didcomm-dotnet`):
 
 ### 2.8 Dependency-injection integration
 
-A service-collection extension (`AddNetCrypto()`) registering the default providers — `ICryptoProvider`, `IBbsCryptoProvider`, `IKeyGenerator` — via `TryAdd`, so consumer registrations win (the Posture-1 swap seam). **No default `IKeyStore` is registered**: no default store implementation exists; consumers register their own, and signers are obtained from `KeyPair`s (`KeyPairSigner`) or from a store via `IKeyStore.CreateSignerAsync`. Modeled on `net-did`'s DI package.
+A service-collection extension (`AddNetCrypto()`) registering the default providers — `ICryptoProvider`, `IBbsCryptoProvider`, `IKeyGenerator`, and the random-byte source `IRandomSource` (§2.9) — via `TryAdd`, so consumer registrations win (the Posture-1 swap seam). **No default `IKeyStore` is registered**: no default store implementation exists; consumers register their own, and signers are obtained from `KeyPair`s (`KeyPairSigner`) or from a store via `IKeyStore.CreateSignerAsync`. Modeled on `net-did`'s DI package.
+
+### 2.9 Random bytes — new public surface
+
+| Capability | Driver |
+|---|---|
+| `IRandomSource` — fill a buffer, or get N bytes, from a cryptographically secure generator; default over the platform CSPRNG (the generator behind the BCL `RandomNumberGenerator`) | `credentials-dotnet` (salts, BBS presentation headers) and `dataproofs-dotnet` (SD-JWT salts, JWE IVs), each of which carried its own seam over the BCL |
+
+For the values a consumer draws itself. It is the stack's one place to replace the generator — to reproduce a published test vector in test code, or to plug in a hardware generator — and it stops there: **key generation always draws from the platform CSPRNG and is never routed through a replaceable source** (decision 12). A replaced source cannot be validated, so it must not be able to weaken a key.
 
 ## 3. Out of scope
 
@@ -181,6 +189,7 @@ A second adoption item follows for `didcomm-dotnet`: deleting its internal A256G
 | 9 | Package / namespace | `NetCrypto`, single package for v1; repo remains `crypto-dotnet` | 2026-06-09 |
 | 10 | Crypto agility | Posture 1: single provider swappable via DI; per-`KeyType` registry is the documented, non-breaking evolution path | 2026-06-09 |
 | 11 | Downstream adoption scope | `net-did` and `didcomm-dotnet` adoption of NetCrypto are separately tracked work items executed in their own repositories after v1 ships; the NetCrypto PRD ends at the published package | 2026-06-10 |
+| 12 | Randomness (issue #32) | NetCrypto exposes a public random-byte source (`IRandomSource`) for consumer-drawn values. Key generation always draws from the platform CSPRNG and is never routed through an injectable source | 2026-11-27 |
 
 ## 10. Open questions and risks
 
