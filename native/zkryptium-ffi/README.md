@@ -110,23 +110,30 @@ nm -D target/release/libzkryptium_ffi.so | grep bbs
 
 ## Security audit
 
-`cargo audit` runs in CI against `Cargo.lock`. The only currently-allowed
-advisory is:
+This crate depends on `zkryptium = "0.9"`, and `Cargo.lock` pins 0.9.0. Every
+CI and release build uses `--locked`, so it builds exactly the committed lock.
 
-| ID | Crate | Status | Reachability |
-|---|---|---|---|
-| [RUSTSEC-2026-0097](https://rustsec.org/advisories/RUSTSEC-2026-0097) | `rand 0.8.5` | Unsound | **Not reachable.** The advisory describes unsound behavior "with a custom logger using `rand::rng()`". Neither this FFI shim nor `zkryptium 0.6.x` installs a custom logger or calls `rand::rng()` with one. `rand` is reached only via standard BBS key generation and signing, which do not exercise the unsound code path. |
+**zkryptium 0.9.0 is the minimum.** Releases up to 0.8.2 decode the identity
+point where the BBS drafts require it to be refused, and accept forged proofs
+built from the issuer's public key alone (zkryptium 0.9.0 CHANGELOG, Security;
+NetCrypto issue #51). NetCrypto 1.0.0-preview.1 through 1.7.1 shipped 0.6.1.
 
-CI ignores this advisory via `cargo audit --ignore RUSTSEC-2026-0097`.
-Any other warning fails the job — keeping the dependency tree clean is
-intentional.
+**`cargo audit` is run by hand, not in CI.** Run it whenever `Cargo.lock`
+changes:
 
-**Remediation is gated on upstream:** the advisory is fixed in `rand 0.9`, which
-`rand 0.8.5` (pulled transitively by `zkryptium 0.6.1`) cannot reach without a
-breaking change. There is no in-tree pin that resolves it. Drop the `--ignore`
-the moment a `zkryptium` release bumps its `rand` dependency past 0.8.x; re-run
-the BBS draft-10 fixture tests when taking that upgrade (the wrapped BBS build
-must still match the spec).
+```bash
+cargo install cargo-audit --locked   # once
+cargo audit
+```
+
+Against the 0.9.0 lock (70 crates) it reports no advisory and no warning, with
+no `--ignore`. The 0.6.1 lock it replaced carried RUSTSEC-2026-0387
+(`crypto-bigint 0.5.5`, timing variability) and RUSTSEC-2026-0097
+(`rand 0.8.5`, unsound with a custom logger); neither crate version is in the
+tree any more.
+
+When taking a zkryptium upgrade, re-run the BBS fixture tests and
+`tools/bbs-cross-check`: the wrapped build must still produce the draft's bytes.
 
 ## Troubleshooting
 
