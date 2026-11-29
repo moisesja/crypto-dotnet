@@ -22,9 +22,11 @@ namespace NetCrypto.Tests.Crypto;
 /// </para>
 /// <para>
 /// Every remainder 1..31 is tried, on an ordinary proof, on one that reveals nothing over three
-/// messages, and on the 272-byte proof over no message. A remainder of 32 or more is a whole extra
-/// scalar, which fails for a different reason and is covered by <c>BbsEmptyShapesTests</c>; lengths
-/// below 272 are <c>false</c> on both zkryptium versions and are issue #42's.
+/// messages, and on the 272-byte proof over no message, each with a non-zero tail and with an
+/// all-zero one: a decoder that dropped only a zero remainder would pass the first alone. Appending
+/// exactly 32 bytes gives a valid length with one scalar too many, which fails at the challenge and
+/// is covered by <c>BbsEmptyShapesTests</c>; lengths below 272 are <c>false</c> on both zkryptium
+/// versions, and what they wrote to stderr under 0.6.1 is issue #42's.
 /// </para>
 /// </remarks>
 [Trait("Category", "NativeFFI")]
@@ -35,17 +37,21 @@ public class BbsProofLengthTests
     private static readonly byte[] Header = "issuer header 41"u8.ToArray();
     private static readonly byte[] PresentationHeader = "verifier challenge 41"u8.ToArray();
 
+    // The shapes, as plain data: test discovery enumerates these without calling the native library.
+    private static readonly (string Name, int MessageCount, int[] Revealed, int ExpectedLength)[] ShapeSpecs =
+    [
+        ("3 messages, reveal {0, 2}", 3, [0, 2], 272 + 32 * 1),
+        ("3 messages, reveal none", 3, [], 272 + 32 * 3),
+        ("0 messages, reveal none", 0, [], 272),
+    ];
+
     private sealed record Shape(
         byte[] PublicKey, byte[] Proof, IReadOnlyList<byte[]> RevealedMessages, IReadOnlyList<int> RevealedIndices,
         int ExpectedLength);
 
-    // One proof per shape, derived once: (message count, revealed indices, expected proof length).
-    private static readonly IReadOnlyDictionary<string, Shape> Shapes = new Dictionary<string, Shape>
-    {
-        ["3 messages, reveal {0, 2}"] = Derive(3, [0, 2], expectedLength: 272 + 32 * 1),
-        ["3 messages, reveal none"] = Derive(3, [], expectedLength: 272 + 32 * 3),
-        ["0 messages, reveal none"] = Derive(0, [], expectedLength: 272),
-    };
+    // One proof per shape, derived on first use and shared by every case.
+    private static readonly Lazy<IReadOnlyDictionary<string, Shape>> Shapes = new(() =>
+        ShapeSpecs.ToDictionary(s => s.Name, s => Derive(s.MessageCount, s.Revealed, s.ExpectedLength)));
 
     private static Shape Derive(int messageCount, int[] revealed, int expectedLength)
     {
@@ -58,28 +64,38 @@ public class BbsProofLengthTests
         return new Shape(key.PublicKey.ToArray(), proof, revealed.Select(i => messages[i]).ToArray(), revealed, expectedLength);
     }
 
-    public static TheoryData<string, int> AppendedBytes()
+    public enum Tail
     {
-        var data = new TheoryData<string, int>();
-        foreach (var shape in new[] { "3 messages, reveal {0, 2}", "3 messages, reveal none", "0 messages, reveal none" })
-            for (var appended = 1; appended <= 31; appended++)
-                data.Add(shape, appended);
+        /// <summary><c>0xA5 ^ i</c>: never zero for the lengths used here.</summary>
+        NonZero,
+
+        /// <summary>All zero bytes.</summary>
+        Zero,
+    }
+
+    public static TheoryData<string, Tail, int> AppendedBytes()
+    {
+        var data = new TheoryData<string, Tail, int>();
+        foreach (var shape in ShapeSpecs)
+            foreach (var tail in Enum.GetValues<Tail>())
+                for (var appended = 1; appended <= 31; appended++)
+                    data.Add(shape.Name, tail, appended);
         return data;
     }
 
     [Theory]
     [MemberData(nameof(AppendedBytes))]
-    public void VerifyProof_ReturnsFalse_ForAValidProofWithBytesAppendedAfterItsLastScalar(string shape, int appended)
+    public void VerifyProof_ReturnsFalse_ForAValidProofWithBytesAppendedAfterItsLastScalar(string shape, Tail tail, int appended)
     {
-        var s = Shapes[shape];
+        var s = Shapes.Value[shape];
 
         // Not vacuous: the proof is the shape it is named for, and verifies as it is.
         s.Proof.Should().HaveCount(s.ExpectedLength);
         Bbs.VerifyProof(s.PublicKey, s.Proof, s.RevealedMessages, s.RevealedIndices, PresentationHeader, Header)
             .Should().BeTrue("the untouched proof is valid");
 
-        // Non-zero bytes (an all-zero tail is a blind spot, lesson L3); they are never part of a scalar.
-        byte[] extended = [.. s.Proof, .. Enumerable.Range(0, appended).Select(i => (byte)(0xA5 ^ i))];
+        var bytes = Enumerable.Range(0, appended).Select(i => tail == Tail.Zero ? (byte)0 : (byte)(0xA5 ^ i));
+        byte[] extended = [.. s.Proof, .. bytes];
 
         Bbs.VerifyProof(s.PublicKey, extended, s.RevealedMessages, s.RevealedIndices, PresentationHeader, Header)
             .Should().BeFalse(

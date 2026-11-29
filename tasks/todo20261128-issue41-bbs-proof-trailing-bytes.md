@@ -229,10 +229,12 @@ not a release reason.
 
 New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
 
-- `VerifyProof_ReturnsFalse_ForAValidProofWithBytesAppendedAfterItsLastScalar(shape, appended)`: `[Theory]` with
-  `MemberData` over the three shapes × r ∈ 1..31. Each case asserts the untouched proof verifies
-  (`true`), then that the proof with r pattern bytes appended returns `false`. Proofs are derived
-  once per shape (class fixture).
+- `VerifyProof_ReturnsFalse_ForAValidProofWithBytesAppendedAfterItsLastScalar(shape, tail, appended)`:
+  `[Theory]` with `MemberData` over the three shapes × tail ∈ {non-zero, zero} × r ∈ 1..31
+  (186 cases; the zero tail was added after adversarial round 1, finding F1). Each case asserts
+  the untouched proof's length and that it verifies (`true`), then that the proof with r bytes
+  appended returns `false`. Shapes are plain data, so test discovery does not call the native
+  library; proofs are derived once per shape, on first use (`Lazy`).
 - Not added: below-272 lengths and whole-scalar extensions (same result on both versions, D3).
 - The no-native leg runs none of these (category `NativeFFI`). Nothing about BBS-absent mode
   changes, because no code changes.
@@ -250,7 +252,7 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
       native (`Category!=BbsAbsent`) and BBS-absent (`Category!=NativeFFI`, native copies moved
       aside by explicit path only, L22); all eleven samples; API coverage check.
 - [x] `input-validation-sweep` over `VerifyProof`'s `proof` (families a/b/c); record it.
-- [ ] `adversarial-pass`: a fresh, blocking subagent, about 30 minutes and at most 45 (L23), on
+- [x] `adversarial-pass`: a fresh, blocking subagent, about 30 minutes and at most 45 (L23), on
       the claims: every remainder on more shapes; boundaries 271/272/273 and 303/304/305; very large
       invalid lengths; BBS-absent; each new doc sentence true as written; the tests fail on 0.6.1.
       Out of scope, stated in the brief: #56 (bound), #52, #54, #47, #42, and the zero scalar (recorded).
@@ -263,7 +265,7 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
 | Done when | Evidence |
 |---|---|
 | Rejects any length but 272 + 32k; `false` vs exception; where the check lives | §2.1–2.2 (executed on `f844b37`); D1, D2; FR-5 note |
-| Tests for 1 and 31 bytes, ordinary and reveals-nothing, proven by revert | §6 (all of 1..31, three shapes); D3 against 0.6.1 |
+| Tests for 1 and 31 bytes, ordinary and reveals-nothing, proven by revert | §6 (all of 1..31, three shapes, non-zero and zero tails); D3 against 0.6.1; round-1 mutant check |
 | Other parsers checked, result recorded | §2.4; PR description; FR-5 |
 | README states the encoding check | §5.4 paragraph |
 
@@ -284,9 +286,10 @@ All runs on macOS arm64 (Darwin 25.6), .NET SDK 10.0.404, cargo 1.95.0, in the w
 `f844b37` plus this branch's changes.
 
 ### What changed
-- `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs` (new, `NativeFFI`): 93 cases — three
-  shapes × 1..31 appended bytes; each asserts the untouched proof's length and that it verifies,
-  then that the extended proof returns `false`.
+- `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs` (new, `NativeFFI`): 186 cases — three
+  shapes × {non-zero, zero} tail × 1..31 appended bytes; each asserts the untouched proof's length
+  and that it verifies, then that the extended proof returns `false`. (93 non-zero-tail cases at
+  `b11fe7c`; the zero tail was added after round 1.)
 - `src/NetCrypto/ICryptoProvider.cs`: one sentence on `VerifyProof`'s `proof` parameter (doc only).
 - `README.md` "BBS verification": the paragraph of §5.4.
 - `netcrypto-prd.md` FR-5: a change-8 bullet (strict length, the audit's result, #56/#52/#47
@@ -296,23 +299,32 @@ All runs on macOS arm64 (Darwin 25.6), .NET SDK 10.0.404, cargo 1.95.0, in the w
 ### Genuineness against zkryptium 0.6.1 (D3)
 | Build | Library SHA-256 (test output) | Strings | `BbsProofLengthTests` |
 |---|---|---|---|
-| 0.9.0 (branch) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 93 pass |
-| 0.6.1 (`Cargo.toml` + `Cargo.lock` from `f72aec3`, `cargo build --release --locked --offline`) | `2c5960e3ed9b7db1…` | `zkryptium-0.6.1` | **93 fail**, 31 per shape |
-| 0.9.0 restored (`git checkout` both files, rebuild) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 93 pass |
+| 0.9.0 (branch) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 186 pass |
+| 0.6.1 (`Cargo.toml` + `Cargo.lock` from `f72aec3`, `cargo build --release --locked --offline`) | `2c5960e3ed9b7db1…` | `zkryptium-0.6.1` | **186 fail**, 31 per shape and tail |
+| 0.9.0 restored (`git checkout` both files, rebuild) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 186 pass |
 
-Every 0.6.1 failure is at the final assertion: "Expected Bbs.VerifyProof(…, extended, …) to be
-False because a proof of N bytes is not 272 + 32·k bytes … but found True". None failed at the
-length or "the untouched proof is valid" preconditions (0 matches).
+Run twice: for the 93-case set at `b11fe7c` (93 fail on 0.6.1) and for the final 186-case set
+(186 fail). Every 0.6.1 failure is at the final assertion: "Expected Bbs.VerifyProof(…, extended,
+…) to be False because a proof of N bytes is not 272 + 32·k bytes … but found True". None failed
+at the length or "the untouched proof is valid" preconditions (0 matches). The hash shows which
+file the tests loaded; the strings show which zkryptium it was built from (a build in another
+directory hashes differently, as round 1's did).
+
+**Mutants (round 1's crate, run against the final tests):** `zero_tail` (drops a 1..31-byte
+remainder only when it is all zero) → exactly the 93 zero-tail cases fail, at the `false`
+assertion; `drop_tail` (0.6.1's behaviour on 0.9.0) → 186 fail; unmutated → 186 pass. Round 1
+also ran the 93-case set against every shipped osx-arm64 library from 1.0.0-preview.1 to 1.7.1
+(all zkryptium 0.6.1): 93 of 93 fail on each.
 
 ### Local CI parity
 | Step | Result |
 |---|---|
 | `cargo build --release --locked`; `cargo test --release --locked` | ok; 3 passed |
 | `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
-| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1,627 + 21 passed, 0 failed |
-| All samples, `dotnet run --no-build` | 11 of 11 exit 0 |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1,627 + 21 passed at `b11fe7c`; 1,720 + 21 passed on the final head (93 zero-tail cases added) |
+| All samples, `dotnet run --no-build` | 11 of 11 exit 0 (both runs) |
 | `tools/ApiCoverageCheck -- samples` | "API coverage OK" |
-| BBS-absent: the three `libzkryptium_ffi.dylib` copies in `bin/Release` moved aside by explicit path, then `dotnet test … --filter "Category!=NativeFFI"` | 1,351 + 21 passed, 0 failed |
+| BBS-absent: the three `libzkryptium_ffi.dylib` copies in `bin/Release` moved aside by explicit path, then `dotnet test … --filter "Category!=NativeFFI"` | 1,351 + 21 passed, both runs (the new class is `NativeFFI`) |
 | BBS-absent BBS sample | exit 0; `IsAvailable: False`, `BbsUnavailableException` caught |
 | Copies restored | all three hash `48db33bb…` |
 
@@ -333,5 +345,27 @@ Scratch harness on the 0.9.0 build, 304-byte base proof (3 messages, reveal {0,2
 No exception other than the `null` case; the contract (verify-style `false`, NFR-3) holds. No new
 public surface.
 
-### Adversarial pass
-_Pending: runs against the local commit before anything is pushed._
+### Adversarial pass, round 1 (against `b11fe7c`, before any push)
+Fresh blocking subagent, 45-minute box, five attacks in order; it took about 12 minutes and
+reached all five. Work and logs: session scratchpad `issue41/adversarial-r1/`. Worktree untouched.
+
+| # | Finding | Severity | Verified by me | Outcome |
+|---|---|---|---|---|
+| F1 | The tests appended only non-zero bytes; a decoder that drops an **all-zero** remainder passed all 93 (mutant `zero_tail`) | should-fix | Read the mutant (`ffimut/src/lib.rs:339-344`) and its log (93/93 pass) | **Fixed**: a zero-tail axis (186 cases). The mutant now fails 93, at the `false` assertion. PRD criterion says both tails |
+| F2 | PRD "before any other work" is literally wrong: managed list reads and the native public-key decode come first | note | Timings and code order agree | **Fixed**: "the first thing `from_bytes` does" |
+| F3 | The audit sentence omitted the FFI's message/index decoders, which ignore trailing bytes (unreachable through the API) | note | Recorded in §2.4 since Phase 1 | **Fixed**: the PRD bullet now says it |
+| F4 | README cited §4.2.4.5 for "32 per undisclosed message"; §4.2.4.5 fixes 272 + 32·k, and U = length(commitments) is §3.7.3 step 2 | note | Checked in the draft-10 text | **Fixed**: README cites both |
+| F5 | Test remark conflated appended bytes with remainder ("32 or more is a whole extra scalar") | nit | — | **Fixed**: "appending exactly 32 bytes …" |
+| F6 | `AppendedBytes()` repeated the shape names instead of enumerating the shapes | nit | — | **Fixed**: one pure-data shape list drives both; proofs derived lazily, so discovery needs no native library |
+| F7 | 0.6.1 hashes differ between builds | note | Expected | Review text says the strings identify the version |
+
+Attacks that found nothing: (1) 2,821 appended-byte calls over 13 proofs (incl. the three draft
+§8.4.5 proofs, 64 messages revealing none, all revealed, header/PH variants) × 31 remainders × 7
+fills — 0 accepted on 0.9.0, all accepted on 0.6.1; boundaries 271/273, 303/305, 335/337 false and
+272/304/336 true; scalar + r, G1 flag flips, x + p encodings all rejected. (2) 12,806 calls over
+random, zero and 0xFF bytes of every length 0..2048, prefixes and extensions: only `false`, and
+`ArgumentNullException("proof")` for null; stderr 0 bytes (0.6.1 control: 480 panics); absent
+mode throws `BbsUnavailableException` for malformed proofs. (3) Tests genuine on 0.6.1; the
+`always_false` mutant fails at the "untouched proof is valid" precondition. (4) Every other new
+sentence true as written. (5) No cross-platform or ordering hazard found; five repeated runs green.
+Not run by the pass: Linux, Windows.

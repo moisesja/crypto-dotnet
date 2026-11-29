@@ -229,12 +229,15 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
      (draft-10 §4.2.4.5 steps 1–2 and 17), and `VerifyProof` returns `false` for any other length,
      including a valid proof with 1 to 31 bytes appended, which zkryptium 0.6.1 dropped
-     (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's (`from_bytes`, before any
-     other work, so an invalid length costs no more than a short one); NetCrypto adds no managed
-     duplicate, for the reasons given for the identity check. How long a valid-length proof a
-     verifier should accept is a separate question, issue #56. The other byte parsers behind the
-     FFI were audited for the same leniency: signature, public key and secret key have exact
-     lengths at the managed boundary and fixed sizes at the native one, so it cannot occur there.
+     (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's — the first thing
+     `from_bytes` does, so an invalid length costs no more than a short one; NetCrypto adds no
+     managed duplicate, for the reasons given for the identity check. How long a valid-length proof
+     a verifier should accept is a separate question, issue #56. The other parsers of caller bytes
+     behind the FFI were audited for the same leniency: signature, public key and secret key have
+     exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
+     there. The FFI's own decoders of the message and index buffers stop at the declared count and
+     ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
+     size by its encoder, so nothing a caller passes can reach that leniency.
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
@@ -259,7 +262,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 - [ ] **Identity key and identity `A` (issue #51).** A signature under the identity public key, made without any secret (`A = B·e⁻¹`, shown to satisfy `A·e = B`), does not `Verify`; `DeriveProof` returns no proof for the identity key or for a signature whose `A` is the identity, failing exactly as it does for a key or signature that does not decode; an honest proof with `Abar`, `Bbar` or `D` replaced by the identity does not verify.
 - [ ] **Proven genuine against zkryptium 0.6.1.** With `Cargo.toml` and `Cargo.lock` restored to 0.6.1, the forged-proof, identity-key and identity-`A` `DeriveProof` tests fail at their assertions (the forgery verifies, a proof is returned) while the forger pins stay green.
 - [ ] **Revealed-index order (issue #51).** `VerifyProof` returns `true` for ascending indices and `false` for unsorted indices with messages in the same order (regression against zkryptium 0.9.0's pair sorting), for unsorted indices with messages in ascending order and for a repeated index (regressions against 0.6.1), and stops reading at the first index that is not above the previous one (two reads for a list out of order at its first pair); a `null` message is still reported as `ArgumentException` naming `messages` when the indices are out of order. Each fails with the check removed, on the zkryptium version it names.
-- [ ] **Proof length (issue #41).** For an ordinary proof (3 messages, reveal {0,2}), one revealing nothing over 3 messages, and the 272-byte proof over no message, the untouched proof verifies and the same proof with each of 1 to 31 non-zero bytes appended returns `false`. Proven genuine against zkryptium 0.6.1: with `Cargo.toml` and `Cargo.lock` restored to 0.6.1 (the loaded library's hash and strings checked), all 93 cases fail at the `false` assertion, and none at the check that the untouched proof verifies.
+- [ ] **Proof length (issue #41).** For an ordinary proof (3 messages, reveal {0,2}), one revealing nothing over 3 messages, and the 272-byte proof over no message, the untouched proof verifies and the same proof with each of 1 to 31 bytes appended returns `false`, for a non-zero tail and for an all-zero one (a decoder that dropped only a zero remainder passes the non-zero cases). Proven genuine against zkryptium 0.6.1: with `Cargo.toml` and `Cargo.lock` restored to 0.6.1 (the loaded library's strings checked, and its hash to show which file the tests loaded), all 186 cases fail at the `false` assertion, and none at the check that the untouched proof verifies.
 - [ ] **Five release targets build against zkryptium 0.9.0** on the pinned toolchain (FR-21's targets), and the upgrade changes no pinned output: the §8.4.1 KeyGen fixture, `bbs-empty-shapes.json` and `tools/bbs-cross-check` all pass unchanged.
 
 ### FR-6 — Key generation

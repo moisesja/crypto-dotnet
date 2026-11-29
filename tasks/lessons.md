@@ -649,3 +649,20 @@ exception type as for an undecodable key" instead of the type itself. It fails o
 covers proof generation, not what a verifier's `true` asserts) — proposed for promotion: "for a
 verifier whose accept set changes, state what each formerly accepted input claimed". See
 [[L16]], [[L12]].
+
+## L30 — "Not only zeros" is not "no zeros": a test that avoids a value proves nothing about it
+
+Issue #41. The regression tests append 1 to 31 bytes to a valid BBS proof and expect `false`.
+Mindful of [[L3]] — zero buffers are a blind spot — I filled the tail with a non-zero pattern and
+nothing else. The adversarial pass built a decoder that drops the remainder only when it is all
+zero, and all 93 cases passed against it. A parser that treats zero padding specially is a
+plausible bug, not a contrived one, and my test was blind to exactly that input.
+
+L3 says a zero-filled input must not be the *only* negative case, because it can take the happy
+path by accident. Read as "never use zeros", it creates the opposite gap. When the content of
+an input is supposed not to matter, cover it on at least two axes, a zero-filled one and a
+non-zero one, so that a check depending on the content is caught either way.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) ("Zero
+buffers are a blind spot") — proposed for a sentence there: "and so is never using them; when the
+bytes should not matter, test both a zero and a non-zero fill". See [[L3]], [[L23]].
