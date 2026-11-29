@@ -233,8 +233,9 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
   `[Theory]` with `MemberData` over the three shapes × tail ∈ {non-zero, zero} × r ∈ 1..31
   (186 cases; the zero tail was added after adversarial round 1, finding F1). Each case asserts
   the untouched proof's length and that it verifies (`true`), then that the proof with r bytes
-  appended returns `false`. Shapes are plain data, so test discovery does not call the native
-  library; proofs are derived once per shape, on first use (`Lazy`).
+  appended returns `false`. Shapes are plain data and the provider and proofs are `Lazy`, so test
+  discovery does not call the native library (shown with an instrumented library after round 2);
+  proofs are derived once per shape, on first use.
 - Not added: below-272 lengths and whole-scalar extensions (same result on both versions, D3).
 - The no-native leg runs none of these (category `NativeFFI`). Nothing about BBS-absent mode
   changes, because no code changes.
@@ -256,7 +257,7 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
       the claims: every remainder on more shapes; boundaries 271/272/273 and 303/304/305; very large
       invalid lengths; BBS-absent; each new doc sentence true as written; the tests fail on 0.6.1.
       Out of scope, stated in the brief: #56 (bound), #52, #54, #47, #42, and the zero scalar (recorded).
-- [ ] Review section filled in; lessons added if a round teaches one.
+- [x] Review section filled in; lessons added if a round teaches one (L30).
 - [ ] Commit, push, PR (`Closes #41`, `Refs #42`), CI green on all four jobs.
 - [ ] Phase 4: merge under the normal rules (no tag precondition; see Status).
 
@@ -369,3 +370,32 @@ mode throws `BbsUnavailableException` for malformed proofs. (3) Tests genuine on
 `always_false` mutant fails at the "untouched proof is valid" precondition. (4) Every other new
 sentence true as written. (5) No cross-platform or ordering hazard found; five repeated runs green.
 Not run by the pass: Linux, Windows.
+
+### Adversarial pass, round 2 (against `7384ab8`, the round-1 fixes, before any push)
+Fresh blocking subagent, 25-minute box, three attacks; about 10 minutes, all reached. Work and
+logs: session scratchpad `issue41/adversarial-r2/`. Worktree untouched.
+
+| # | Finding | Severity | Verified by me | Outcome |
+|---|---|---|---|---|
+| R2-F1 | The test file and this plan said discovery calls no native code; reading `ShapeSpecs` ran the class's type initializer, whose `new DefaultBbsCryptoProvider()` ran the library probe (`bbs_sk_to_pk`). One call during `--list-tests`; none at `b11fe7c` | should-fix | Reproduced with round 2's instrumented library: 1 probe line during discovery | **Fixed**: the provider is `Lazy` too. Discovery of the whole assembly now makes **0** native calls (186 cases listed); running the class fires the probe (positive control); 186 pass |
+| R2-F2 | L30's rule ("caught either way") claimed more than two fixed fills deliver: all-`0xFF`, length-valued and last-byte-repeat tails pass | should-fix (wording) | Mutant logs | **Fixed**: L30 narrowed; survivors named |
+| R2-F3 | Surviving mutants: `u_ge4` (tail dropped only when U ≥ 4; shapes have U ∈ {0,1,3}), `ph_empty` (only with an empty presentation header), `ff_tail`, `pkcs7`, `last_byte` | note | — | **Listed, not chased** (contrived; L23): the tests show the rule for the shapes, headers and two fills they use, and the test remarks say which |
+| R2-F4 | Remark: "exactly 32 bytes … fails at the challenge" holds only for bytes below r | nit | Source | **Fixed**: the remark now describes `BbsEmptyShapesTests`' case (the proof's own challenge appended) |
+| R2-F5 | README line not reflowed; L30's `[[L23]]` link tangential | nit | — | **Fixed**: reflowed; L30 now cites L23 for the survivor decision |
+
+Found nothing: `zero_tail` → the 93 zero-tail cases fail at the `false` assertion; `drop_tail` →
+186 fail; `always_false` → 186 fail at the precondition; `rem_2_30` → 174 fail (remainders 1 and 31
+pass, as designed); 0.6.1 (round 1's build) → 186 fail at the `false` assertion. Discovery without
+the library lists 186 distinct cases, exit 0; five repeated runs and a full parallel run green
+(xUnit runs one class's cases serially, so the `Lazy` is not contended). Every changed sentence
+checked true: "the first thing `from_bytes` does" (0.9.0 `proof.rs:87-98`, reached at once from
+`PoKSignature::from_bytes`); the FFI decoder sentence, executed (`bbs_verify` and
+`bbs_proof_verify` accept junk after the message and index buffers; `ZkryptiumNative` is internal
+and its encoders write exact buffers); the acceptance criterion; the README citations (§4.2.4.5
+steps 1–2 and 11–17, §3.7.3 steps 2, 7, 10).
+
+**After the round-2 fixes** (no third round: the change is the provider's laziness in the test
+and wording, and the claim it fixes was re-checked by the same probe that found it): discovery
+0 native calls; 186 pass on 0.9.0 (`48db33bb…`); on a scratch copy, 186 fail on round 1's 0.6.1
+build (strings `zkryptium-0.6.1`) at the `false` assertion, `zero_tail` fails the 93 zero-tail
+cases, `drop_tail` all 186.

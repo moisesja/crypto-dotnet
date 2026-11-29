@@ -309,10 +309,11 @@ proof with the indices sorted ([#49](https://github.com/moisesja/crypto-dotnet/i
 
 **Proof length is checked strictly.** A BLS12-381-SHA-256 proof is 272 bytes plus a whole number
 of 32-byte scalars (draft-10 §4.2.4.5), one for each undisclosed message (§3.7.3), and
-`VerifyProof` returns `false` for any other length, including a valid proof with bytes appended. Through 1.7.1 (zkryptium 0.6.1), 1 to 31
-appended bytes were ignored and the proof still verified, so a verifier on those versions that
-compares, de-duplicates or caches proofs by their bytes — for example to detect replay — would see
-one proof under many encodings ([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
+`VerifyProof` returns `false` for any other length, including a valid proof with bytes appended.
+Through 1.7.1 (zkryptium 0.6.1), 1 to 31 appended bytes were ignored and the proof still verified,
+so a verifier on those versions that compares, de-duplicates or caches proofs by their bytes — for
+example to detect replay — would see one proof under many encodings
+([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
 
 ## Native BBS library and the supported "BBS-absent" mode
 

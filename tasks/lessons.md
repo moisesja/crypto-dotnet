@@ -660,9 +660,19 @@ plausible bug, not a contrived one, and my test was blind to exactly that input.
 
 L3 says a zero-filled input must not be the *only* negative case, because it can take the happy
 path by accident. Read as "never use zeros", it creates the opposite gap. When the content of
-an input is supposed not to matter, cover it on at least two axes, a zero-filled one and a
-non-zero one, so that a check depending on the content is caught either way.
+an input is supposed not to matter, include an all-zero fill as well as a varied non-zero one.
+That catches the plausible bug, special-casing zero padding. It does not catch a check keyed to
+some other fixed value: the second round's mutants that dropped an all-`0xFF` tail, a tail whose
+bytes equal its length, or a tail repeating the proof's last byte all passed the two fills. Those
+are contrived, so they were listed as survivors rather than chased with a fill each ([[L23]]).
+Two fills are not "any content", and the test's remarks say which two.
+
+The same round found the fix's own claim false: I had written that test discovery calls no native
+code, and the shape list I added was read during discovery, which ran the class's type
+initializer and with it the BBS provider's library probe. [[L19]] again — the sentence that
+explains a fix gets the same check as the fix.
 
 → Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) ("Zero
 buffers are a blind spot") — proposed for a sentence there: "and so is never using them; when the
-bytes should not matter, test both a zero and a non-zero fill". See [[L3]], [[L23]].
+bytes should not matter, test an all-zero fill and a varied non-zero one". See [[L3]], [[L19]],
+[[L23]].

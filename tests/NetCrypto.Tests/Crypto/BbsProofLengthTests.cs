@@ -23,16 +23,20 @@ namespace NetCrypto.Tests.Crypto;
 /// <para>
 /// Every remainder 1..31 is tried, on an ordinary proof, on one that reveals nothing over three
 /// messages, and on the 272-byte proof over no message, each with a non-zero tail and with an
-/// all-zero one: a decoder that dropped only a zero remainder would pass the first alone. Appending
-/// exactly 32 bytes gives a valid length with one scalar too many, which fails at the challenge and
-/// is covered by <c>BbsEmptyShapesTests</c>; lengths below 272 are <c>false</c> on both zkryptium
-/// versions, and what they wrote to stderr under 0.6.1 is issue #42's.
+/// all-zero one: a decoder that dropped only a zero remainder would pass the first alone. A whole
+/// extra 32-byte scalar gives a valid length again; <c>BbsEmptyShapesTests</c> covers that case by
+/// appending the proof's own challenge, which then fails at the challenge check. Lengths below 272
+/// are <c>false</c> on both zkryptium versions, and what they wrote to stderr under 0.6.1 is
+/// issue #42's.
 /// </para>
 /// </remarks>
 [Trait("Category", "NativeFFI")]
 public class BbsProofLengthTests
 {
-    private static readonly DefaultBbsCryptoProvider Bbs = new();
+    // Lazy, like the proofs below: the type initializer builds plain data only, so test discovery,
+    // which reads ShapeSpecs, does not reach the provider's native-library probe.
+    private static readonly Lazy<DefaultBbsCryptoProvider> Provider = new(() => new DefaultBbsCryptoProvider());
+    private static DefaultBbsCryptoProvider Bbs => Provider.Value;
 
     private static readonly byte[] Header = "issuer header 41"u8.ToArray();
     private static readonly byte[] PresentationHeader = "verifier challenge 41"u8.ToArray();
