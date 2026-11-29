@@ -204,7 +204,7 @@ A second adoption item follows for `didcomm-dotnet`: deleting its internal A256G
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| BBS is an IETF Internet-Draft (draft-10), not a final RFC; wire format may change between drafts | Medium | Conformance pinned to draft-10 via zkryptium 0.6; ciphersuite parameter and FFI isolation contain the churn; track CFRG progress |
+| BBS is an IETF Internet-Draft (draft-10), not a final RFC; wire format may change between drafts | Medium | Conformance pinned to draft-10 via zkryptium 0.9; ciphersuite parameter and FFI isolation contain the churn; track CFRG progress |
 | No backend (NSec, NBitcoin, Nethermind, zkryptium) is independently audited or FIPS-validated | Medium | Documented openly; Posture 1 evolution path (§5) is the FIPS answer; plan an audit before any high-assurance claim |
 | Composite AEAD (A256CBC-HS512) and AES-KW are easy to implement subtly wrong | Medium | Implement strictly against RFC 7518 §5.2 / RFC 3394 test vectors; no shortcuts |
 | Multi-platform native CI is new infrastructure | Low–Medium | One-time setup; per-RID smoke tests in CI (success criterion 3) |

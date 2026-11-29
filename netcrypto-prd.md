@@ -196,7 +196,36 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - **Success ≠ validity.** `DeriveProof` does not check the signature against the messages,
      header or public key; given a signature that decodes but does not match, it returns a proof
      that then fails `VerifyProof`. With nothing revealed no disclosed message exposes the
-     mismatch either. The XML docs tell callers to `Verify` first.
+     mismatch either. The XML docs tell callers to `Verify` first, and cite
+     draft-irtf-cfrg-bbs-signatures-15 §3.6.3, which makes it a requirement on the holder (verify
+     a signature on receipt; the unlinkability of presentations is guaranteed only for proofs made
+     from a valid signature). Whether `DeriveProof` should verify first itself is a separate,
+     owner-tracked question; it does not in 1.8.0.
+8. **Reject the identity point, and take revealed indices in ascending order** (issue #51,
+   1.8.0). The native crate depends on **zkryptium ≥ 0.9.0** (`zkryptium = "0.9"`, pinned by
+   `Cargo.lock`). zkryptium up to 0.8.2 decodes the identity point where draft-10 requires
+   INVALID (§4.2.4.3 step 6, §4.2.4.5 step 7, §4.2.4.6 step 4); a proof with
+   `Abar = Bbar = Identity_G1` then passes the pairing check for every public key, and the rest of
+   it can be solved from the public key alone. NetCrypto 1.0.0-preview.1 through 1.7.1 shipped
+   0.6.1 and accepted such forgeries. Therefore:
+   - `VerifyProof` returns `false` for a proof whose `Abar`, `Bbar` or `D` is the identity, and
+     for any proof under the identity public key. `Verify` returns `false` under the identity
+     public key and for a signature whose `A` is the identity. `DeriveProof` returns no proof for
+     either: it refuses them as it refuses any signature or public key that does not decode (which
+     exception that is stays with issues #41 and #47). This is part of the **interface contract**.
+   - The check lives in the native library (zkryptium 0.9.0 runs it on every verification path);
+     NetCrypto adds no managed duplicate. A regression in a future zkryptium is caught by the
+     forgery tests below, which CI runs on all three native legs against the binary built from the
+     lock.
+   - `VerifyProof` takes `revealedIndices` in **strictly ascending** order, each message at the
+     same position in `revealedMessages` as its index (draft-10 §3.5.4), and returns `false` for any
+     other order or a repeated index, checked as each index is read (after the messages, so a
+     `null` message is still reported first), without calling the native library. zkryptium 0.6.1
+     sorted the indices but not the messages; 0.9.0 sorts index/message pairs; the draft and the
+     second implementation accept neither. `DeriveProof` still accepts indices in any order and
+     makes the proof for the sorted set; its side is issue #49.
+   - Every pinned BBS output is unchanged by the upgrade: keygen, sk→pk and signatures are
+     byte-identical, and proofs from either version verify under the other.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -214,6 +243,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 - [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
 - [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.
+- [ ] **Forged proofs are rejected (issue #51).** A test-only forger (`BbsProofForger`) builds, from the public key alone, proofs with `Abar = Bbar = Identity_G1` over (L, revealed) ∈ {(3, {0,2}), (1, {0}), (0, ∅), (5, ∅), (10, {3,7}), (4, {1})}, with and without header and presentation header, under a freshly generated key, the draft-10 §8.4.1 key and the identity key; `VerifyProof` returns `false` for each. The forger is pinned to draft-10 published bytes — `create_generators` = §8.4.3, `map_to_scalar` = §8.4.2, `calculate_domain` and `ProofChallengeCalculate` = §8.4.5.3 (recomputed from the published proof and trace) — and each forgery is shown, in the same run, to satisfy the draft-10 verification equations with the identity check left out, so a rejection is the identity check and not a broken forger. These pins run without the native library, on all four CI legs.
+- [ ] **Identity key and identity `A` (issue #51).** A signature under the identity public key, made without any secret (`A = B·e⁻¹`, shown to satisfy `A·e = B`), does not `Verify`; `DeriveProof` returns no proof for the identity key or for a signature whose `A` is the identity, failing exactly as it does for a key or signature that does not decode; an honest proof with `Abar`, `Bbar` or `D` replaced by the identity does not verify.
+- [ ] **Proven genuine against zkryptium 0.6.1.** With `Cargo.toml` and `Cargo.lock` restored to 0.6.1, the forged-proof, identity-key and identity-`A` `DeriveProof` tests fail at their assertions (the forgery verifies, a proof is returned) while the forger pins stay green.
+- [ ] **Revealed-index order (issue #51).** `VerifyProof` returns `true` for ascending indices and `false` for unsorted indices with messages in the same order (regression against zkryptium 0.9.0's pair sorting), for unsorted indices with messages in ascending order and for a repeated index (regressions against 0.6.1), and stops reading at the first index that is not above the previous one (two reads for a list out of order at its first pair); a `null` message is still reported as `ArgumentException` naming `messages` when the indices are out of order. Each fails with the check removed, on the zkryptium version it names.
+- [ ] **Five release targets build against zkryptium 0.9.0** on the pinned toolchain (FR-21's targets), and the upgrade changes no pinned output: the §8.4.1 KeyGen fixture, `bbs-empty-shapes.json` and `tools/bbs-cross-check` all pass unchanged.
 
 ### FR-6 — Key generation
 
@@ -1213,6 +1247,6 @@ Normative completeness check for concept §8 package-level criterion 6 ("surface
 | AES Key Wrap | RFC 3394 §4.3, §4.6 |
 | AES-GCM | NIST CAVP GCM vectors (cite file/index per test) |
 | XChaCha20-Poly1305 | draft-irtf-cfrg-xchacha-03 Appendix A AEAD vector |
-| BBS | draft-irtf-cfrg-bbs-signatures-10 fixtures (BLS12-381-SHA-256), keygen minimum. For the shapes the draft has **no** fixture for — zero messages, and a proof that reveals nothing — cross-implementation vectors from `@digitalbazaar/bbs-signatures` (`Crypto/Vectors/bbs-empty-shapes.json`; not published IETF bytes), regenerated and reverse-checked by `tools/bbs-cross-check` |
+| BBS | draft-irtf-cfrg-bbs-signatures-10 fixtures (BLS12-381-SHA-256), keygen minimum. For the shapes the draft has **no** fixture for — zero messages, and a proof that reveals nothing — cross-implementation vectors from `@digitalbazaar/bbs-signatures` (`Crypto/Vectors/bbs-empty-shapes.json`; not published IETF bytes), regenerated and reverse-checked by `tools/bbs-cross-check`. The identity-point forgery tests (issue #51) pin their test-only forger to §8.4.2 (map to scalar), §8.4.3 (generators) and §8.4.5.3 (domain and challenge, recomputed from the published proof and trace) |
 | Recoverable secp256k1 | Published Ethereum-ecosystem vector (cited in test) + 100× round-trip property |
 | Multibase/Multikey parity | Captured net-did outputs (pre-migration golden values) |

@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-28
+
+### Security
+
+- **BBS: forged proofs no longer verify. Every earlier version accepts them — upgrade.**
+  `IBbsCryptoProvider.VerifyProof` (`DefaultBbsCryptoProvider`) accepted a proof whose `Abar` and
+  `Bbar` are the identity point of G1. Such a proof passes the pairing check for every public key,
+  and the rest of it can be solved from the public key alone. So anyone who knew an issuer's
+  public key could make a presentation that verified for disclosed messages of their choosing,
+  without any signature. NetCrypto 1.0.0-preview.1 through 1.7.1 built the native library against
+  zkryptium 0.6.1, which decoded the identity where draft-10 requires it to be refused (§4.2.4.5
+  step 7); the forgery was confirmed through 1.7.1's public API over 0 to 10 signed messages, with
+  and without headers. The native library now builds against **zkryptium 0.9.0**, which rejects
+  the identity in every verification (its CHANGELOG, Security: "Forged BBS presentations"). Code
+  that verifies BBS proofs through NetCrypto — for example a W3C `bbs-2023` verifier — is affected
+  until it moves to this version. A stop-gap for a verifier that cannot upgrade at once, before
+  calling `VerifyProof` or `Verify`: reject a proof whose bytes 0–47 or 48–95 are `0xC0` followed by
+  47 zero bytes, a public key that is `0xC0` followed by 95 zero bytes, and `revealedIndices` that
+  are not strictly ascending (next entry). The identity has no other encoding that decodes. (#51)
+- **BBS: a holder could present a disclosed message under another message's index.** Through
+  1.7.1, `VerifyProof` sorted the revealed indices but not the messages before checking the
+  proof, so a proof that disclosed message *a* at index 0 and *b* at index 2 also verified as
+  `revealedIndices = [2, 0]`, `revealedMessages = [a, b]` — a `true` that, read the way the API
+  pairs the two lists, says *a* is at index 2. A repeated index verified too (`[0, 0]` with one
+  message). This needs a valid proof, not a forgery, and matters wherever a message's position
+  carries meaning. `VerifyProof` now returns `false` unless the indices are strictly ascending
+  (see Changed). (#51)
+- **BBS: the identity public key and an identity signature point are rejected.** The identity
+  public key — the public key of the zero secret key, under which anyone can sign — verified
+  signatures and proofs; it no longer does (`Verify` and `VerifyProof` return `false`), and
+  `DeriveProof` refuses it. A signature whose `A` is the identity no longer yields a proof from
+  `DeriveProof` (draft-10 §4.2.4.3, §4.2.4.6). `DeriveProof` refuses both the way it refuses any
+  signature or key that does not decode. (#51)
+- **The native library's dependency tree is free of known advisories.** The zkryptium 0.6.1 tree
+  carried RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5, timing variability) and RUSTSEC-2026-0097
+  (`rand` 0.8.5); the 0.9.0 tree has neither and `cargo audit` reports nothing against it. Whether
+  the first was reachable from NetCrypto's BBS calls was not established. (#51)
+
 ### Added
 
 - **A public source of cryptographically secure random bytes: `IRandomSource`, with
@@ -39,6 +77,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes.
 
 ### Changed
+
+- **BBS: what else changes with zkryptium 0.9.0.** No signature, key or proof byte changes:
+  keygen, sk→pk and signing are byte-identical to 0.6.1, proofs from either version verify under
+  the other, and the draft-10 KeyGen fixture, the CFRG signature and proof fixtures the draft is
+  generated from, the empty-shape vectors and `tools/bbs-cross-check` pass unchanged. What changes
+  is input outside the draft's contract (#51):
+  - **`VerifyProof` takes `revealedIndices` in strictly ascending order** — each message at the
+    same position in `revealedMessages` as its index (draft-10 §3.5.4) — and returns `false` for
+    any other order or a repeated index, without calling the native library. Before, zkryptium
+    0.6.1 sorted and de-duplicated the indices but not the messages, so a proof verified with
+    unsorted indices next to messages in ascending order (the Security entry above), or with a
+    repeated index next to a single message; with unsorted indices next to messages in the same
+    order it did not. 0.9.0 alone would have reversed both. The check keeps the second `false`
+    and makes the first `false` too, as the draft and the second implementation NetCrypto is
+    checked against do.
+    `DeriveProof` still accepts indices in any order and makes the proof for the sorted set;
+    present it with the indices sorted (#49).
+  - **A proof with trailing bytes no longer verifies.** 0.6.1 ignored 1 to 31 bytes after the last
+    whole scalar; 0.9.0 requires exactly `272 + 32·k` bytes (#41).
+  - **A short proof no longer writes to the host's standard error.** A proof shorter than 240
+    bytes made 0.6.1 panic inside the native library; the panic was caught and `VerifyProof`
+    returned `false`, but Rust's panic message reached stderr. 0.9.0 returns an error instead
+    (#42 covers the rest of the native surface).
+  - **`Sign` with the all-zero secret key now throws `CryptographicException`**, the way a secret
+    key at or above the group order already did, instead of returning a signature that only the
+    identity public key verified. #47 tracks making both a parameter-named `ArgumentException`.
+  - **draft-15 on proof generation.** draft-irtf-cfrg-bbs-signatures-15 (§3.6.3) requires the
+    holder to verify a signature when receiving it, because the unlinkability of presentations is
+    guaranteed only for proofs made from a valid signature. `DeriveProof` still does not verify
+    the signature (it is documented, and the pinned draft-10 only recommends it); call `Verify`
+    first, as the XML docs and README now say with the citation.
 
 - **BBS accepts an empty message list and an empty revealed set.** `IBbsCryptoProvider.Sign`
   refused an empty message list and `DeriveProof` refused an empty revealed-index list, each with
@@ -606,7 +675,8 @@ library stack behind stable interfaces, so no domain library binds directly to a
 - **Native BBS distribution** for five RIDs (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`,
   `win-x64`), packed into the single NuGet package; the repository stays source-only.
 
-[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.5.0...v1.6.0

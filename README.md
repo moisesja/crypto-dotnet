@@ -174,7 +174,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | Signatures | ECDSA secp256k1 (SHA-256 prehash, 64-byte compact; low-S signing, low/high-S verification) | NBitcoin.Secp256k1 | SEC 2 / RFC 8812 ES256K | round-trip + high-S interop |
 | Signatures | Recoverable secp256k1 over a caller-supplied digest | NBitcoin.Secp256k1 | SEC 2; raw recovery id (no EVM `v`-encoding) | EIP-155 example vector |
 | Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs | round-trip + parity |
-| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.6 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | §8.4.1 BLS12-381-SHA-256 KeyGen fixture; zero-message and nothing-revealed shapes against a second implementation (the draft has no fixture for them — see [BBS shapes](#bbs-shapes)) |
+| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.9 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | §8.4.1 BLS12-381-SHA-256 KeyGen fixture; zero-message and nothing-revealed shapes against a second implementation (the draft has no fixture for them — see [BBS shapes](#bbs-shapes)); forged proofs with identity points, built by a test forger pinned to §8.4.2, §8.4.3 and §8.4.5.3 (see [BBS verification](#bbs-verification)) |
 | Key agreement | X25519 (+ HKDF-SHA256 convenience) | NSec | RFC 7748 / RFC 5869 | two-party equality |
 | Key agreement | Raw ECDH Z: X25519, P-256, P-384, P-521 | BCL | RFC 7518 §4.6 usage | two-party equality |
 | KDF | Concat KDF | managed | NIST SP 800-56A §5.8.1 | parity tests |
@@ -207,7 +207,7 @@ one. `Secp256k1Recoverable` is likewise high-S tolerant and documents that recov
 canonicality decision to the caller.
 
 > **BBS terminology.** "BBS" is the CFRG name for the scheme historically called BBS+.
-> Conformance is pinned to draft-10 via zkryptium 0.6; the `BbsCiphersuite` parameter
+> Conformance is pinned to draft-10 via zkryptium 0.9; the `BbsCiphersuite` parameter
 > (only `Bls12381Sha256` in v1) and the FFI isolation contain future draft churn.
 >
 > **BBS header vs presentation header.** `Sign`/`Verify`/`DeriveProof`/`VerifyProof` take an
@@ -255,6 +255,10 @@ proof for **that `presentationHeader`**. That is all:
 check the signature against the messages, header or public key: given a signature that decodes
 but does not match, it still returns a proof, and that proof fails `VerifyProof`. With nothing
 revealed, no disclosed message exposes the mismatch either. Call `Verify` before `DeriveProof`.
+draft-irtf-cfrg-bbs-signatures-15 (§3.6.3) makes that a requirement on the holder: verify a
+signature when you receive it from the issuer, because the unlinkability of presentations is
+guaranteed only for proofs made from a valid signature — and verify again before each
+presentation if the stored signature could have been altered.
 
 **How the empty shapes are checked.** draft-10 publishes no fixture for them: every signature
 fixture has at least one message and every proof fixture discloses at least one. They are
@@ -271,6 +275,37 @@ on the file's provenance record and on regenerating them with the tool. The reve
 and derives — is run by the development tool in [`tools/bbs-cross-check`](tools/bbs-cross-check),
 which is not part of the build, the tests, CI or the package and is the only thing in this
 repository that needs Node.
+
+### BBS verification
+
+**Versions through 1.7.1 accept forged proofs — upgrade to 1.8.0** ([#51](https://github.com/moisesja/crypto-dotnet/issues/51)).
+They built the native library against zkryptium 0.6.1, which did not reject the identity point of
+G1 where the draft requires it. A proof whose `Abar` and `Bbar` are the identity passes the
+pairing check for every public key, and the rest of it can be solved from the public key alone,
+so anyone who knows an issuer's public key could make a presentation that `VerifyProof` accepted
+for disclosed messages of their choosing, with no signature. 1.8.0 builds against zkryptium 0.9.0,
+and:
+
+- `VerifyProof` returns `false` for a proof whose `Abar`, `Bbar` or `D` is the identity, and for
+  any proof under the identity public key (the public key of the zero secret key, under which
+  anyone can sign).
+- `Verify` returns `false` under the identity public key and for a signature whose `A` is the
+  identity.
+- `DeriveProof` refuses a signature whose `A` is the identity, and the identity public key, as it
+  refuses any signature or key that does not decode.
+
+The test suite builds these forgeries from the public key alone, checks them against the draft's
+verification equations with the identity check left out, and asserts that NetCrypto rejects them.
+The forger's building blocks are pinned to draft-10 published bytes (§8.4.2, §8.4.3, §8.4.5.3).
+
+**Revealed indices are strictly ascending.** `VerifyProof` takes `revealedIndices` in strictly
+ascending order, with each message at the same position in `revealedMessages` as its index
+(draft-10 §3.5.4), and returns `false` for any other order or a repeated index. Through 1.7.1 it
+sorted the indices but not the messages, so a holder could present a disclosed message under
+another message's index and still get `true`. `DeriveProof`
+still accepts indices in any order and makes the proof for the sorted set, so present such a
+proof with the indices sorted ([#49](https://github.com/moisesja/crypto-dotnet/issues/49) tracks
+`DeriveProof`'s side).
 
 ## Native BBS library and the supported "BBS-absent" mode
 

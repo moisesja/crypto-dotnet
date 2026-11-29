@@ -178,6 +178,16 @@ public interface IBbsCryptoProvider
     /// but does not match them, it still returns a proof, and that proof fails
     /// <see cref="VerifyProof"/>. Call <see cref="Verify"/> first. This matters most when nothing
     /// is revealed, because then no disclosed message exists to show a mismatch either.
+    /// draft-irtf-cfrg-bbs-signatures-15 (§3.6.3) makes this a requirement on the holder: it MUST
+    /// verify a signature when it receives one from the issuer, because the unlinkability of
+    /// presentations is guaranteed only for proofs made from a valid signature. Re-verifying
+    /// before each presentation is RECOMMENDED when the stored signature could have been altered.
+    /// </para>
+    /// <para>
+    /// A signature whose <c>A</c> is the identity point of G1, and the identity public key, are
+    /// not valid input (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.3 and §4.2.4.6):
+    /// <see cref="DefaultBbsCryptoProvider"/> rejects them as it rejects any other signature or
+    /// public key that does not decode, and returns no proof.
     /// </para>
     /// <para>
     /// For <see cref="BbsCiphersuite.Bls12381Sha256"/> the proof is 272 bytes plus 32 bytes for
@@ -236,16 +246,26 @@ public interface IBbsCryptoProvider
     /// <see cref="BbsCiphersuite.Bls12381Sha256"/> a proof is 272 bytes plus 32 bytes for each
     /// message that is not revealed, so its length gives the count of hidden messages.
     /// </para>
+    /// <para>
+    /// <b>Rejected encodings.</b> A proof whose <c>Abar</c>, <c>Bbar</c> or <c>D</c> is the
+    /// identity point of G1 does not verify, nor does any proof under the identity public key
+    /// (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.5 and §4.2.4.6). With <c>Abar</c> and
+    /// <c>Bbar</c> both the identity, the pairing check holds for every key and the rest of a
+    /// proof can be solved from the public key alone; <see cref="DefaultBbsCryptoProvider"/>
+    /// before 1.8.0 accepted such forgeries (issue #51).
+    /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
     /// <param name="proof">The proof bytes produced by <see cref="DeriveProof"/>.</param>
     /// <param name="revealedMessages">
-    /// Only the disclosed messages, in the order of their indices; empty for a proof that
-    /// discloses none.
+    /// Only the disclosed messages, in the same order as <paramref name="revealedIndices"/> — that
+    /// is, in ascending order of index; empty for a proof that discloses none.
     /// </param>
     /// <param name="revealedIndices">
-    /// The indices the proof discloses, matching <paramref name="revealedMessages"/>; empty for a
-    /// proof that discloses none.
+    /// The indices the proof discloses, in strictly ascending order, each matching the message at
+    /// the same position in <paramref name="revealedMessages"/>; empty for a proof that discloses
+    /// none. draft-10 §3.5.4 takes them in ascending order, and a proof presented with its
+    /// indices in any other order, or with an index repeated, does not verify.
     /// </param>
     /// <param name="presentationHeader">
     /// The BBS presentation header (<c>ph</c>) that was supplied to <see cref="DeriveProof"/>.
