@@ -300,7 +300,9 @@ The forger's building blocks are pinned to draft-10 published bytes (§8.4.2, §
 
 **Revealed indices are strictly ascending.** `VerifyProof` takes `revealedIndices` in strictly
 ascending order, with each message at the same position in `revealedMessages` as its index
-(draft-10 §3.5.4), and returns `false` for any other order or a repeated index. `DeriveProof`
+(draft-10 §3.5.4), and returns `false` for any other order or a repeated index. Through 1.7.1 it
+sorted the indices but not the messages, so a holder could present a disclosed message under
+another message's index and still get `true`. `DeriveProof`
 still accepts indices in any order and makes the proof for the sorted set, so present such a
 proof with the indices sorted ([#49](https://github.com/moisesja/crypto-dotnet/issues/49) tracks
 `DeriveProof`'s side).

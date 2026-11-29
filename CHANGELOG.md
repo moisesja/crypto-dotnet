@@ -22,8 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and without headers. The native library now builds against **zkryptium 0.9.0**, which rejects
   the identity in every verification (its CHANGELOG, Security: "Forged BBS presentations"). Code
   that verifies BBS proofs through NetCrypto — for example a W3C `bbs-2023` verifier — is affected
-  until it moves to this version. A stop-gap for a verifier that cannot upgrade at once: reject a
-  proof whose bytes 0–47 or 48–95 are `0xC0` followed by 47 zero bytes. (#51)
+  until it moves to this version. A stop-gap for a verifier that cannot upgrade at once, before
+  calling `VerifyProof` or `Verify`: reject a proof whose bytes 0–47 or 48–95 are `0xC0` followed by
+  47 zero bytes, a public key that is `0xC0` followed by 95 zero bytes, and `revealedIndices` that
+  are not strictly ascending (next entry). The identity has no other encoding that decodes. (#51)
+- **BBS: a holder could present a disclosed message under another message's index.** Through
+  1.7.1, `VerifyProof` sorted the revealed indices but not the messages before checking the
+  proof, so a proof that disclosed message *a* at index 0 and *b* at index 2 also verified as
+  `revealedIndices = [2, 0]`, `revealedMessages = [a, b]` — a `true` that, read the way the API
+  pairs the two lists, says *a* is at index 2. A repeated index verified too (`[0, 0]` with one
+  message). This needs a valid proof, not a forgery, and matters wherever a message's position
+  carries meaning. `VerifyProof` now returns `false` unless the indices are strictly ascending
+  (see Changed). (#51)
 - **BBS: the identity public key and an identity signature point are rejected.** The identity
   public key — the public key of the zero secret key, under which anyone can sign — verified
   signatures and proofs; it no longer does (`Verify` and `VerifyProof` return `false`), and
@@ -77,10 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     same position in `revealedMessages` as its index (draft-10 §3.5.4) — and returns `false` for
     any other order or a repeated index, without calling the native library. Before, zkryptium
     0.6.1 sorted and de-duplicated the indices but not the messages, so a proof verified with
-    unsorted indices next to messages in ascending order, or with a repeated index next to a
-    single message; with unsorted indices next to messages in the same order it did not. 0.9.0
-    alone would have reversed both. The check keeps the second `false` and makes the first
-    `false` too, as the draft and the second implementation NetCrypto is checked against do.
+    unsorted indices next to messages in ascending order (the Security entry above), or with a
+    repeated index next to a single message; with unsorted indices next to messages in the same
+    order it did not. 0.9.0 alone would have reversed both. The check keeps the second `false`
+    and makes the first `false` too, as the draft and the second implementation NetCrypto is
+    checked against do.
     `DeriveProof` still accepts indices in any order and makes the proof for the sorted set;
     present it with the indices sorted (#49).
   - **A proof with trailing bytes no longer verifies.** 0.6.1 ignored 1 to 31 bytes after the last

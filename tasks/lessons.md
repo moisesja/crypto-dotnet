@@ -620,3 +620,32 @@ as well as outcomes on the accepted ones.
 relative to reading the input — proposed for promotion, with "measure work before rejection
 against the previous code". The issue-agent protocol's convergence rule could say that
 narrowing is for claims, not for regressions a small fix removes. See [[L2]], [[L19]], [[L23]].
+
+## L29 — A behaviour change in what a verifier *accepts* is a security question first, whatever the input's contract says
+
+Issue #51 (zkryptium 0.6.1 → 0.9.0). My Phase 1 table showed that 0.6.1's `VerifyProof` returned
+`true` for unsorted indices next to messages in ascending order (`[2, 0]` with `[a, b]`), and I
+filed it under the CHANGELOG's "Changed" as input outside the draft's contract — the L16 axis.
+The adversarial pass read the same row as an attack: the API pairs `revealedIndices[k]` with
+`revealedMessages[k]`, so that `true` told the caller *a* was at index 2 when the proof disclosed
+it at index 0. A holder with a valid proof could move a message to another position, on every
+version through 1.7.1, and the stop-gap I had written for verifiers who cannot upgrade did not
+mention it.
+
+L16 decides how to *version* a change in behaviour on invalid input. It says nothing about
+whether the old behaviour was exploitable. For a verify-style method those are separate
+questions, and the second comes first: for each input whose result flips from `true` to
+`false`, ask what the old `true` claimed, in the API's own terms, and whether that claim was
+false. If it was, the old `true` is a security entry and belongs in any stop-gap, whatever the
+SemVer classification.
+
+A smaller pattern from the same issue, kept because it avoided pinning a contract violation:
+when the identity key made `DeriveProof` throw the same `CryptographicException` as any key that
+does not decode — a type that NFR-3 may itself call wrong (#41, #47) — the test asserts "same
+exception type as for an undecodable key" instead of the type itself. It fails on the old build
+(a proof was returned) and keeps working when the mapping is fixed uniformly.
+
+→ Rule: [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) ("Success ≠ validity"
+covers proof generation, not what a verifier's `true` asserts) — proposed for promotion: "for a
+verifier whose accept set changes, state what each formerly accepted input claimed". See
+[[L16]], [[L12]].
