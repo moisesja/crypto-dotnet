@@ -1,8 +1,1 @@
 #nullable enable
-NetCrypto.DefaultRandomSource
-NetCrypto.DefaultRandomSource.DefaultRandomSource() -> void
-NetCrypto.DefaultRandomSource.Fill(System.Span<byte> destination) -> void
-NetCrypto.IRandomSource
-NetCrypto.IRandomSource.Fill(System.Span<byte> destination) -> void
-NetCrypto.RandomSourceExtensions
-static NetCrypto.RandomSourceExtensions.GetBytes(this NetCrypto.IRandomSource! source, int count) -> byte[]!

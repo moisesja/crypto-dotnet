@@ -55,6 +55,9 @@ NetCrypto.DefaultKeyGenerator.DeriveX25519PublicKeyFromEd25519(System.ReadOnlySp
 NetCrypto.DefaultKeyGenerator.FromPrivateKey(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> privateKey) -> NetCrypto.KeyPair!
 NetCrypto.DefaultKeyGenerator.FromPublicKey(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> publicKey) -> NetCrypto.PublicKeyReference!
 NetCrypto.DefaultKeyGenerator.Generate(NetCrypto.KeyType keyType) -> NetCrypto.KeyPair!
+NetCrypto.DefaultRandomSource
+NetCrypto.DefaultRandomSource.DefaultRandomSource() -> void
+NetCrypto.DefaultRandomSource.Fill(System.Span<byte> destination) -> void
 NetCrypto.EcPointValidator
 NetCrypto.EcdsaSignatureFormat
 NetCrypto.EcdsaSignatureFormat.Der = 0 -> NetCrypto.EcdsaSignatureFormat
@@ -103,6 +106,8 @@ NetCrypto.IKeyStore.SignAsync(string! alias, System.ReadOnlyMemory<byte> data, S
 NetCrypto.IKeyStore.SignDigestAsync(string! alias, System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.IKeyStoreCapabilityProvider
 NetCrypto.IKeyStoreCapabilityProvider.GetCapabilitiesAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyStoreCapabilitySet!>!
+NetCrypto.IRandomSource
+NetCrypto.IRandomSource.Fill(System.Span<byte> destination) -> void
 NetCrypto.IRecoverableDigestSigner
 NetCrypto.IRecoverableDigestSigner.KeyType.get -> NetCrypto.KeyType
 NetCrypto.IRecoverableDigestSigner.PublicKey.get -> System.ReadOnlyMemory<byte>
@@ -324,6 +329,7 @@ NetCrypto.PublicKeyReference.MultibasePublicKey.get -> string!
 NetCrypto.PublicKeyReference.PublicKey.get -> byte[]!
 NetCrypto.PublicKeyReference.PublicKey.init -> void
 NetCrypto.PublicKeyReference.PublicKeyReference() -> void
+NetCrypto.RandomSourceExtensions
 NetCrypto.RecoverableSignature
 NetCrypto.RecoverableSignature.RecoverableSignature() -> void
 NetCrypto.RecoverableSignature.RecoverableSignature(byte[]! Signature64, int RecoveryId) -> void
@@ -407,6 +413,7 @@ static NetCrypto.KeyTypeExtensions.IsValidEcPoint(this NetCrypto.KeyType keyType
 static NetCrypto.KeyTypeExtensions.IsValidKeyLength(this NetCrypto.KeyType keyType, int length) -> bool
 static NetCrypto.KeyTypeExtensions.NormalizeToCompressed(this NetCrypto.KeyType keyType, byte[]! publicKey) -> byte[]!
 static NetCrypto.KeyTypeExtensions.ToUncompressed(this NetCrypto.KeyType keyType, byte[]! publicKey) -> byte[]!
+static NetCrypto.RandomSourceExtensions.GetBytes(this NetCrypto.IRandomSource! source, int count) -> byte[]!
 static NetCrypto.Secp256k1Recoverable.RecoverPublicKey(System.ReadOnlySpan<byte> digest32, System.ReadOnlySpan<byte> signature64, int recoveryId, bool compressed = false) -> byte[]!
 static NetCrypto.Secp256k1Recoverable.Sign(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> digest32) -> (byte[]! Signature64, int RecoveryId)
 static NetCrypto.ServiceCollectionExtensions.AddNetCrypto(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
