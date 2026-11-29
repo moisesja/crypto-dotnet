@@ -10,12 +10,16 @@
 
 ## Status
 
-Phase 1, **revised after #51 merged**. The first version of this plan (written against zkryptium
-0.6.1, commit `66ef1e0`) is replaced by this one. **Awaiting owner approval. No implementation
-edit has been made.**
+Phase 1 was revised after #51 merged; the first version (written against zkryptium 0.6.1, commit
+`66ef1e0`) is replaced by this one. **The owner approved this plan as recommended** (D1–D6 as
+written; D4: record the findings, FR-5 says the `DeriveProof` exception type stays with #47 only;
+the owner comments on #47 and #52 personally, so this PR posts nothing there). Phase 2 is in
+progress: see the checklist and the Review section.
 
-Phase 4 note from the orchestrator: do not merge until the owner has tagged `v1.8.0`; check
-`git ls-remote --tags origin v1.8.0` before merging and stop if it is missing.
+Phase 4: merge under the normal rules once the reviewer approves the current head and CI is green.
+The owner later dropped the earlier "do not merge until `v1.8.0` is tagged" precondition (the
+owner tags `v1.8.0` on `f844b37`; `release.yml` builds the tagged commit, so later merges do not
+affect 1.8.0). Never create a tag, release or package.
 
 ---
 
@@ -225,7 +229,7 @@ not a release reason.
 
 New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
 
-- `VerifyProof_ReturnsFalse_ForAProofWithBytesAfterTheLastScalar(shape, r)`: `[Theory]` with
+- `VerifyProof_ReturnsFalse_ForAValidProofWithBytesAppendedAfterItsLastScalar(shape, appended)`: `[Theory]` with
   `MemberData` over the three shapes × r ∈ 1..31. Each case asserts the untouched proof verifies
   (`true`), then that the proof with r pattern bytes appended returns `false`. Proofs are derived
   once per shape (class fixture).
@@ -235,24 +239,24 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
 
 ## 7. Implementation checklist (Phase 2, after approval)
 
-- [ ] `git branch --show-current` = `fix/bbs-proof-trailing-bytes-issue-41`, in the worktree.
-- [ ] Tests (§6).
-- [ ] Genuineness against 0.6.1 (D3), with dylib hashes and the failing assertion recorded.
-- [ ] `IBbsCryptoProvider.VerifyProof` `proof` parameter: one sentence (§5.5).
-- [ ] README "BBS verification": the paragraph in §5.4.
-- [ ] PRD FR-5: acceptance criterion; note under change 8; the #41/#47 sentence (D4).
-- [ ] CHANGELOG: per D6 (none, unless the owner wants the Documentation line).
-- [ ] Local CI parity: `cargo build/test --release --locked`; `dotnet build -warnaserror`; suite with
-      native (`Category!=BbsAbsent`) and BBS-absent (`Category!=NativeFFI`, native copies removed
-      from the test output by explicit path only, L22); all ten samples; API coverage check.
-- [ ] `input-validation-sweep` over `VerifyProof`'s `proof` (families a/b/c); record it.
+- [x] `git branch --show-current` = `fix/bbs-proof-trailing-bytes-issue-41`, in the worktree.
+- [x] Tests (§6).
+- [x] Genuineness against 0.6.1 (D3), with dylib hashes and the failing assertion recorded.
+- [x] `IBbsCryptoProvider.VerifyProof` `proof` parameter: one sentence (§5.5).
+- [x] README "BBS verification": the paragraph in §5.4.
+- [x] PRD FR-5: acceptance criterion; note under change 8; the #41/#47 sentence (D4).
+- [x] CHANGELOG: none (D6, as the owner decided).
+- [x] Local CI parity: `cargo build/test --release --locked`; `dotnet build -warnaserror`; suite with
+      native (`Category!=BbsAbsent`) and BBS-absent (`Category!=NativeFFI`, native copies moved
+      aside by explicit path only, L22); all eleven samples; API coverage check.
+- [x] `input-validation-sweep` over `VerifyProof`'s `proof` (families a/b/c); record it.
 - [ ] `adversarial-pass`: a fresh, blocking subagent, about 30 minutes and at most 45 (L23), on
       the claims: every remainder on more shapes; boundaries 271/272/273 and 303/304/305; very large
       invalid lengths; BBS-absent; each new doc sentence true as written; the tests fail on 0.6.1.
       Out of scope, stated in the brief: #56 (bound), #52, #54, #47, #42, and the zero scalar (recorded).
 - [ ] Review section filled in; lessons added if a round teaches one.
 - [ ] Commit, push, PR (`Closes #41`, `Refs #42`), CI green on all four jobs.
-- [ ] Phase 4: merge only after `git ls-remote --tags origin v1.8.0` shows the tag.
+- [ ] Phase 4: merge under the normal rules (no tag precondition; see Status).
 
 ## 8. Acceptance evidence, mapped to issue #41 "Done when"
 
@@ -276,4 +280,58 @@ New `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs`, category `NativeFFI`:
 
 ## Review
 
-_To be filled in Phase 2: commands, results, revert proofs, sweep and adversarial results._
+All runs on macOS arm64 (Darwin 25.6), .NET SDK 10.0.404, cargo 1.95.0, in the worktree on
+`f844b37` plus this branch's changes.
+
+### What changed
+- `tests/NetCrypto.Tests/Crypto/BbsProofLengthTests.cs` (new, `NativeFFI`): 93 cases — three
+  shapes × 1..31 appended bytes; each asserts the untouched proof's length and that it verifies,
+  then that the extended proof returns `false`.
+- `src/NetCrypto/ICryptoProvider.cs`: one sentence on `VerifyProof`'s `proof` parameter (doc only).
+- `README.md` "BBS verification": the paragraph of §5.4.
+- `netcrypto-prd.md` FR-5: a change-8 bullet (strict length, the audit's result, #56/#52/#47
+  pointers), the "#47 only" sentence, and an acceptance criterion.
+- No change to `src/` code, the native crate, `PublicAPI.*.txt` or `CHANGELOG.md` (D6).
+
+### Genuineness against zkryptium 0.6.1 (D3)
+| Build | Library SHA-256 (test output) | Strings | `BbsProofLengthTests` |
+|---|---|---|---|
+| 0.9.0 (branch) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 93 pass |
+| 0.6.1 (`Cargo.toml` + `Cargo.lock` from `f72aec3`, `cargo build --release --locked --offline`) | `2c5960e3ed9b7db1…` | `zkryptium-0.6.1` | **93 fail**, 31 per shape |
+| 0.9.0 restored (`git checkout` both files, rebuild) | `48db33bb53abca10…` | `zkryptium-0.9.0` | 93 pass |
+
+Every 0.6.1 failure is at the final assertion: "Expected Bbs.VerifyProof(…, extended, …) to be
+False because a proof of N bytes is not 272 + 32·k bytes … but found True". None failed at the
+length or "the untouched proof is valid" preconditions (0 matches).
+
+### Local CI parity
+| Step | Result |
+|---|---|
+| `cargo build --release --locked`; `cargo test --release --locked` | ok; 3 passed |
+| `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1,627 + 21 passed, 0 failed |
+| All samples, `dotnet run --no-build` | 11 of 11 exit 0 |
+| `tools/ApiCoverageCheck -- samples` | "API coverage OK" |
+| BBS-absent: the three `libzkryptium_ffi.dylib` copies in `bin/Release` moved aside by explicit path, then `dotnet test … --filter "Category!=NativeFFI"` | 1,351 + 21 passed, 0 failed |
+| BBS-absent BBS sample | exit 0; `IsAvailable: False`, `BbsUnavailableException` caught |
+| Copies restored | all three hash `48db33bb…` |
+
+### Input-validation sweep (`VerifyProof`'s `proof`)
+Scratch harness on the 0.9.0 build, 304-byte base proof (3 messages, reveal {0,2}); stderr empty.
+
+| Family | Inputs | Result |
+|---|---|---|
+| (a) | `null` | `ArgumentNullException("proof")` |
+| (a) | empty | `false` |
+| (b) | random bytes, every length 1..1024 | 1,024 × `false` |
+| (b) | every prefix of the valid proof (0..303 bytes) | 304 × `false` |
+| (b) | the valid proof + 1..100 random bytes | 100 × `false` |
+| (b) | 1 MiB + 1 byte (invalid length) | `false` |
+| (c) | each byte of the valid proof with one bit flipped | 304 × `false` |
+| (c) | 304 × `0xFF`; `Abar = Bbar = identity`; `D = identity` | `false` each |
+
+No exception other than the `null` case; the contract (verify-style `false`, NFR-3) holds. No new
+public surface.
+
+### Adversarial pass
+_Pending: runs against the local commit before anything is pushed._

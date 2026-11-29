@@ -307,6 +307,13 @@ still accepts indices in any order and makes the proof for the sorted set, so pr
 proof with the indices sorted ([#49](https://github.com/moisesja/crypto-dotnet/issues/49) tracks
 `DeriveProof`'s side).
 
+**Proof length is checked strictly.** A BLS12-381-SHA-256 proof is exactly 272 bytes plus 32 for
+each undisclosed message (draft-10 §4.2.4.5), and `VerifyProof` returns `false` for any other
+length, including a valid proof with bytes appended. Through 1.7.1 (zkryptium 0.6.1), 1 to 31
+appended bytes were ignored and the proof still verified, so a verifier on those versions that
+compares, de-duplicates or caches proofs by their bytes — for example to detect replay — would see
+one proof under many encodings ([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
+
 ## Native BBS library and the supported "BBS-absent" mode
 
 BBS is the only non-managed primitive: the `zkryptium-ffi` Rust crate
