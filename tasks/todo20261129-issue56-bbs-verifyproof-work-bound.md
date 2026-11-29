@@ -12,8 +12,13 @@
 
 ## Status
 
-**Phase 1 — plan written, awaiting the owner's approval.** No implementation edit has been made.
-Owner decisions are O1–O4 below.
+**The owner approved this plan as recommended** (relayed 2026-11-29): O1 `MaxProofMessageCount`,
+`init`-only, U + R in `VerifyProof` only, no overload and no interface member; O2 default 4096;
+O3 minor (next release ≥ 1.9.0), recorded under Security and Changed with the way back
+(`MaxProofMessageCount = int.MaxValue`); O4 `NetCryptoVersion` stays 1.8.0, entries under
+`[Unreleased]` only. D1–D8 approved as stated. The owner files the dataproofs-dotnet gap in that
+repository; the README may say such consumers get NetCrypto's default, without an issue number.
+Phase 2 in progress.
 
 ---
 

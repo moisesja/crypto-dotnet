@@ -166,6 +166,35 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void AddNetCrypto_ConfiguredBbsProviderRegisteredFirst_KeepsItsProofMessageLimit()
+    {
+        // Issue #56: the way a DI verifier sets MaxProofMessageCount, as the README shows it.
+        var configured = new DefaultBbsCryptoProvider { MaxProofMessageCount = 64 };
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IBbsCryptoProvider>(configured);
+        services.AddNetCrypto();
+
+        using var provider = services.BuildServiceProvider();
+
+        var resolved = provider.GetRequiredService<IBbsCryptoProvider>();
+        resolved.Should().BeSameAs(configured);
+        ((DefaultBbsCryptoProvider)resolved).MaxProofMessageCount.Should().Be(64);
+        provider.GetServices<IBbsCryptoProvider>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void AddNetCrypto_DefaultBbsProvider_HasTheDefaultProofMessageLimit()
+    {
+        using var provider = new ServiceCollection()
+            .AddNetCrypto()
+            .BuildServiceProvider();
+
+        provider.GetRequiredService<IBbsCryptoProvider>().Should().BeOfType<DefaultBbsCryptoProvider>()
+            .Which.MaxProofMessageCount.Should().Be(4096);
+    }
+
+    [Fact]
     public void AddNetCrypto_FakeCryptoProviderRegisteredFirst_OtherDefaultsStillRegistered()
     {
         var fake = Substitute.For<ICryptoProvider>();

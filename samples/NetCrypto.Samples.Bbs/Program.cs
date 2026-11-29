@@ -272,6 +272,29 @@ Check(bbs.VerifyProof(keyPair.PublicKey, mandatoryOnlyProof, noMessages, nothing
 Console.WriteLine("  A proof that reveals nothing vouches for the header, not for any message.");
 Console.WriteLine();
 
+// -------------------------------------------------------
+// 10. Proofs from the network — bound the work they can cost
+// -------------------------------------------------------
+// VerifyProof costs work for every message a proof covers (about 0.4 ms
+// each on a desktop core): the revealed ones, plus the hidden ones the
+// proof's LENGTH implies. Whoever sends the proof chooses both, so an
+// oversized proof could cost the verifier seconds before it fails.
+// MaxProofMessageCount caps that: a proof over more messages returns
+// false at once, without the native work. The default is 4096; a
+// verifier that accepts proofs from the network sets it to the largest
+// message count its credentials have. int.MaxValue removes the cap.
+Console.WriteLine("=== 10. Bounding the work of VerifyProof (MaxProofMessageCount) ===");
+Console.WriteLine($"  Default MaxProofMessageCount: {bbs.MaxProofMessageCount}");
+
+// The proof of section 6 covers three messages: two revealed, one hidden.
+var verifierForThree = new DefaultBbsCryptoProvider { MaxProofMessageCount = 3 };
+var verifierForTwo = new DefaultBbsCryptoProvider { MaxProofMessageCount = 2 };
+Check(verifierForThree.VerifyProof(keyPair.PublicKey, proof, revealedMessages, revealedIndices, nonce),
+    "a verifier that takes up to 3 messages accepts the 3-message proof");
+Check(!verifierForTwo.VerifyProof(keyPair.PublicKey, proof, revealedMessages, revealedIndices, nonce),
+    "a verifier that takes up to 2 messages returns false for it, as for any proof it will not accept");
+Console.WriteLine();
+
 if (interopOutput is not null)
 {
     // The same three shapes once more, with no header and no presentation

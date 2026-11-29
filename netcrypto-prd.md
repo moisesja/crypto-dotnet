@@ -183,8 +183,9 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      repeated index — a flag per message — and only while it is harmless if the claim is false:
      up to 1,048,576 messages (1 MiB), allocated when the first index passes its range check.
      Above that a sorted set tracks repeats, growing with the indices delivered; it has no hash
-     for chosen indices to collide in. (The raw provider still has no message-count limit of its
-     own; `CapableInMemoryKeyStore` does.)
+     for chosen indices to collide in. (`Sign`, `Verify` and `DeriveProof` on the raw provider
+     still have no message-count limit of their own; `CapableInMemoryKeyStore` has one for signing.
+     `VerifyProof` bounds the messages a proof covers, after these reads — change 9.)
    - **What a proof that reveals nothing shows — and the docs must say exactly this.** `true`
      from `VerifyProof` means the prover knew a valid signature under that public key over
      **that header** and some list of `L` messages, made for **that presentation header**. It
@@ -232,7 +233,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's — the first thing
      `from_bytes` does, so an invalid length costs no more than a short one; NetCrypto adds no
      managed duplicate, for the reasons given for the identity check. How long a valid-length proof
-     a verifier should accept is a separate question, issue #56. The other parsers of caller bytes
+     a verifier accepts is change 9 (issue #56). The other parsers of caller bytes
      behind the FFI were audited for the same leniency: signature, public key and secret key have
      exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
@@ -241,6 +242,48 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
+9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
+   number of messages the proof covers, `L = R + U` (draft-10 §3.5.4): `R`, the revealed indices,
+   and `U`, the hidden messages the proof's length implies (`272 + 32·U` bytes). zkryptium creates
+   one generator (a hash-to-curve) per message and does one scalar multiplication per message,
+   about 0.42 ms per message on an Apple M3 Max, for a valid proof and a rejected one alike. The
+   sender chooses both counts — in bbs-2023, `R` comes from the holder's reveal document — so
+   through 1.8.0 a 960 KB proof cost 12.6 s, and a 272-byte proof with 30,000 revealed messages
+   12.6 s, before `false`. The draft, zkryptium and `@digitalbazaar/bbs-signatures` set no limit.
+   Therefore:
+   - `DefaultBbsCryptoProvider.MaxProofMessageCount` (`int`, `get; init;`, default **4096**) is the
+     largest `L` that `VerifyProof` accepts. A proof with `R > MaxProofMessageCount`, or longer than
+     `272 + 32·(MaxProofMessageCount − R)` bytes, returns `false` without calling the native
+     library and without allocating anything sized from the proof. `R` is the count of
+     `revealedIndices`, as in the draft. A count of `revealedMessages` that differs makes zkryptium
+     reject the proof before it hashes a message.
+   - It caps the length; it does not check it. A proof of invalid length under the cap still
+     reaches zkryptium's own first check (change 8). The arithmetic is in `long`, so `int.MaxValue`
+     means no limit — the behavior through 1.8.0 — and cannot overflow.
+   - The check runs after every existing check, in the existing order: null checks, availability,
+     public-key length, each message read and null-checked, each index read and checked for
+     ascending order. It runs before either list is encoded. Every argument fault is reported as
+     before.
+   - The `init` accessor rejects a negative value with `ArgumentOutOfRangeException`
+     (`ParamName` `value`). `0` accepts only the 272-byte proof over no message.
+   - The default equals `CapableInMemoryKeyStore`'s cap on BBS signing (`MaxBbsMessageCount`), so
+     every proof derived from a signature that store can make verifies by default. The largest
+     W3C bbs-2023 test vector signs 23 messages; draft-10's fixtures sign 10. At 4096 one proof
+     still costs about 1.7 s of CPU, so a verifier that accepts proofs from the network sets it to
+     the largest message count its credentials have. A consumer that constructs the provider
+     itself — `bbs-2023` in dataproofs-dotnet does
+     ([moisesja/dataproofs-dotnet#75](https://github.com/moisesja/dataproofs-dotnet/issues/75)) —
+     gets the default.
+   - An over-limit proof returns `false` like a forged one (NFR-3: a verify-style method returns a
+     documented `false`), not an exception.
+   - **Not bounded: `Sign`, `Verify`, `DeriveProof`.** They cost the same per message, but there
+     the count is the `Count` of a list the caller built and can bound itself; in `VerifyProof`,
+     `U` is hidden in an opaque byte string. A general limit on the raw provider is issue #50's
+     question.
+   - **No interface member and no overload.** `IBbsCryptoProvider.VerifyProof` documents that an
+     implementation verifying proofs from untrusted senders should bound `L`. An overload taking
+     the expected total count was rejected: a bbs-2023 verifier does not know it, and change 7
+     records that `VerifyProof` needs no total-count argument.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -263,6 +306,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 - [ ] **Proven genuine against zkryptium 0.6.1.** With `Cargo.toml` and `Cargo.lock` restored to 0.6.1, the forged-proof, identity-key and identity-`A` `DeriveProof` tests fail at their assertions (the forgery verifies, a proof is returned) while the forger pins stay green.
 - [ ] **Revealed-index order (issue #51).** `VerifyProof` returns `true` for ascending indices and `false` for unsorted indices with messages in the same order (regression against zkryptium 0.9.0's pair sorting), for unsorted indices with messages in ascending order and for a repeated index (regressions against 0.6.1), and stops reading at the first index that is not above the previous one (two reads for a list out of order at its first pair); a `null` message is still reported as `ArgumentException` naming `messages` when the indices are out of order. Each fails with the check removed, on the zkryptium version it names.
 - [ ] **Proof length (issue #41).** For an ordinary proof (3 messages, reveal {0,2}), one revealing nothing over 3 messages, and the 272-byte proof over no message, the untouched proof verifies and the same proof with each of 1 to 31 bytes appended returns `false`, for a non-zero tail and for an all-zero one (a decoder that dropped only a zero remainder passes the non-zero cases). Proven genuine against zkryptium 0.6.1: with `Cargo.toml` and `Cargo.lock` restored to 0.6.1 (the loaded library's strings checked, and its hash to show which file the tests loaded), all 186 cases fail at the `false` assertion, and none at the check that the untouched proof verifies.
+- [ ] **Bounded proof verification (issue #56).** A valid proof verifies with `MaxProofMessageCount` equal to its message count and returns `false` one below it, for (L, revealed) ∈ {(3, {0,2}), (3, ∅), (3, {0,1,2}), (10, {3,7}), (1, {0})} — so a bound counting only `U`, or only `R`, fails one of them; the 272-byte proof over no message verifies at `0`; `int.MaxValue` and `int.MaxValue − 1` accept an ordinary proof. With the default limit, a proof padded to `U` = 10,002 (320 KB) and a 272-byte proof with 10,000 revealed messages each return `false` in under 250 ms, best of three after a warm-up (about 4.2 s each with the check removed); an over-limit proof of 32 KB or 320 KB allocates under 4 KiB of managed memory; beside an over-limit proof a `null` revealed message is still `ArgumentException` and a 95-byte key `ArgumentException(publicKey)`; with the native library absent an over-limit proof still throws `BbsUnavailableException`. The default is 4096 and equals `CapableInMemoryKeyStore.MaxBbsMessageCount`; negative values throw `ArgumentOutOfRangeException(value)`; a configured instance registered before `AddNetCrypto()` keeps its limit. Proven genuine: with the check removed the boundary and timing tests fail at their assertions; computed in `int`, the `int.MaxValue` test fails; checked before the list reads, the `null`-message test fails.
 - [ ] **Five release targets build against zkryptium 0.9.0** on the pinned toolchain (FR-21's targets), and the upgrade changes no pinned output: the §8.4.1 KeyGen fixture, `bbs-empty-shapes.json` and `tools/bbs-cross-check` all pass unchanged.
 
 ### FR-6 — Key generation

@@ -29,6 +29,14 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     private const int ProofScalarSize = 32;
     private const int ProofScalarSlack = 8;          // covers the 4 fixed scalars + margin
 
+    // The part of a proof that does not depend on the message count: three points and four
+    // scalars (draft-10 §4.2.4.5), so a proof over U hidden messages is 272 + 32·U bytes.
+    private const int ProofFixedLength = ProofPointOverhead + 4 * ProofScalarSize;   // 272
+
+    // Default for MaxProofMessageCount: the cap CapableInMemoryKeyStore puts on BBS signing
+    // (MaxBbsMessageCount), so a proof derived from any signature the store can make verifies.
+    internal const int DefaultMaxProofMessageCount = 4096;
+
     // First allocation of a list snapshot; it doubles from here as elements arrive.
     private const int InitialSnapshotCapacity = 16;
 
@@ -89,6 +97,49 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// <inheritdoc />
     public bool IsAvailable => NativeAvailable;
 
+    /// <summary>
+    /// The largest number of signed messages — revealed plus hidden — that a proof passed to
+    /// <see cref="VerifyProof"/> may cover. <see cref="VerifyProof"/> returns <c>false</c> for a
+    /// larger proof without calling the native library. Defaults to 4096.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Verifying a proof costs work in proportion to the number of messages it covers, about
+    /// 0.4 ms of CPU per message on a current desktop core: one generator (a hash-to-curve) and
+    /// one scalar multiplication each. That number is <c>R + U</c>: <c>R</c> revealed messages,
+    /// which the presentation supplies, and <c>U</c> hidden ones, which the proof's own length
+    /// gives (for <see cref="BbsCiphersuite.Bls12381Sha256"/> a proof is 272 bytes plus 32 for each
+    /// hidden message). The sender of a proof chooses both, so without a bound a 1 MB proof costs
+    /// the verifier about 12 s before it is rejected (issue #56). The draft sets no limit.
+    /// </para>
+    /// <para>
+    /// The default, 4096, is the cap <see cref="CapableInMemoryKeyStore"/> puts on BBS signing, so
+    /// every proof derived from a signature that store can make verifies; it still lets one proof
+    /// cost about 1.7 s. A verifier that accepts proofs from the network should set it to the
+    /// largest message count its credentials have. A proof over the limit returns <c>false</c>
+    /// exactly as a forged one does, so when a large legitimate proof fails, check this value.
+    /// <see cref="int.MaxValue"/> removes the bound (the behavior through 1.8.0).
+    /// </para>
+    /// <para>
+    /// The bound applies to <see cref="VerifyProof"/> only. <see cref="Sign"/>,
+    /// <see cref="Verify"/> and <see cref="DeriveProof"/> cost the same per message, but there the
+    /// count is the <c>Count</c> of a list the caller built and can bound itself.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
+    public int MaxProofMessageCount
+    {
+        get => _maxProofMessageCount;
+        init
+        {
+            // Validated here, in the accessor, not in an initializer (L11).
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _maxProofMessageCount = value;
+        }
+    }
+
+    private readonly int _maxProofMessageCount = DefaultMaxProofMessageCount;
+
     // ── Reading the caller's lists ──────────────────────────────────────────────────────────
     //
     // IReadOnlyList<T> is an interface the caller implements. Its Count, indexer and enumerator
@@ -120,8 +171,10 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     // What this does not do: bound the list. A list that really delivers its elements is copied
     // in full, growing costs about twice the final snapshot in transient allocation, and a Count
     // above Array.MaxLength that is honored for a billion reads ends in OutOfMemoryException at
-    // the last growth. This provider has no message-count limit; CapableInMemoryKeyStore has
-    // one, and is where an untrusted list belongs.
+    // the last growth. Sign, Verify and DeriveProof have no message-count limit;
+    // CapableInMemoryKeyStore has one, and is where an untrusted list to sign belongs.
+    // VerifyProof bounds the messages a proof covers (MaxProofMessageCount), but only after
+    // reading the lists, so that bound limits the native work, not these reads.
 
     /// <summary>Reads a caller list's <c>Count</c>, once. A negative count is a parameter fault.</summary>
     private static int ReadCount<T>(IReadOnlyList<T> list, string paramName)
@@ -412,11 +465,25 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // Messages first, then indices, as before: a null message is still reported whatever the
         // indices are. Indices that are not strictly ascending make the proof one that does not
         // verify (see ReadAscendingIndices); the native library is not called.
-        var encodedMessages = ZkryptiumNative.EncodeMessages(
-            ReadMessages(revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages))));
+        var messages = ReadMessages(revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)));
         var indices = ReadAscendingIndices(revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)));
         if (indices is null)
             return false;
+
+        // Bound the work (issue #56). Verification costs one generator and one scalar
+        // multiplication per message the proof covers: L = R + U (draft-10 §3.5.4), with R the
+        // revealed indices and U the hidden messages implied by the proof's length. The sender
+        // chooses both. A proof longer than the longest one MaxProofMessageCount allows for this
+        // R does not verify. This caps the length; it does not check it — a proof of invalid
+        // length under the cap is rejected by zkryptium's own first check (#41). In long, so
+        // MaxProofMessageCount = int.MaxValue is "no limit" rather than an overflow. Checked
+        // after the reads, so every argument fault is reported as before, and before anything is
+        // encoded.
+        if (indices.Length > MaxProofMessageCount
+            || proof.Length > ProofFixedLength + (long)ProofScalarSize * (MaxProofMessageCount - indices.Length))
+            return false;
+
+        var encodedMessages = ZkryptiumNative.EncodeMessages(messages);
         var encodedIndices = ZkryptiumNative.EncodeIndices(indices);
 
         var rc = ZkryptiumNative.bbs_proof_verify(
