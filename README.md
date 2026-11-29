@@ -315,6 +315,38 @@ so a verifier on those versions that compares, de-duplicates or caches proofs by
 example to detect replay — would see one proof under many encodings
 ([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
 
+**Proofs from the network: bound the work they can cost.** Verifying a proof costs work for every
+message it covers — about 0.4 ms of CPU per message on an Apple M3 Max core, whether the proof is
+valid or not. That count is the revealed messages plus the hidden ones the proof's length implies,
+and the sender chooses both. Through 1.8.0 a 1 MB proof cost about 12 s before `VerifyProof`
+returned `false`, and needed no key, signature or credential to send
+([#56](https://github.com/moisesja/crypto-dotnet/issues/56)).
+`DefaultBbsCryptoProvider.MaxProofMessageCount` caps it. A proof that covers more messages returns
+`false` at once, without the native work. The default is **4096**, the cap `CapableInMemoryKeyStore`
+puts on BBS signing, so every proof derived from a signature that store can make still verifies.
+The cap bounds one call, not the cost per byte: at the default, a proof of about 131 KB still costs
+about 1.7 s, the same per byte as before. So a verifier that accepts proofs from the network
+should set the cap to the largest message count its credentials have:
+
+```csharp
+var bbs = new DefaultBbsCryptoProvider { MaxProofMessageCount = 64 };
+
+// With dependency injection, register it before AddNetCrypto(), which only adds defaults:
+services.AddSingleton<IBbsCryptoProvider>(new DefaultBbsCryptoProvider { MaxProofMessageCount = 64 });
+services.AddNetCrypto();
+```
+
+- A proof over the cap returns `false`, as a forged one does. If a large legitimate proof fails,
+  check the cap. `int.MaxValue` removes it, which is the behavior through 1.8.0.
+- The cap limits the work per proof; it is not a rate limit. Bound request sizes and rates as well.
+- A library that constructs the provider itself gets the default. `bbs-2023` in dataproofs-dotnet
+  does today ([moisesja/dataproofs-dotnet#75](https://github.com/moisesja/dataproofs-dotnet/issues/75)
+  tracks letting its verifiers configure it).
+- `Sign`, `Verify` and `DeriveProof` are not capped. They cost the same per message, but there the
+  count is that of a list you built, so bound it yourself where the list comes from untrusted
+  input — for example a holder verifying a credential it received. Whether the raw provider gets a
+  general message limit is [#50](https://github.com/moisesja/crypto-dotnet/issues/50).
+
 ## Native BBS library and the supported "BBS-absent" mode
 
 BBS is the only non-managed primitive: the `zkryptium-ffi` Rust crate

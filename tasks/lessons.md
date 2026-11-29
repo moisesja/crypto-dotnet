@@ -676,3 +676,23 @@ explains a fix gets the same check as the fix.
 buffers are a blind spot") — proposed for a sentence there: "and so is never using them; when the
 bytes should not matter, test an all-zero fill and a varied non-zero one". See [[L3]], [[L19]],
 [[L23]].
+
+## L31 — A cap on one call is not a bound on cost: say which one the fix gives
+
+Issue #56 capped the messages a BBS proof may cover, so one `VerifyProof` call costs at most about
+1.7 s at the default instead of 12.6 s for a 960 KB proof. The CHANGELOG headline I wrote said "a
+proof's sender no longer chooses how long `VerifyProof` works". The adversarial pass showed that
+at the default, a 131 KB proof still costs 13 µs per byte, the same rate as before the fix, and
+fourteen of them kept fourteen cores busy. The body of the entry already said one proof "can
+still cost about 1.7 s"; the headline claimed more than the body. [[L19]] again: the sentence that
+announces a fix was written with the patch, before anything had attacked it.
+
+For a denial-of-service fix, a cap has three axes: the cost of one call, the cost per input byte,
+and the cost in aggregate. Each sentence should say which one it bounds. This fix bounds the
+first, leaves the second unchanged up to the cap, and leaves the third to rate limiting. The docs
+now say "bounds one call, not the cost per byte", with the figure.
+
+→ Rule: [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) ("Take the report
+skeptically in both directions") and [[L19]]. Neither says to state which axis a resource bound
+covers. Proposed for promotion to the skill's checklist: "for a resource bound, state per call /
+per byte / aggregate".

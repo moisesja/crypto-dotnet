@@ -1,1 +1,3 @@
 #nullable enable
+NetCrypto.DefaultBbsCryptoProvider.MaxProofMessageCount.get -> int
+NetCrypto.DefaultBbsCryptoProvider.MaxProofMessageCount.init -> void

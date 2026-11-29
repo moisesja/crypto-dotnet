@@ -254,6 +254,15 @@ public interface IBbsCryptoProvider
     /// proof can be solved from the public key alone; <see cref="DefaultBbsCryptoProvider"/>
     /// before 1.8.0 accepted such forgeries (issue #51).
     /// </para>
+    /// <para>
+    /// <b>The sender of a proof chooses how much work this call does.</b> Verification costs one
+    /// generator and one scalar multiplication for each message the proof covers: the revealed
+    /// ones, plus the hidden ones its length implies. An implementation that verifies proofs from
+    /// untrusted senders should bound that count. <see cref="DefaultBbsCryptoProvider"/> returns
+    /// <c>false</c>, without calling the native library, for a proof that covers more than
+    /// <see cref="DefaultBbsCryptoProvider.MaxProofMessageCount"/> messages (4096 by default;
+    /// issue #56).
+    /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
     /// <param name="proof">

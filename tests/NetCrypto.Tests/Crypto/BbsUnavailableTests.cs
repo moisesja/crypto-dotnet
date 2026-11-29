@@ -120,6 +120,19 @@ public class BbsUnavailableTests
     }
 
     [Fact]
+    public void VerifyProof_OverTheProofMessageLimit_WithoutNativeLibrary_ThrowsBbsUnavailableException()
+    {
+        // Issue #56: the bound on the messages a proof covers is checked after the availability
+        // check, so an oversized proof answers here as every other BBS call does.
+        var limited = new DefaultBbsCryptoProvider { MaxProofMessageCount = 1 };
+        var oversized = new byte[272 + 32 * 10];
+
+        var act = () => limited.VerifyProof(WellFormedPublicKey, oversized, OneMessage, RevealIndexZero, Nonce);
+
+        act.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Fact]
     public void NullLists_WithoutNativeLibrary_AreStillArgumentNullExceptions()
     {
         // Null checks are the only argument validation that runs before the availability check.

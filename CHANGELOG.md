@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **BBS: how long one `VerifyProof` call can work is now capped.** Verifying a proof
+  costs one generator (a hash-to-curve) and one scalar multiplication per message it covers. That
+  is the revealed messages plus the hidden ones its length implies, about 0.42 ms per message on
+  an Apple M3 Max core, and the sender chooses both. Through 1.8.0, `DefaultBbsCryptoProvider`
+  set no limit: a 960 KB proof took 12.6 s to reject, and so did a 272-byte proof presented with
+  30,000 revealed messages. Neither needed a key, signature or credential, so one network request
+  could tie up a verifier for seconds — for example a W3C `bbs-2023` verifier. `VerifyProof` now
+  returns `false` at once, without the native work, for a proof that covers more than
+  `MaxProofMessageCount` messages (4096 by default; see Added and Changed). The cap bounds one
+  call, not the cost per byte. At the default, one proof of about 131 KB still costs about 1.7 s,
+  the same per byte as before, and several such proofs cost several times that. So a verifier that
+  accepts proofs from the network should lower the cap to the largest message count its
+  credentials have, and limit request sizes and rates. (#56)
+
+### Added
+
+- **`DefaultBbsCryptoProvider.MaxProofMessageCount`** (`int`, `init`-only, default 4096): the
+  largest number of signed messages, revealed plus hidden, that a proof passed to `VerifyProof`
+  may cover. A negative value throws `ArgumentOutOfRangeException`. Set it when constructing the
+  provider, e.g. `new DefaultBbsCryptoProvider { MaxProofMessageCount = 64 }`, or register such an
+  instance before `AddNetCrypto()`. It bounds `VerifyProof` only: `Sign`, `Verify` and
+  `DeriveProof` work on lists the caller built and can bound itself. `IBbsCryptoProvider` is
+  unchanged. (#56)
+
+### Changed
+
+- **BBS: by default, `VerifyProof` returns `false` for a proof over more than 4096 messages,**
+  valid or not. Through 1.8.0 such a proof verified. 4096 is the cap `CapableInMemoryKeyStore`
+  already puts on BBS signing, so every proof derived from a signature that store can make still
+  verifies; draft-10's fixtures sign 10 messages and the largest W3C `bbs-2023` test vector signs
+  23. To restore the old behavior, construct the provider with
+  `MaxProofMessageCount = int.MaxValue`. Every argument fault is reported as before: the limit is
+  checked after the existing checks, in their existing order. (#56)
+
 ## [1.8.0] - 2026-11-28
 
 ### Security
