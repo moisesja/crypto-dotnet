@@ -256,7 +256,12 @@ public interface IBbsCryptoProvider
     /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
-    /// <param name="proof">The proof bytes produced by <see cref="DeriveProof"/>.</param>
+    /// <param name="proof">
+    /// The proof bytes produced by <see cref="DeriveProof"/>. For
+    /// <see cref="BbsCiphersuite.Bls12381Sha256"/> a proof of any length other than 272 bytes plus a
+    /// whole number of 32-byte scalars does not verify (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.5),
+    /// including a valid proof with bytes appended.
+    /// </param>
     /// <param name="revealedMessages">
     /// Only the disclosed messages, in the same order as <paramref name="revealedIndices"/> — that
     /// is, in ascending order of index; empty for a proof that discloses none.
