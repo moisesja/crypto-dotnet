@@ -324,7 +324,8 @@ returned `false`, and needed no key, signature or credential to send
 `DefaultBbsCryptoProvider.MaxProofMessageCount` caps it. A proof that covers more messages returns
 `false` at once, without the native work. The default is **4096**, the cap `CapableInMemoryKeyStore`
 puts on BBS signing, so every proof derived from a signature that store can make still verifies.
-That still lets one proof cost about 1.7 s, so a verifier that accepts proofs from the network
+The cap bounds one call, not the cost per byte: at the default, a proof of about 131 KB still costs
+about 1.7 s, the same per byte as before. So a verifier that accepts proofs from the network
 should set the cap to the largest message count its credentials have:
 
 ```csharp
@@ -343,7 +344,8 @@ services.AddNetCrypto();
   tracks letting its verifiers configure it).
 - `Sign`, `Verify` and `DeriveProof` are not capped. They cost the same per message, but there the
   count is that of a list you built, so bound it yourself where the list comes from untrusted
-  input.
+  input — for example a holder verifying a credential it received. Whether the raw provider gets a
+  general message limit is [#50](https://github.com/moisesja/crypto-dotnet/issues/50).
 
 ## Native BBS library and the supported "BBS-absent" mode
 

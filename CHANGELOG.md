@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **BBS: a proof's sender no longer chooses how long `VerifyProof` works.** Verifying a proof
+- **BBS: how long one `VerifyProof` call can work is now capped.** Verifying a proof
   costs one generator (a hash-to-curve) and one scalar multiplication per message it covers. That
   is the revealed messages plus the hidden ones its length implies, about 0.42 ms per message on
   an Apple M3 Max core, and the sender chooses both. Through 1.8.0, `DefaultBbsCryptoProvider`
@@ -17,9 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   30,000 revealed messages. Neither needed a key, signature or credential, so one network request
   could tie up a verifier for seconds — for example a W3C `bbs-2023` verifier. `VerifyProof` now
   returns `false` at once, without the native work, for a proof that covers more than
-  `MaxProofMessageCount` messages (4096 by default; see Added and Changed). At the default, one
-  proof can still cost about 1.7 s, so a verifier that accepts proofs from the network should
-  lower it to the largest message count its credentials have. (#56)
+  `MaxProofMessageCount` messages (4096 by default; see Added and Changed). The cap bounds one
+  call, not the cost per byte. At the default, one proof of about 131 KB still costs about 1.7 s,
+  the same per byte as before, and several such proofs cost several times that. So a verifier that
+  accepts proofs from the network should lower the cap to the largest message count its
+  credentials have, and limit request sizes and rates. (#56)
 
 ### Added
 

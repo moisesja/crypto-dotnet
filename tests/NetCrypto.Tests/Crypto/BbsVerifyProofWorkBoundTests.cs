@@ -23,8 +23,9 @@ namespace NetCrypto.Tests.Crypto;
 /// <para>
 /// The timing tests show the bound comes before the native work. Without it, the same calls take
 /// about 4.2 s each on an Apple M3 Max (about 0.42 ms per message). With it, they take
-/// microseconds. The assertion is 250 ms, best of three after one unmeasured warm-up call, a
-/// margin of over ×16 on the failing side and over ×10⁴ on the passing side. These tests show the
+/// well under a millisecond (about 0.1 ms for 10,000 revealed messages, most of it reading the
+/// lists). The assertion is 250 ms, best of three after one unmeasured warm-up call, a margin of
+/// over ×16 on the failing side and over ×10³ on the passing side. These tests show the
 /// rejection does not wait for the native work. They do not show that the native library is never
 /// called.
 /// </para>

@@ -188,7 +188,8 @@ services.AddSingleton<IBbsCryptoProvider>(new DefaultBbsCryptoProvider { MaxProo
   would need a seam in `ZkryptiumNative` used only by tests (L18: reshape or don't). With the bound,
   the rejection is microseconds; without it, the same call takes over 4 s. The test asserts under
   250 ms, best of three, which is a ×16 margin on the failing side (more on slower CI machines) and
-  over ×10⁴ on the passing side. Determinism comes from a second test that needs no clock (T1).
+  over ×10³ on the passing side (corrected from ×10⁴ after the adversarial pass measured 82–88 µs for
+  10,000 revealed messages). Determinism comes from a second test that needs no clock (T1).
 - **D8. The default is a literal 4096 with a comment tying it to the store's cap, and a test
   asserts the two are equal.** *Rejected:* referencing `CapableInMemoryKeyStore.MaxBbsMessageCount`
   from the provider, which couples the raw provider to the store.
@@ -233,64 +234,64 @@ services.AddSingleton<IBbsCryptoProvider>(new DefaultBbsCryptoProvider { MaxProo
 
 ## 5. Implementation checklist (Phase 2, after approval)
 
-- [ ] `src/NetCrypto/DefaultBbsCryptoProvider.cs`: `MaxProofMessageCount` (`get; init;`, default
+- [x] `src/NetCrypto/DefaultBbsCryptoProvider.cs`: `MaxProofMessageCount` (`get; init;`, default
       4096, `init` validates ≥ 0) with XML docs; `ProofFixedLength` constant; the check in
       `VerifyProof` after `ReadAscendingIndices` and before both encodings; `VerifyProof` gets its
       own `<remarks>` on top of `<inheritdoc/>` stating the bound; rewrite the "This provider has no
       message-count limit" sentence in the list-reading comment block.
-- [ ] `src/NetCrypto/ICryptoProvider.cs`: `IBbsCryptoProvider.VerifyProof` remark ("the proof's
+- [x] `src/NetCrypto/ICryptoProvider.cs`: `IBbsCryptoProvider.VerifyProof` remark ("the proof's
       length and the revealed count set the verifier's work; bound them for untrusted senders;
       `DefaultBbsCryptoProvider` does with `MaxProofMessageCount`").
-- [ ] `src/NetCrypto/PublicAPI.Unshipped.txt`: `MaxProofMessageCount.get` and `.init`.
-- [ ] Tests (new `tests/NetCrypto.Tests/Crypto/BbsVerifyProofWorkBoundTests.cs`, `NativeFFI`
+- [x] `src/NetCrypto/PublicAPI.Unshipped.txt`: `MaxProofMessageCount.get` and `.init`.
+- [x] Tests (new `tests/NetCrypto.Tests/Crypto/BbsVerifyProofWorkBoundTests.cs`, `NativeFFI`
       unless noted):
-  - [ ] **T1 Boundary, no clock.** For three valid proofs over L = 3 (reveal {0,2}: U=1, R=2;
+  - [x] **T1 Boundary, no clock.** For three valid proofs over L = 3 (reveal {0,2}: U=1, R=2;
         reveal none: U=3, R=0; reveal all: U=0, R=3), `MaxProofMessageCount = 3` verifies and
         `= 2` returns `false`. The reveal-all case kills a check that counts U only; reveal-none
         kills one that counts R only. Plus the 272-byte proof over 0 messages: `= 0` verifies.
-  - [ ] **T2 No overflow at the top.** `MaxProofMessageCount = int.MaxValue`: the ordinary proof
+  - [x] **T2 No overflow at the top.** `MaxProofMessageCount = int.MaxValue`: the ordinary proof
         verifies (an `int` product `32 * (int.MaxValue − R)` would wrap and reject it).
-  - [ ] **T3 Constant time, default provider.** (a) A 320 KB proof (the 336-byte proof padded to
+  - [x] **T3 Constant time, default provider.** (a) A 320 KB proof (the 336-byte proof padded to
         U = 10,002, R = 1) and (b) a 272-byte proof with R = 10,000 revealed messages are each
         rejected (`false`) in under 250 ms, best of three, after one unmeasured warm-up call.
         Without the check each takes about 4.2 s here.
-  - [ ] **T4 Allocation does not follow the proof.** With `MaxProofMessageCount = 10`, rejecting an
+  - [x] **T4 Allocation does not follow the proof.** With `MaxProofMessageCount = 10`, rejecting an
         over-limit proof of 33 KB and one of 320 KB allocates the same managed bytes (within 1 KiB),
         and under 4 KiB. This pins the claim against a managed copy or parse of the proof. It is
         not the revert proof: without the check, managed allocation is also small, because
         zkryptium's allocations are native.
-  - [ ] **T5 Fault order kept.** Beside an over-limit proof, a `null` revealed message is still
+  - [x] **T5 Fault order kept.** Beside an over-limit proof, a `null` revealed message is still
         `ArgumentException` (`ParamName` `messages`, as today; #43 owns the name), a 95-byte public
         key is still `ArgumentException("publicKey")`, and unsorted indices are still `false`.
-  - [ ] **T6 Default and relation.** `new DefaultBbsCryptoProvider().MaxProofMessageCount == 4096`
+  - [x] **T6 Default and relation.** `new DefaultBbsCryptoProvider().MaxProofMessageCount == 4096`
         `== CapableInMemoryKeyStore.MaxBbsMessageCount`. A negative value throws
         `ArgumentOutOfRangeException` naming `value`. 0 and `int.MaxValue` are accepted. This test
         runs on all legs; it makes no native call.
-  - [ ] **T7 BBS-absent (`BbsAbsent` category, in `BbsUnavailableTests`).** A provider with
+  - [x] **T7 BBS-absent (`BbsAbsent` category, in `BbsUnavailableTests`).** A provider with
         `MaxProofMessageCount = 1` is constructible, and `VerifyProof` with an over-limit proof
         throws `BbsUnavailableException`: availability is still checked first.
-  - [ ] Existing DI tests still resolve `DefaultBbsCryptoProvider`; add one asserting a
+  - [x] Existing DI tests still resolve `DefaultBbsCryptoProvider`; add one asserting a
         pre-registered configured instance survives `AddNetCrypto()` with its limit.
-- [ ] **Revert proof:** delete the check → T1 (the `= 2` cases) fails at the `false` assertion and
+- [x] **Revert proof:** delete the check → T1 (the `= 2` cases) fails at the `false` assertion and
       T3 at the elapsed-time assertion; T2 fails with the `long` cast removed; T5 fails with the
       check moved above the list reads. Restore; record each in the Review.
-- [ ] `samples/NetCrypto.Samples.Bbs/Program.cs`: a short step that sets `MaxProofMessageCount` and
+- [x] `samples/NetCrypto.Samples.Bbs/Program.cs`: a short step that sets `MaxProofMessageCount` and
       shows a proof over more messages returning `false` (FR-17 coverage, BBS-absent path intact).
-- [ ] `netcrypto-prd.md` FR-5: new **change 9 "Bound the work of `VerifyProof`" (issue #56)**,
+- [x] `netcrypto-prd.md` FR-5: new **change 9 "Bound the work of `VerifyProof`" (issue #56)**,
       with an AC for T1–T7; edit change 7's "(The raw provider still has no message-count limit of
       its own; `CapableInMemoryKeyStore` does.)" to scope it to `Sign`/`Verify`/`DeriveProof`;
       replace change 8's "How long a valid-length proof a verifier should accept is a separate
       question, issue #56" with a pointer to change 9.
-- [ ] `README.md` "BBS verification": a paragraph "**Proofs from the network: bound the work**"
+- [x] `README.md` "BBS verification": a paragraph "**Proofs from the network: bound the work**"
       covering the cost per message, the default and what it costs, how to lower or raise it
       (including the DI line), that `false` is also returned for an over-limit legitimate proof,
       and that request size and rate limits are still needed.
-- [ ] `CHANGELOG.md` `[Unreleased]`: Security, Added, Changed (per O3/O4 as decided).
-- [ ] Gates: `adversarial-pass` (fresh blocking subagent, time-boxed, attacks below);
+- [x] `CHANGELOG.md` `[Unreleased]`: Security, Added, Changed (per O3/O4 as decided).
+- [x] Gates: `adversarial-pass` (fresh blocking subagent, time-boxed, attacks below);
       `input-validation-sweep` over the new `init` accessor and `VerifyProof`; native build and
       `cargo test`; `dotnet build -warnaserror`; suite with native present and BBS-absent; all
       samples; API coverage check.
-- [ ] Review section filled in.
+- [x] Review section filled in.
 
 **Adversarial attacks to brief (in order, about 40 minutes, no more than 60):** (1) get the native
 call to run past the bound: lengths around `272 + 32·(Max − R)`, unaligned lengths, R = Max,
@@ -323,4 +324,107 @@ order and exception types against `main`; (6) timing-test flakiness under load.
 
 ## Review
 
-(Phase 2.)
+Phase 2, on macOS arm64 (Apple M3 Max), .NET 10, Release. Scratch files under
+`/private/tmp/claude-501/-Users-moises-Projects-crypto-dotnet/02692e24-c025-475d-b8f9-26345564ef9d/scratchpad/`
+(`issue56-*`).
+
+### What was built (deviations from §5: none in scope)
+
+- `DefaultBbsCryptoProvider.MaxProofMessageCount` (`get; init;`, default
+  `DefaultMaxProofMessageCount = 4096`, `init` rejects negatives with
+  `ArgumentOutOfRangeException(value)`; explicit `readonly` backing field, validated in the
+  accessor, L11). `ProofFixedLength = 272`. In `VerifyProof`, after `ReadAscendingIndices` and
+  before `EncodeMessages`/`EncodeIndices`:
+  `indices.Length > Max || proof.Length > 272 + (long)32 * (Max − indices.Length)` → `false`.
+  `EncodeMessages` moved below the check (D3).
+- The `<remarks>` on the implementation's `VerifyProof` were **not** added: an explicit
+  `<remarks>` beside `<inheritdoc/>` replaces the interface's remarks. The interface's
+  `VerifyProof` remarks carry the paragraph instead, naming `DefaultBbsCryptoProvider.MaxProofMessageCount`.
+- Tests: `tests/NetCrypto.Tests/Crypto/BbsVerifyProofWorkBoundTests.cs` (T1–T5; T6 in the
+  category-free `BbsProofMessageLimitSettingTests` in the same file), T7 in `BbsUnavailableTests`,
+  two DI tests in `ServiceCollectionExtensionsTests`.
+- Sample section 10, samples README, README "Proofs from the network" paragraph, FR-5 change 9
+  plus AC, rescoped sentences in changes 7 and 8, CHANGELOG `[Unreleased]` (Security, Added,
+  Changed), `PublicAPI.Unshipped.txt`.
+
+### Commands and results
+
+| Step (as `build.yml`) | Result |
+|---|---|
+| `cargo build --release --locked`; `cargo test --release --locked` | ok; 3 passed |
+| `dotnet build NetCrypto.sln -c Release -warnaserror` | 0 warnings, 0 errors |
+| `dotnet test … --filter "Category!=BbsAbsent"` (native present) | 1741 + 21 passed, 0 failed |
+| every `samples/*/` | all 11 exit 0; Bbs section 10 prints `[ok]` twice |
+| `tools/ApiCoverageCheck -- samples` | "API coverage OK" |
+| BBS-absent: `git archive HEAD` → scratch, `git init` + remote (SourceLink), no native build, `-warnaserror` build | 0/0; no `libzkryptium_ffi*` in any output |
+| BBS-absent: `dotnet test … --filter "Category!=NativeFFI"` | 1361 + 21 passed, 0 failed (incl. T6, T7, both DI tests) |
+| BBS-absent: Bbs sample | exit 0 via the unavailable path |
+
+Bounded rejection on the built head (`issue56-repro`, section `bounded`): over-limit proofs of
+320 KB and 960 KB return `false` in 0.4–0.5 µs with 184 B of managed allocation; a 272-byte proof
+with 30,000 revealed messages in 301 µs (the list reads); an honest 336-byte proof still verifies
+(4.7 ms).
+
+### Regression tests proven genuine (revert, run, restore)
+
+| Revert | Result |
+|---|---|
+| R1: delete the check | T1: all 5 boundary cases fail at `Verify(Limited(messageCount - 1), p) … to be False … but found True`; T3: both timing tests fail at the budget (4154 ms, 4158 ms vs 250). T2, T4, T5 pass (expected). |
+| R2: drop the `(long)` cast | only `NoLimit_DoesNotOverflow` fails: `Verify(Limited(int.MaxValue), p) to be True, but found False` |
+| R3: move the check above the list reads | only `BesideAnOversizedProof_ANullRevealedMessage_IsStillAnArgumentFault` fails: no exception thrown |
+| R4 (extra, BBS-absent copy): a length cap before `EnsureNativeAvailable` | T7 fails: `Expected a BbsUnavailableException … but no exception was thrown` |
+
+Each source file was restored from a saved copy and compared with `cmp`. T4 (allocation) is not
+revert-proven and says so in its comment: zkryptium's allocations are native.
+
+### Input-validation sweep (NFR-3)
+
+- `MaxProofMessageCount.init`: (a) not applicable (value type); (b) `-1`, `int.MinValue` →
+  `ArgumentOutOfRangeException` with `ParamName == "value"` (T6); (c) `0` (accepts only the
+  272-byte proof over no message, T1), `int.MaxValue` and `int.MaxValue − 1` (no overflow, T2).
+- `VerifyProof`, new path: (a) null proof/lists unchanged (`ArgumentNullException` first); empty
+  proof → under any cap → zkryptium `false`; (b) oversized proof → `false`, no exception; (c) a
+  valid proof one message over the cap → `false` (T1). `Max − indices.Length` cannot overflow (the
+  first clause short-circuits when `indices.Length > Max`, both non-negative); the product is
+  `long`. No new exception type can escape. The adversarial pass's 68-row matrix (below) shows every
+  existing fault identical to `main`.
+
+### Adversarial pass (fresh blocking subagent, ~75 min; `scratchpad/issue56-adv1/`)
+
+No bypass. Every input over the bound returned `false` in ≤ 0.05 ms (Max ∈ {0, 1, 64, 4096} ×
+R ∈ {0, 1, Max/2, Max, Max+1} × length offsets −all…+320000). Lying lists: `Count` and elements
+read once, the bound and encoder see one snapshot (a `Count` that answers 1 then 100k returned in
+2.9 ms). DI and a 14-thread shared instance (4,000 mixed calls): no wrong result. Faults: 68-row
+matrix on `main` and the fix, byte-identical outputs. Timing class under 42 `yes` processes on 14
+cores: 5/5 passes. Mutants: check removed (7 fail), `int` arithmetic (1), check before reads (1),
+`>=` for `>` (6).
+
+Findings and what was done:
+
+- **F1 (medium, claim).** At the default, an at-cap proof (R = 1, U = 4095, 131 KB) costs 1,709 ms,
+  13 µs per proof byte, the same rate as before; several such proofs cost several times that. The
+  cap bounds one call, not the cost per byte. *Done:* the CHANGELOG Security headline ("a proof's
+  sender no longer chooses how long `VerifyProof` works") was false at the default and now reads
+  "how long one `VerifyProof` call can work is now capped"; the CHANGELOG, README and FR-5 say
+  "bounds one call, not the cost per byte" with the 131 KB / 1.7 s figure, and tell network
+  verifiers to lower the cap and limit request size and rate. The default (4096) is the owner's O2
+  and is unchanged; the pass's suggestion of a lower verify default is reported to the owner.
+- **F2 (low, scope).** `Verify` is uncapped (20,000 empty messages: 8.3 s). Approved scope (D4).
+  *Done:* the README bullet now names a holder verifying a received credential as untrusted input
+  and points to #50.
+- **F3 (nit, false test remark).** "over ×10⁴ on the passing side": the revealed-messages test
+  measures 82–88 µs. *Done:* now "over ×10³", with the figure.
+- **F4 (survivors, listed, not chased).** M4 drop the `indices.Length > Max` clause: same cost (the
+  length clause then admits at most 240 bytes, which zkryptium rejects in ~0.17 ms). M5 count R
+  from `revealedMessages`: same cost (zkryptium compares the counts before hashing). M6 encode
+  messages before the check: harmless (sized from messages, not the proof); FR-5's "before either
+  list is encoded" is a description of the code that no test pins.
+- **F5 (contrived).** `MaxProofMessageCount` read twice in the condition; only a reflection write to
+  a live instance's `readonly` field could differ between reads, and every interleaving fails
+  closed. Not changed.
+- **F6 (pre-existing, #50).** `EncodeMessages`'s unchecked sum (> 2 GiB of messages): with an
+  over-limit proof the call now returns `false` before encoding instead of throwing. Not reached at
+  runtime.
+
+Not reached by the pass: the full suite under load, the absent leg (run here instead, above), the
+2 GiB overflow.

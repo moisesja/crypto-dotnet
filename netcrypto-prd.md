@@ -268,9 +268,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      (`ParamName` `value`). `0` accepts only the 272-byte proof over no message.
    - The default equals `CapableInMemoryKeyStore`'s cap on BBS signing (`MaxBbsMessageCount`), so
      every proof derived from a signature that store can make verifies by default. The largest
-     W3C bbs-2023 test vector signs 23 messages; draft-10's fixtures sign 10. At 4096 one proof
-     still costs about 1.7 s of CPU, so a verifier that accepts proofs from the network sets it to
-     the largest message count its credentials have. A consumer that constructs the provider
+     W3C bbs-2023 test vector signs 23 messages; draft-10's fixtures sign 10. The cap bounds one
+     call, not the cost per byte: at 4096 one proof of about 131 KB still costs about 1.7 s of CPU,
+     the same per byte as before. So a verifier that accepts proofs from the network sets the cap
+     to the largest message count its credentials have, and limits request sizes and rates. A consumer that constructs the provider
      itself — `bbs-2023` in dataproofs-dotnet does
      ([moisesja/dataproofs-dotnet#75](https://github.com/moisesja/dataproofs-dotnet/issues/75)) —
      gets the default.
