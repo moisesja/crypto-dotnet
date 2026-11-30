@@ -21,7 +21,14 @@ namespace NetCrypto;
 /// encoding with the infinity flag must be all zeros otherwise; each coordinate must be below p;
 /// and the point must satisfy the curve equation. It does <em>not</em> reject the identity or a
 /// point outside the subgroup (except G1 points with x = 0, which blst refuses as not in the
-/// group), so those two checks follow it. A rejected key costs no more than a valid one.
+/// group), so those two checks follow it. Checking a rejected key costs no more than checking a
+/// valid one.
+/// </para>
+/// <para>
+/// The decoder is handed a private stack copy of the key, never the caller's memory. Nethermind
+/// reads the flag byte in managed code to choose how many bytes blst may read, and blst reads it
+/// again; a caller's buffer that changed in between (another thread writing to it) would otherwise
+/// make blst read past its end (adversarial pass, issue #54).
 /// </para>
 /// </remarks>
 internal static class BlsPublicKeyValidator
@@ -52,8 +59,14 @@ internal static class BlsPublicKeyValidator
         if (publicKey.Length != G1Length)
             return $"must be {G1Length} bytes, got {publicKey.Length}";
 
+        // Decode a private copy, never the caller's memory: Nethermind reads the flag byte in
+        // managed code to decide how many bytes blst may read, and blst then reads it again. If
+        // the caller's buffer changed in between, blst would read past its end.
+        Span<byte> snapshot = stackalloc byte[G1Length];
+        publicKey.CopyTo(snapshot);
+
         var point = new Bls.P1Affine();
-        if (!point.TryDecode(publicKey, out var error))
+        if (!point.TryDecode(snapshot, out var error))
             return DecodeProblem(error);
         if (point.IsInf())
             return IdentityProblem;
@@ -67,8 +80,14 @@ internal static class BlsPublicKeyValidator
         if (publicKey.Length != G2Length)
             return $"must be {G2Length} bytes, got {publicKey.Length}";
 
+        // Decode a private copy, never the caller's memory: Nethermind reads the flag byte in
+        // managed code to decide how many bytes blst may read, and blst then reads it again. If
+        // the caller's buffer changed in between, blst would read past its end.
+        Span<byte> snapshot = stackalloc byte[G2Length];
+        publicKey.CopyTo(snapshot);
+
         var point = new Bls.P2Affine();
-        if (!point.TryDecode(publicKey, out var error))
+        if (!point.TryDecode(snapshot, out var error))
             return DecodeProblem(error);
         if (point.IsInf())
             return IdentityProblem;

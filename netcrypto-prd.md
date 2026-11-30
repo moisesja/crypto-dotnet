@@ -330,7 +330,9 @@ Migrate `DefaultKeyGenerator` verbatim: `Generate`/`FromPrivateKey`/`FromPublicK
   flag clear; flags 0x20/0x60/0xE0; infinity flag with any other bit set; a coordinate ≥ p) refused, each with
   a zero fill and a varied fill where both apply. "Off the curve" and "outside the subgroup" are re-checked
   without the validator: `BigInteger` arithmetic for whether x³ + b is a square, and `[r]·P ≠ O` with blst's
-  generic scalar multiplication. Object initializers of `PublicKeyReference`, `KeyPair` and `StoredKeyInfo`
+  generic scalar multiplication. blst decodes a private copy of the key, never the caller's memory: a caller
+  buffer that changes during the call cannot make it read past the key (regression test races the
+  compression flag). Object initializers of `PublicKeyReference`, `KeyPair` and `StoredKeyInfo`
   remain unvalidated data carriers; other unvalidated import and conversion paths are #59 (NetCrypto),
   dataproofs-dotnet#76 and net-did#152.
 

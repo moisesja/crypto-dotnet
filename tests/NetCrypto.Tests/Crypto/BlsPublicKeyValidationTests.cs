@@ -462,6 +462,71 @@ public class BlsPublicKeyValidationTests
         failures.Should().Be(0);
     }
 
+    /// <summary>
+    /// Adversarial pass, round 1: the decoder read the caller's memory in place, and Nethermind
+    /// reads the flag byte in managed code to choose how many bytes blst may read before blst
+    /// reads it again. A writer racing byte 0 made blst read 48 (G1) or 96 (G2) bytes past the
+    /// key, and past the array when it ended at a guard page (SIGBUS). The validator now decodes a
+    /// private copy.
+    /// </summary>
+    /// <remarks>
+    /// The key is a slice of a larger array whose next bytes are an off-curve y, and a background
+    /// thread toggles the compression flag (BP1: 0x97 ↔ 0x17; the §8.4.1 key: 0xA8 ↔ 0x08). Read
+    /// within the slice, either value gives "valid" or "not the canonical compressed encoding"; only
+    /// a decoder that read past the slice, taking it as an uncompressed point with that y, can answer
+    /// "not a point on the curve". The fixed code can never produce that answer, so this test
+    /// cannot fail spuriously; on a regression it fails as soon as the race is hit, which the
+    /// pre-fix code did within a few thousand calls on the machine it was written on.
+    /// </remarks>
+    [Theory]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public void Validator_CallerBufferChangingDuringDecode_IsNeverReadPastTheKey(KeyType keyType)
+    {
+        var key = Hex(keyType == KeyType.Bls12381G1 ? Bp1 : PublicKey841);
+        var length = key.Length;
+        var buffer = new byte[2 * length];
+        key.CopyTo(buffer, 0);
+        buffer.AsSpan(length).Fill(0x01); // y = 0x0101…01: below p, off the curve for this x
+        byte compressed = key[0], uncompressed = (byte)(key[0] & 0x1F);
+
+        var stop = 0;
+        var writer = new Thread(() =>
+        {
+            while (Volatile.Read(ref stop) == 0)
+            {
+                buffer[0] = uncompressed;
+                buffer[0] = compressed;
+            }
+        }) { IsBackground = true };
+        writer.Start();
+
+        string? overRead = null;
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (overRead is null && DateTime.UtcNow < deadline)
+            {
+                for (var i = 0; i < 256; i++)
+                {
+                    var problem = BlsPublicKeyValidator.Problem(keyType, buffer.AsSpan(0, length));
+                    if (problem is not null && problem.Contains("not a point on the curve", StringComparison.Ordinal))
+                    {
+                        overRead = problem;
+                        break;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref stop, 1);
+            writer.Join(TimeSpan.FromSeconds(5)).Should().BeTrue("the writer thread stops");
+        }
+
+        overRead.Should().BeNull("the decoder must only ever see the key's own bytes");
+    }
+
     // ── The vectors are what they are claimed to be (no use of the validator under test) ──
 
     /// <summary>Whether x³ + 4 is a square in GF(p) (E1: y² = x³ + 4).</summary>

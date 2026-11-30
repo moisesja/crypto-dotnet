@@ -23,9 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepts proofs from the network should lower the cap to the largest message count its
   credentials have, and limit request sizes and rates. (#56)
 - **BLS12-381: an imported public key is now checked to be one.** Through 1.8.0,
-  `IKeyGenerator.FromPublicKey` returned a reference, and `KeyTypeExtensions.IsValidEcPoint`
-  returned `true`, for any 48 bytes given as a `Bls12381G1` key or 96 bytes as a `Bls12381G2` key.
-  `JwkConverter.ExtractPublicKey` returned the `x` of a BLS JWK whatever its length or content.
+  `IKeyGenerator.FromPublicKey` returned a reference for any 48 bytes given as a `Bls12381G1` key
+  or 96 bytes as a `Bls12381G2` key. `KeyTypeExtensions.IsValidEcPoint` returned `true` for any
+  bytes given as either type, of any length, and for `null`. `JwkConverter.ExtractPublicKey`
+  returned the `x` of a BLS JWK whatever its length or content.
   That included the identity (`0xC0` followed by zeros), which is the public key of the zero secret
   key, under which anyone can sign, as well as points off the curve or outside the prime-order
   subgroup. All three now accept only what draft-10 §4.2.4.6 (`octets_to_pubkey`) and
@@ -69,9 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with any other bit set, a coordinate ≥ p). For `IsValidEcPoint` and `ExtractPublicKey`, a wrong
   length is refused too. Every key NetCrypto generates or derives, and every published key tried,
   is accepted unchanged. The check runs in blst (Nethermind.Crypto.Bls), with or without the
-  native BBS library, and costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core;
-  a rejected key costs no more. A `PublicKeyReference` built with an object initializer is still
-  not checked. (#54)
+  native BBS library, and costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core.
+  Checking a rejected key costs no more than checking a valid one, and `FromPublicKey` and
+  `ExtractPublicKey` add about 2 µs to throw. A `PublicKeyReference` built with an object
+  initializer is still not checked. (#54)
 
 ## [1.8.0] - 2026-11-28
 

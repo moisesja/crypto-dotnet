@@ -130,13 +130,16 @@ public static class KeyTypeExtensions
     /// <item><description>Ed25519 and X25519: always <c>true</c> (validation is
     /// length-only).</description></item>
     /// </list>
-    /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types.
+    /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types. For the BLS12-381
+    /// types the check runs in the native blst library that Nethermind.Crypto.Bls ships; if the
+    /// runtime cannot load it (a platform that package does not support), the load failure is
+    /// thrown rather than reported as <c>false</c>.
     /// </remarks>
     public static bool IsValidEcPoint(this KeyType keyType, byte[] rawKey)
     {
-        // Outside the catch-all below: a BLS check never throws on any input, so anything it does
-        // throw (a missing native blst library on an unsupported platform) is an environment
-        // fault, and must not be reported as "this key is invalid".
+        // Outside the catch-all below: the BLS check answers for every input, and the only thing
+        // it can throw is the runtime failing to load blst (an unsupported platform). That is an
+        // environment fault and must not be reported as "this key is invalid".
         if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
             return rawKey is not null && BlsPublicKeyValidator.Problem(keyType, rawKey) is null;
 
