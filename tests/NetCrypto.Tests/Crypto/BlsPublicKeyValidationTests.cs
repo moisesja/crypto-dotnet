@@ -475,8 +475,10 @@ public class BlsPublicKeyValidationTests
     /// within the slice, either value gives "valid" or "not the canonical compressed encoding"; only
     /// a decoder that read past the slice, taking it as an uncompressed point with that y, can answer
     /// "not a point on the curve". The fixed code can never produce that answer, so this test
-    /// cannot fail spuriously; on a regression it fails as soon as the race is hit, which the
-    /// pre-fix code did within a few thousand calls on the machine it was written on.
+    /// cannot fail spuriously. It detects a regression only where the writer runs at the same time
+    /// as the decoder: with two or more cores the pre-fix code failed within 30 ms (macOS, 14 cores;
+    /// Linux containers with 2 and 4 CPUs; CI's runners have at least 3). On a single CPU the race
+    /// is almost never hit and the test passes against broken code too (adversarial round 2).
     /// </remarks>
     [Theory]
     [InlineData(KeyType.Bls12381G1)]
@@ -504,8 +506,8 @@ public class BlsPublicKeyValidationTests
         string? overRead = null;
         try
         {
-            var deadline = DateTime.UtcNow.AddSeconds(2);
-            while (overRead is null && DateTime.UtcNow < deadline)
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            while (overRead is null && elapsed.Elapsed < TimeSpan.FromSeconds(2))
             {
                 for (var i = 0; i < 256; i++)
                 {

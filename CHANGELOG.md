@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is accepted unchanged. The check runs in blst (Nethermind.Crypto.Bls), with or without the
   native BBS library, and costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core.
   Checking a rejected key costs no more than checking a valid one, and `FromPublicKey` and
-  `ExtractPublicKey` add about 2 µs to throw. A `PublicKeyReference` built with an object
+  `ExtractPublicKey` add about 2–3 µs to throw. A `PublicKeyReference` built with an object
   initializer is still not checked. (#54)
 
 ## [1.8.0] - 2026-11-28

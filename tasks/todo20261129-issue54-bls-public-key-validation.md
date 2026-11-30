@@ -24,7 +24,7 @@ carriers stay unvalidated, with a `PublicKeyReference` remark pointing to `FromP
 `IKeyGenerator.FromPublicKey` doc states the BLS rule; O6 `NetCryptoVersion` stays 1.8.0, a
 narrowly worded Security bullet and a Changed bullet go under `[Unreleased]`. The design decisions
 in §3 are approved as stated. The owner files the §8 out-of-scope items (one NetCrypto issue, one
-each in dataproofs-dotnet and net-did); they are not fixed here. Phase 2 in progress.
+each in dataproofs-dotnet and net-did); they are not fixed here. Phase 2: implemented, verified locally, PR opened.
 
 ---
 
@@ -179,49 +179,49 @@ tests carry no `NativeFFI` category, so both legs run them.
 
 ## 5. Checklist (Phase 2)
 
-- [ ] `BlsPublicKeyValidator` (internal) as in §3.
-- [ ] `DefaultKeyGenerator.FromPublicKey` BLS branch; comment updated.
-- [ ] `KeyTypeExtensions.IsValidEcPoint` BLS branch outside the catch-all; XML doc (O1).
-- [ ] `JwkConverter.ExtractPublicKey` BLS branch; XML doc `<exception>` and OKP remark (O2).
-- [ ] `IKeyGenerator.FromPublicKey` doc (O5); `PublicKeyReference` remark (O4).
-- [ ] Tests — new `tests/NetCrypto.Tests/Crypto/BlsPublicKeyValidationTests.cs`, no `NativeFFI`
+- [x] `BlsPublicKeyValidator` (internal) as in §3.
+- [x] `DefaultKeyGenerator.FromPublicKey` BLS branch; comment updated.
+- [x] `KeyTypeExtensions.IsValidEcPoint` BLS branch outside the catch-all; XML doc (O1).
+- [x] `JwkConverter.ExtractPublicKey` BLS branch; XML doc `<exception>` and OKP remark (O2).
+- [x] `IKeyGenerator.FromPublicKey` doc (O5); `PublicKeyReference` remark (O4).
+- [x] Tests — new `tests/NetCrypto.Tests/Crypto/BlsPublicKeyValidationTests.cs`, no `NativeFFI`
       category, each case through `FromPublicKey` (`ParamName "publicKey"`), `IsValidEcPoint`
       (`false`) and `ExtractPublicKey` (`ParamName "jwk"`), both groups:
-  - [ ] valid, published bytes: §8.4.1 PK, Appendix B BP2 (G2); Appendix B BP1, §7.2.2 P1 (G1);
+  - [x] valid, published bytes: §8.4.1 PK, Appendix B BP2 (G2); Appendix B BP1, §7.2.2 P1 (G1);
         plus 32 freshly generated keys per group and the sign-flipped (negated) published key;
         JWK round-trip unchanged;
-  - [ ] identity `0xC0‖0…`;
-  - [ ] off-curve: the smallest x (G1 x = 1; G2 x = 0, i.e. `0x80‖0…`, the zero fill) and one
+  - [x] identity `0xC0‖0…`;
+  - [x] off-curve: the smallest x (G1 x = 1; G2 x = 0, i.e. `0x80‖0…`, the zero fill) and one
         varied non-zero x per group; the test re-checks "off-curve" independently of blst with
         `BigInteger` (Legendre symbol of x³ + 4 for G1; for G2 x = 0, 2 is a non-residue because
         p ≡ 3 mod 8, asserted);
-  - [ ] on-curve outside the subgroup: G1 x = 4 and the `0x8A` fill, G2 x = (2, 0) and one varied
+  - [x] on-curve outside the subgroup: G1 x = 4 and the `0x8A` fill, G2 x = (2, 0) and one varied
         x; the test asserts decode succeeds and `[r]·P ≠ O` using blst's generic scalar
         multiplication (a different code path from the `InGroup` the validator uses), plus G1
         x = 0 (order 3, refused during decoding);
-  - [ ] non-canonical: compression flag cleared; infinity flag with a non-zero byte (last byte;
+  - [x] non-canonical: compression flag cleared; infinity flag with a non-zero byte (last byte;
         G2 also x_0's first byte); `0xE0‖0`; `0x40‖0`; `m` = 0x20/0x60/0xE0; `x = p`; `x + p` for a
         pinned valid key with small x (G2 on x_1 and on x_0);
-  - [ ] wrong lengths 0, 1, 47, 49, 95, 97, 10 000, and each group's length for the other;
+  - [x] wrong lengths 0, 1, 47, 49, 95, 97, 10 000, and each group's length for the other;
         `IsValidEcPoint(null)` → `false`; JWK `x` empty.
-- [ ] Update `JwkAcceptanceTests`' "no native dependencies" remark (the BLS rows now call blst).
-- [ ] Keys sample: BLS identity rejected by `IsValidEcPoint` and `FromPublicKey`; re-word "non-EC
+- [x] Update `JwkAcceptanceTests`' "no native dependencies" remark (the BLS rows now call blst).
+- [x] Keys sample: BLS identity rejected by `IsValidEcPoint` and `FromPublicKey`; re-word "non-EC
       types skip point validation" to Ed25519/X25519.
-- [ ] README: architecture "EC point validation" bullet and the BLS12-381 conformance row.
-- [ ] PRD: FR-6 AC (BLS import rule, vectors, both modes), FR-8 AC (BLS JWK → `ArgumentException("jwk")`),
+- [x] README: architecture "EC point validation" bullet and the BLS12-381 conformance row.
+- [x] PRD: FR-6 AC (BLS import rule, vectors, both modes), FR-8 AC (BLS JWK → `ArgumentException("jwk")`),
       test-vector source index row.
-- [ ] CHANGELOG `[Unreleased]` per O6.
-- [ ] **Proven by revert:** (a) whole fix reverted → every rejection test fails at its assertion
+- [x] CHANGELOG `[Unreleased]` per O6.
+- [x] **Proven by revert:** (a) whole fix reverted → every rejection test fails at its assertion
       (reference / `true` / tuple returned); (b) per-check mutants — drop the `IsInf` step
       (identity tests fail, others pass), drop the `InGroup` step (off-subgroup tests fail except
       G1 x = 0), map POINTNOTONCURVE to valid (off-curve tests fail). Record which tests fail.
-- [ ] `dotnet build -warnaserror`; suite with native present and BBS-absent (`Category!=NativeFFI`,
+- [x] `dotnet build -warnaserror`; suite with native present and BBS-absent (`Category!=NativeFFI`,
       library removed from this worktree's outputs by explicit path); every sample; API coverage
       check.
-- [ ] `input-validation-sweep` over the BLS import surface (rows 1–3, plus 8/10/12 for evidence).
-- [ ] `adversarial-pass`, fresh blocking subagent, time-boxed, aimed at the new validator and the
+- [x] `input-validation-sweep` over the BLS import surface (rows 1–3, plus 8/10/12 for evidence).
+- [x] `adversarial-pass`, fresh blocking subagent, time-boxed, aimed at the new validator and the
       three call sites.
-- [ ] Review section below filled in.
+- [x] Review section below filled in.
 
 ## 6. Acceptance evidence mapped to the issue's "Done when"
 
@@ -271,4 +271,93 @@ tests carry no `NativeFFI` category, so both legs run them.
 
 ## Review
 
-(Phase 2.)
+### What was built (commits `ce0d727`, `f1f7bc1`, and the round-2 follow-up)
+- `src/NetCrypto/BlsPublicKeyValidator.cs` (internal): length → blst `TryDecode` on a private
+  48/96-byte stack copy → not `IsInf` → `InGroup`; returns a reason or `null`.
+- `DefaultKeyGenerator.FromPublicKey` → `ArgumentException("publicKey")` naming the failed step;
+  `KeyTypeExtensions.IsValidEcPoint` → `false` (BLS branch outside the catch-all);
+  `JwkConverter.ExtractPublicKey` → `ArgumentException("jwk")`. No public API change.
+- Docs per O1–O6: `IsValidEcPoint`, `IKeyGenerator.FromPublicKey`, `ExtractPublicKey`,
+  `PublicKeyReference`; README (architecture bullet, conformance row); samples README and the
+  Keys sample; PRD FR-6, FR-8 and the test-vector index (out-of-scope items cited as #59,
+  dataproofs-dotnet#76, net-did#152 — in FR-6, the FR that governs this import rule, rather
+  than FR-5 as the relay suggested); CHANGELOG `[Unreleased]` Security and Changed bullets.
+- Tests: `tests/NetCrypto.Tests/Crypto/BlsPublicKeyValidationTests.cs`, 266 cases, no `NativeFFI`
+  category. `JwkAcceptanceTests` remark updated.
+
+### Proven genuine
+- **Callers reverted to `origin/main`** (validator kept): 132 of 247 failed at their assertions —
+  every invalid case (35) through each of `FromPublicKey`, `IsValidEcPoint`, `ExtractPublicKey`;
+  `IsValidEcPoint` null and wrong length; the identity-message test. Passing under revert, as
+  expected: the published/generated valid keys, `FromPublicKey`'s pre-existing length check, the
+  two empty-`x` JWK cases (the old base64url decoder already refused them), the capable-store
+  import (already safe), and the validator/vector tests. The seeded fuzz test, added later, also
+  fails under revert (512 accepted instead of 8).
+- **One check removed at a time** (each killed):
+
+  | Mutant | Failed |
+  |---|---|
+  | drop `IsInf` | 9 (identity, both groups, all paths + message) |
+  | drop `InGroup` | 16 (outside-subgroup except G1 x = 0, which blst refuses while decoding) |
+  | POINTNOTONCURVE → valid | 16 (off-curve) |
+  | BADENCODING → valid | 92 (23 non-canonical cases × 4) |
+  | POINTNOTINGROUP → encoding reason / → valid | 2 / 8 (G1 x = 0) |
+  | drop the validator's G1 / G2 length guard | 6 / 7 (after adding `Validator_WrongLength_IsRefusedBeforeDecoding`; survived before) |
+  | `ExtractPublicKey` validates only G2 / only G1 | 24 / 22 |
+  | `FromPublicKey` BLS branch only G1 / only G2 | 1 / 1 (after making `SaysWhy` cover both groups; the fall-through to `IsValidEcPoint` still refuses, so only the message differs) |
+  | `IsValidEcPoint` validates only G2 | 26 |
+  | decode the caller's span instead of the copy | 2 (the race test; 5 of 5 reruns fail in 30 ms) |
+
+- **Survivors, listed rather than chased:** removing `rawKey is not null &&` in `IsValidEcPoint`
+  (equivalent: a `null` array becomes an empty span, refused by the length check); moving the BLS
+  branch inside the catch-all (observable only when blst cannot load; verified by hand in round 1,
+  not by a test); the race test on a single CPU (documented in its remarks).
+
+### Verification (final head, see the PR for CI)
+- `cargo build --release --locked`, `cargo test --release --locked` (3 passed).
+- `dotnet build NetCrypto.sln -c Release -warnaserror`: succeeded.
+- Native present, `--filter "Category!=BbsAbsent"`: NetCrypto.Tests 2,007 passed,
+  ExternalStore.Tests 21 passed (the 266 BLS import tests among them).
+- BBS-absent (library moved out of `native/…/target/release`, the three copies in test/sample
+  outputs removed by explicit path), `--filter "Category!=NativeFFI"`: 1,627 and 21 passed, the
+  266 BLS import tests included; BBS sample exits 0 via the unavailable path.
+- All 11 samples exit 0; API coverage check OK.
+
+### Input-validation sweep (NFR-3) over the BLS import surface
+- (a) absent: `FromPublicKey` empty span → `ArgumentException("publicKey")`; `IsValidEcPoint(null)`
+  → `false`; `ExtractPublicKey(null)` → `ArgumentNullException("jwk")` (existing), empty / missing
+  `x` → `ArgumentException("jwk")`.
+- (b) wrong shape: 0, 1, 47, 49, 95, 97, 192, 10 000 bytes and the other group's length, through all
+  three paths (13 cases × 3, plus the validator's own reason).
+- (c) semantic: identity, off-curve, outside-subgroup, non-canonical (23 encodings), zero fill and
+  varied fill for each where both apply; seeded fuzz (512 per group, all flag combinations) asserting
+  only contract outcomes and that the three paths agree.
+- No backend exception escapes: `TryDecode` never threw in round 1's 12,952-input corpus, 64 MiB
+  inputs, or 256 first-byte values × 3 fills. Pre-existing, untouched: `ExtractPublicKey`'s curve
+  dispatch (`Unsupported OKP curve` for `bls12381g1`, `kty: "EC"` with a BLS `crv`) throws
+  `ArgumentException` with `ParamName == null` — reported.
+
+### Adversarial pass
+- **Round 1** (`ce0d727`, 33 min, all 8 attacks): accept set sound (12,952 inputs, 420 accepted, all
+  valid by an independent BigInteger and `[r]P` oracle); no false rejections (published, derived,
+  generated, negated, JWK round trips); paths agree; BBS-absent identical; blst unavailable →
+  `TypeInitializationException`, never `false`/`ArgumentException`; concurrency 0 mismatches.
+  **F1 (fixed):** `IsValidEcPoint` handed the caller's live array to `TryDecode`; Nethermind reads
+  the flag byte in managed code to choose the length and blst re-reads it, so a racing writer made
+  blst read 48/96 bytes past the key — SIGBUS at a guard page, both groups, reproduced here.
+  Fixed by decoding a private stack copy; regression test added. **D1–D3 (fixed):** "a rejected key
+  costs no more" (the throwing paths add ~2–3 µs); the old `IsValidEcPoint` returned `true` for any
+  length and `null`; `IsValidEcPoint` can throw when blst cannot load.
+- **Round 2** (`f1f7bc1`, 15 min, aimed at the fix): over-read closed on all three paths (guard-page
+  races 20 s each, both groups, up to 1.41 M calls; the reverted build crashes); the copy changes no
+  answer (6,830 inputs × 2 types × 3 paths, byte-identical to `ce0d727`). **F1 (narrowed):** the
+  race test cannot hit the race on one CPU; remark says so, deadline moved to `Stopwatch`.
+  **F2 (fixed):** what the BLS check can throw — a wrapped `TypeInitializationException`, also
+  when the host set its own resolver or blst is missing on a supported platform.
+
+### Out of scope, reported (not fixed)
+- **Pre-existing memory-safety defect:** `DefaultCryptoProvider.Verify` for BLS decodes the caller's
+  public-key and signature spans in place, so the same race makes blst read past them (round 1
+  reproduced SIGBUS). Same fix applies (decode private copies). For the owner to file.
+- `ExtractPublicKey` curve-dispatch `ArgumentException`s have no `ParamName` (pre-existing).
+- Already filed by the owner: #59, dataproofs-dotnet#76, net-did#152.

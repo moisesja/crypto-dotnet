@@ -449,7 +449,7 @@ as release assets.
   `octets_to_pubkey`; `KeyValidate` in draft-irtf-cfrg-bls-signature). The check runs in blst
   through Nethermind.Crypto.Bls, so it is the same with or without the native BBS library. It
   costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core; checking a rejected key
-  costs no more than checking a valid one, and the two methods that throw add about 2 µs to do
+  costs no more than checking a valid one, and the two methods that throw add about 2–3 µs to do
   so. A `PublicKeyReference` built with an object initializer is not checked; import through
   `FromPublicKey`.
 - **Boundaries.** EVM `v`-encoding/RLP/transactions, JOSE/JWE/SD-JWT envelopes,
