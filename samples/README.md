@@ -15,7 +15,7 @@ e.g. `dotnet run --project samples/NetCrypto.Samples.Keys`.
 
 | Project | What it demonstrates |
 | --- | --- |
-| `NetCrypto.Samples.Keys` | Key generation and restoration via `IKeyGenerator`, public-key references, multibase encoding, and Ed25519 → X25519 derivation. |
+| `NetCrypto.Samples.Keys` | Key generation and restoration via `IKeyGenerator`, public-key references, multibase encoding, Ed25519 → X25519 derivation, and public-key validation (EC points on the curve; BLS12-381 keys in the subgroup and not the identity). |
 | `NetCrypto.Samples.Signing` | `ICryptoProvider` Sign/Verify for every signing-capable `KeyType`, plus `EcdsaSignatureFormat` (DER vs. IEEE P1363). |
 | `NetCrypto.Samples.Signers` | The `ISigner` abstraction: `KeyPairSigner`, `IKeyStore` / `KeyStoreSigner`, and `StoredKeyInfo` — signing without ever touching private key bytes. |
 | `NetCrypto.Samples.Hashing` | SHA-2 family hashing (`Hash`) and Ethereum's original `Keccak256`, checked against published test vectors. |

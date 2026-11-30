@@ -82,10 +82,17 @@ public static class JwkConverter
     /// JWE <c>epk</c>) inherits the protection by default and need not remember a separate validation call.
     /// OKP curves (Ed25519, X25519) carry no off-curve points by construction, so the check is a no-op for them.
     /// </para>
+    /// <para>
+    /// <b>BLS12-381 keys</b> (OKP, <c>crv</c> <c>BLS12381G1</c> or <c>BLS12381G2</c>) are validated as
+    /// <see cref="IKeyGenerator.FromPublicKey"/> validates them: <c>x</c> must be the canonical
+    /// compressed encoding (48 or 96 bytes) of a point in the prime-order subgroup other than the
+    /// identity. Anything else is an <see cref="ArgumentException"/>.
+    /// </para>
     /// </remarks>
     /// <exception cref="CryptographicException">An EC JWK whose coordinates are off-curve, out of range,
     /// or the point at infinity.</exception>
-    /// <exception cref="ArgumentException">The JWK is null-coordinate, malformed, or of an unsupported key type/curve.</exception>
+    /// <exception cref="ArgumentException">The JWK is null-coordinate, malformed, or of an unsupported key
+    /// type/curve; or a BLS12-381 JWK whose <c>x</c> is not a valid public key.</exception>
     public static (KeyType KeyType, byte[] PublicKey) ExtractPublicKey(JsonWebKey jwk)
     {
         ArgumentNullException.ThrowIfNull(jwk);
@@ -101,6 +108,13 @@ public static class JwkConverter
                 _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}")
             };
             var publicKey = DecodeBase64UrlCoordinate(jwk.X, "x");
+
+            // The same import rule as FromPublicKey: the identity, a point off the curve or outside
+            // the subgroup, and any non-canonical encoding are refused here, not at first use.
+            if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2
+                && BlsPublicKeyValidator.Problem(keyType, publicKey) is { } problem)
+                throw new ArgumentException($"JWK 'x' is not a valid {jwk.Crv} public key: {problem}.", nameof(jwk));
+
             return (keyType, publicKey);
         }
 

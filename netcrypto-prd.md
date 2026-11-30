@@ -318,6 +318,23 @@ Migrate `DefaultKeyGenerator` verbatim: `Generate`/`FromPrivateKey`/`FromPublicK
 - [ ] Migrated tests pass unmodified.
 - [ ] Per key type: `Generate(t)` → sign/verify round-trip via `DefaultCryptoProvider` succeeds (BBS types via BLS sign/verify).
 - [ ] Ed25519→X25519 derivation: key-pair path and public-only path produce the same X25519 public key for the same Ed25519 input; derived pair performs successful `KeyAgreement` against an independently generated X25519 pair.
+- [ ] **BLS12-381 public-key import (issue #54).** `FromPublicKey(Bls12381G1 | Bls12381G2, …)` returns a
+  reference only for the canonical compressed encoding (48 / 96 bytes, draft-10 Appendix B.2) of a point
+  in the prime-order subgroup other than the identity — draft-irtf-cfrg-bbs-signatures-10 §4.2.4.6
+  `octets_to_pubkey` and `KeyValidate` in draft-irtf-cfrg-bls-signature-05 §2.5. Anything else is
+  `ArgumentException(publicKey)`, naming the failed step. `KeyTypeExtensions.IsValidEcPoint` applies the same
+  rule to the BLS types (`false`; `null` is `false`), and FR-8's `ExtractPublicKey` applies it to BLS JWKs.
+  The check runs in blst through Nethermind.Crypto.Bls — never the zkryptium FFI — so it behaves the same in
+  the BBS-absent mode, and its tests run on all four CI legs. Covered: the §8.4.1 public key, BP1, BP2 and the
+  §7.2.2 P1 accepted; the identity; off-curve, outside-the-subgroup and non-canonical encodings (compression
+  flag clear; flags 0x20/0x60/0xE0; infinity flag with any other bit set; a coordinate ≥ p) refused, each with
+  a zero fill and a varied fill where both apply. "Off the curve" and "outside the subgroup" are re-checked
+  without the validator: `BigInteger` arithmetic for whether x³ + b is a square, and `[r]·P ≠ O` with blst's
+  generic scalar multiplication. blst decodes a private copy of the key, never the caller's memory: a caller
+  buffer that changes during the call cannot make it read past the key (regression test races the
+  compression flag). Object initializers of `PublicKeyReference`, `KeyPair` and `StoredKeyInfo`
+  remain unvalidated data carriers; other unvalidated import and conversion paths are #59 (NetCrypto),
+  dataproofs-dotnet#76 and net-did#152.
 
 ### FR-7 — Signing and key-store abstractions
 
@@ -630,6 +647,10 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   method's XML doc and covered by a regression test using a *fabricated, self-consistent* (valid-length but
   off-curve) JWK — so consumers doing `ExtractPublicKey → DeriveSharedSecret` on an untrusted `epk` inherit
   the defense by default.
+- [ ] **BLS12-381 JWKs (issue #54):** for an OKP JWK with `crv` `BLS12381G1` or `BLS12381G2`, `ExtractPublicKey`
+  applies FR-6's BLS import rule to `x` and throws `ArgumentException(jwk)` for a wrong length, the identity, an
+  off-curve or outside-the-subgroup point, or a non-canonical encoding. (`ArgumentException`, not the EC
+  branch's `CryptographicException`, per NFR-3.)
 
 ### FR-9 — Dependency-injection registration
 
@@ -1309,5 +1330,6 @@ Normative completeness check for concept §8 package-level criterion 6 ("surface
 | AES-GCM | NIST CAVP GCM vectors (cite file/index per test) |
 | XChaCha20-Poly1305 | draft-irtf-cfrg-xchacha-03 Appendix A AEAD vector |
 | BBS | draft-irtf-cfrg-bbs-signatures-10 fixtures (BLS12-381-SHA-256), keygen minimum. For the shapes the draft has **no** fixture for — zero messages, and a proof that reveals nothing — cross-implementation vectors from `@digitalbazaar/bbs-signatures` (`Crypto/Vectors/bbs-empty-shapes.json`; not published IETF bytes), regenerated and reverse-checked by `tools/bbs-cross-check`. The identity-point forgery tests (issue #51) pin their test-only forger to §8.4.2 (map to scalar), §8.4.3 (generators) and §8.4.5.3 (domain and challenge, recomputed from the published proof and trace) |
+| BLS12-381 public-key import | Valid keys: draft-10 §8.4.1 public key, Appendix B.1 BP1 and BP2, §7.2.2 P1 (published bytes). Invalid keys are constructed (identity, smallest and varied off-curve and outside-the-subgroup x, non-canonical encodings, x + p of a key whose scalar is pinned), each re-checked independently of the validator (issue #54) |
 | Recoverable secp256k1 | Published Ethereum-ecosystem vector (cited in test) + 100× round-trip property |
 | Multibase/Multikey parity | Captured net-did outputs (pre-migration golden values) |

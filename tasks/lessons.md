@@ -696,3 +696,32 @@ now say "bounds one call, not the cost per byte", with the figure.
 skeptically in both directions") and [[L19]]. Neither says to state which axis a resource bound
 covers. Proposed for promotion to the skill's checklist: "for a resource bound, state per call /
 per byte / aggregate".
+
+## L32 — A managed check on caller memory says nothing about what native code reads next
+
+Issue #54 made `IsValidEcPoint` validate BLS keys. Before it, the BLS branch returned `true`
+without reading the key; after it, the caller's live `byte[]` went straight to Nethermind's
+`TryDecode`. Nethermind reads the flag byte in managed code to decide that 48 bytes are enough,
+and blst then reads the same byte again to decide how many bytes to read. The adversarial pass put
+the key at the end of a page and raced byte 0 from another thread: blst read 48 or 96 bytes past
+the array, and the process died with SIGBUS. `FromPublicKey` and `ExtractPublicKey` were safe only
+because each happened to copy its input first. The fix is to decode a private, exact-length copy,
+so the byte that was checked is the byte that is read.
+
+Two smaller things from the same issue:
+
+1. **A pasted vector can be a different test.** I copied two G2 vectors from a finder's output with
+   one byte too many, so the "off the curve" and "outside the subgroup" cases were really refused
+   by the length check. The independent re-check of each vector (BigInteger arithmetic for
+   "on the curve", `[r]·P` for "in the subgroup") caught it. Build vectors in code, and assert
+   that every correct-length case really has the correct length.
+2. **[[L19]] again.** I wrote "a BLS check never throws on any input" in the comment that
+   explains why the branch sits outside a catch-all. The over-read disproved it, and so did
+   round 2: a host-installed `DllImport` resolver also makes Nethermind's type initializer throw.
+
+→ Rule: when a change routes caller-owned memory into native code that did not see it before,
+pass a private copy, or prove that the callee reads each byte once. Proposed for the
+[`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) checklist ("Mutable buffers,
+both directions" covers injected providers, not native decoders that re-read their input). The
+same pattern in `DefaultCryptoProvider.Verify` (BLS) predates #54 and is reported. See [[L9]],
+[[L13]], [[L19]].
