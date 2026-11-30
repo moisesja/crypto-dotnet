@@ -6,6 +6,11 @@ namespace NetCrypto;
 /// A public-key-only reference (no private key material).
 /// Returned by <see cref="IKeyGenerator.FromPublicKey"/>.
 /// </summary>
+/// <remarks>
+/// Only <see cref="IKeyGenerator.FromPublicKey"/> validates the key. A reference built directly
+/// with an object initializer holds whatever bytes it was given, for any <see cref="KeyType"/>:
+/// to import a key from outside, use <see cref="IKeyGenerator.FromPublicKey"/>.
+/// </remarks>
 public sealed class PublicKeyReference
 {
     private readonly byte[] _publicKey = [];

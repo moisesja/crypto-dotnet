@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same per byte as before, and several such proofs cost several times that. So a verifier that
   accepts proofs from the network should lower the cap to the largest message count its
   credentials have, and limit request sizes and rates. (#56)
+- **BLS12-381: an imported public key is now checked to be one.** Through 1.8.0,
+  `IKeyGenerator.FromPublicKey` returned a reference, and `KeyTypeExtensions.IsValidEcPoint`
+  returned `true`, for any 48 bytes given as a `Bls12381G1` key or 96 bytes as a `Bls12381G2` key.
+  `JwkConverter.ExtractPublicKey` returned the `x` of a BLS JWK whatever its length or content.
+  That included the identity (`0xC0` followed by zeros), which is the public key of the zero secret
+  key, under which anyone can sign, as well as points off the curve or outside the prime-order
+  subgroup. All three now accept only what draft-10 §4.2.4.6 (`octets_to_pubkey`) and
+  `KeyValidate` accept (see Changed). In 1.8.0, NetCrypto's own verifiers already return `false`
+  for such keys: BLS `Verify`, and BBS `Verify` and `VerifyProof`. BBS `DeriveProof` refuses them.
+  So within NetCrypto 1.8.0 this closes an import gap, not a known forgery. Through 1.7.1, BBS
+  `Verify` accepted the identity key (see 1.8.0). The fix matters to code that treats an imported
+  reference, or `IsValidEcPoint` returning `true`, as a vetted key — for example did:key
+  resolution — or that hands the bytes to another library. (#54)
 
 ### Added
 
@@ -42,6 +55,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   23. To restore the old behavior, construct the provider with
   `MaxProofMessageCount = int.MaxValue`. Every argument fault is reported as before: the limit is
   checked after the existing checks, in their existing order. (#56)
+- **BLS12-381 public keys are validated on import.** A `Bls12381G1` (48-byte) or `Bls12381G2`
+  (96-byte) public key must be the canonical compressed encoding of a point in the prime-order
+  subgroup other than the identity. Anything else is refused:
+  - `FromPublicKey` throws `ArgumentException` with `ParamName` `"publicKey"`, and the message
+    names the failed check;
+  - `IsValidEcPoint` returns `false` (also for `null`), and its documentation now says so in
+    place of "non-EC types always return true" — Ed25519 and X25519 still return `true`;
+  - `ExtractPublicKey` throws `ArgumentException` with `ParamName` `"jwk"` for a BLS JWK.
+
+  Refused: the identity; a point off the curve; a point outside the subgroup; and a
+  non-canonical encoding (compression flag clear, flag bits 0x20, 0x60 or 0xE0, an infinity flag
+  with any other bit set, a coordinate ≥ p). For `IsValidEcPoint` and `ExtractPublicKey`, a wrong
+  length is refused too. Every key NetCrypto generates or derives, and every published key tried,
+  is accepted unchanged. The check runs in blst (Nethermind.Crypto.Bls), with or without the
+  native BBS library, and costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core;
+  a rejected key costs no more. A `PublicKeyReference` built with an object initializer is still
+  not checked. (#54)
 
 ## [1.8.0] - 2026-11-28
 

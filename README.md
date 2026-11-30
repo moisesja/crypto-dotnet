@@ -173,7 +173,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | Signatures | ECDSA P-256 / P-384 / P-521, DER and IEEE P1363 | .NET BCL | FIPS 186-5 | cross-format + round-trip |
 | Signatures | ECDSA secp256k1 (SHA-256 prehash, 64-byte compact; low-S signing, low/high-S verification) | NBitcoin.Secp256k1 | SEC 2 / RFC 8812 ES256K | round-trip + high-S interop |
 | Signatures | Recoverable secp256k1 over a caller-supplied digest | NBitcoin.Secp256k1 | SEC 2; raw recovery id (no EVM `v`-encoding) | EIP-155 example vector |
-| Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs | round-trip + parity |
+| Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs; public-key import per draft-10 §4.2.4.6 / `KeyValidate` | round-trip + parity; import accepts the draft-10 §8.4.1 public key, BP1, BP2 and §7.2.2 P1, and refuses the identity, off-curve, outside-the-subgroup and non-canonical encodings |
 | Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.9 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | §8.4.1 BLS12-381-SHA-256 KeyGen fixture; zero-message and nothing-revealed shapes against a second implementation (the draft has no fixture for them — see [BBS shapes](#bbs-shapes)); forged proofs with identity points, built by a test forger pinned to §8.4.2, §8.4.3 and §8.4.5.3 (see [BBS verification](#bbs-verification)) |
 | Key agreement | X25519 (+ HKDF-SHA256 convenience) | NSec | RFC 7748 / RFC 5869 | two-party equality |
 | Key agreement | Raw ECDH Z: X25519, P-256, P-384, P-521 | BCL | RFC 7518 §4.6 usage | two-party equality |
@@ -442,6 +442,15 @@ as release assets.
   on-curve validation entry point — the invalid-curve-attack defense (RFC 7518 §6.2.2). Point
   *decompression* (`DecompressEcPoint` / `DecompressSecp256k1Point`) is an internal implementation
   detail and is **not** part of the public surface; validating a key never requires it.
+- **BLS12-381 public-key validation.** `IKeyGenerator.FromPublicKey`,
+  `KeyTypeExtensions.IsValidEcPoint` and `JwkConverter.ExtractPublicKey` accept a G1 (48-byte) or
+  G2 (96-byte) public key only if it is the canonical compressed encoding of a point in the
+  prime-order subgroup other than the identity (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.6
+  `octets_to_pubkey`; `KeyValidate` in draft-irtf-cfrg-bls-signature). The check runs in blst
+  through Nethermind.Crypto.Bls, so it is the same with or without the native BBS library, and
+  costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core — a rejected key costs no
+  more. A `PublicKeyReference` built with an object initializer is not checked; import through
+  `FromPublicKey`.
 - **Boundaries.** EVM `v`-encoding/RLP/transactions, JOSE/JWE/SD-JWT envelopes,
   Data Integrity proofs, ECDH-ES/1PU assembly, and concrete HSM/KMS stores are
   deliberately out of scope — they belong to the consumer layers. `ICapableKeyStore` gives a

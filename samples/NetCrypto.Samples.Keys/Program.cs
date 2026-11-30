@@ -155,9 +155,29 @@ Console.WriteLine($"  Genuine point on curve:  {KeyType.P256.IsValidEcPoint(comp
 Console.WriteLine($"  Off-curve (1,1) point:   {KeyType.P256.IsValidEcPoint(offCurve)}");
 Check(KeyType.P256.IsValidEcPoint(compressed), "genuine P-256 point accepted");
 Check(!KeyType.P256.IsValidEcPoint(offCurve), "off-curve point rejected");
-// Edwards/Montgomery encodings are on-curve by construction, so for
-// non-NIST/secp256k1 types the check is a no-op that returns true.
-Check(KeyType.Ed25519.IsValidEcPoint(ed25519.PublicKey), "non-EC types skip point validation");
+// BLS12-381 public keys are checked the way draft-10 §4.2.4.6 requires: a
+// canonical compressed point, in the prime-order subgroup, and not the identity
+// (0xC0 then zeros — the public key of the zero secret key, under which anyone
+// can sign). FromPublicKey refuses the same keys with ArgumentException.
+using var bls = keyGenerator.Generate(KeyType.Bls12381G2);
+var blsIdentity = new byte[96];
+blsIdentity[0] = 0xC0;
+Console.WriteLine($"  BLS12-381 G2 key valid:  {KeyType.Bls12381G2.IsValidEcPoint(bls.PublicKey)}");
+Console.WriteLine($"  BLS12-381 G2 identity:   {KeyType.Bls12381G2.IsValidEcPoint(blsIdentity)}");
+Check(KeyType.Bls12381G2.IsValidEcPoint(bls.PublicKey), "generated BLS12-381 key accepted");
+Check(!KeyType.Bls12381G2.IsValidEcPoint(blsIdentity), "BLS12-381 identity key rejected");
+try
+{
+    keyGenerator.FromPublicKey(KeyType.Bls12381G2, blsIdentity);
+    Check(false, "FromPublicKey rejects the BLS12-381 identity key");
+}
+catch (ArgumentException ex) when (ex.ParamName == "publicKey")
+{
+    Check(true, "FromPublicKey rejects the BLS12-381 identity key");
+}
+// Ed25519 and X25519 are not point-checked here (validation is length-only),
+// so for them the check returns true.
+Check(KeyType.Ed25519.IsValidEcPoint(ed25519.PublicKey), "Ed25519 skips point validation");
 Console.WriteLine();
 
 // -------------------------------------------------------

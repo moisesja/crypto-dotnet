@@ -77,9 +77,17 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
                 "uncompressed EC point with KeyTypeExtensions.NormalizeToCompressed first.",
                 nameof(publicKey));
 
+        // BLS12-381: the canonical compressed encoding of a point in the prime-order subgroup,
+        // other than the identity (draft-10 §4.2.4.6 octets_to_pubkey; KeyValidate). The identity
+        // is the public key of the zero secret key, under which anyone can sign.
+        if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
+        {
+            if (BlsPublicKeyValidator.Problem(keyType, raw) is { } problem)
+                throw new ArgumentException($"Invalid {keyType} public key: {problem}.", nameof(publicKey));
+        }
         // Invalid-curve defense for the SEC1 types: a compressed x not on the curve must not
-        // become a PublicKeyReference handed to ECDH/verify paths. (No-op for non-EC types.)
-        if (!keyType.IsValidEcPoint(raw))
+        // become a PublicKeyReference handed to ECDH/verify paths. (No-op for Ed25519/X25519.)
+        else if (!keyType.IsValidEcPoint(raw))
             throw new ArgumentException(
                 $"Invalid {keyType} public key: not a valid point on the curve.", nameof(publicKey));
 

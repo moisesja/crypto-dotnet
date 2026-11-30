@@ -116,11 +116,30 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Validates that an EC public key represents a point on the expected curve.
-    /// For non-EC key types, always returns true (validation is length-only).
+    /// Validates that a public key represents a valid point for its key type.
     /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item><description>P-256, P-384, P-521 and secp256k1: a compressed or uncompressed SEC1
+    /// point on the curve.</description></item>
+    /// <item><description><see cref="KeyType.Bls12381G1"/> (48 bytes) and
+    /// <see cref="KeyType.Bls12381G2"/> (96 bytes): the canonical compressed encoding of a point in
+    /// the prime-order subgroup other than the identity, as draft-irtf-cfrg-bbs-signatures-10
+    /// §4.2.4.6 (<c>octets_to_pubkey</c>) and <c>KeyValidate</c> in draft-irtf-cfrg-bls-signature
+    /// require. Any other length returns <c>false</c>.</description></item>
+    /// <item><description>Ed25519 and X25519: always <c>true</c> (validation is
+    /// length-only).</description></item>
+    /// </list>
+    /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types.
+    /// </remarks>
     public static bool IsValidEcPoint(this KeyType keyType, byte[] rawKey)
     {
+        // Outside the catch-all below: a BLS check never throws on any input, so anything it does
+        // throw (a missing native blst library on an unsupported platform) is an environment
+        // fault, and must not be reported as "this key is invalid".
+        if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
+            return rawKey is not null && BlsPublicKeyValidator.Problem(keyType, rawKey) is null;
+
         try
         {
             switch (keyType)
@@ -134,7 +153,7 @@ public static class KeyTypeExtensions
                 case KeyType.Secp256k1:
                     return ECPubKey.TryCreate(rawKey, null, out _, out _);
                 default:
-                    return true; // Non-EC types: no point validation needed
+                    return true; // Ed25519 / X25519 (and undefined values): no point validation here
             }
         }
         catch

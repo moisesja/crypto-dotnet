@@ -92,7 +92,9 @@ public class JwkAcceptanceTests
     /// <summary>
     /// Golden key pairs captured from net-did @ main (2026-06-10) with deterministic private
     /// keys 0x01..len. Source: tasks/todo20260610T0815.md, "Golden parity values" section.
-    /// Constructed directly (no key generator) so these tests need no native dependencies.
+    /// Constructed directly (no key generator). Since issue #54, ExtractPublicKey validates the
+    /// BLS12-381 rows' keys with blst (Nethermind.Crypto.Bls's bundled library); the golden keys
+    /// are valid points, so the round-trip is unchanged.
     /// </summary>
     private static KeyPair GoldenKeyPair(KeyType keyType) => keyType switch
     {
