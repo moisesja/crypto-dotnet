@@ -1,447 +1,147 @@
-# NetCrypto audit report: NSA advisory "Immediate Actions to Push Toward Post-Quantum"
+# NetCrypto security audit against NSA PP-26-4956
 
-| | |
+| Evidence | Scope |
 |---|---|
-| Date | 2026-12-03 |
-| Audited commit | `964d0a2` on `main` (version 1.8.0 in `Directory.Build.props`) |
-| Advisory | NSA Cybersecurity Advisory PP-26-4956, December 2026, version 1.0 |
-| Platform the probes ran on | macOS arm64, .NET SDK 10.0.404 |
-| Evidence, inventory tables and verification record | [`todo20261203-085430-cnsa-pqc-audit.md`](todo20261203-085430-cnsa-pqc-audit.md) |
-
-This report explains what the audit found and what each finding means for the library and
-the people who depend on it. The companion file above holds the full inventory, the 27
-findings in table form, and how each was verified. Finding numbers are the same in both.
-
-## 1. The short version
-
-1. **A security fix you have already written has not reached your users.** The newest
-   release tag is `v1.7.1`. It contains a version of the BBS library that accepts forged
-   proofs. The fix is on `main`, but no `v1.8.0` tag exists, and the release workflow only
-   publishes from a tag. This is the only finding that is exploitable against a published
-   package today.
-2. **The path from your repository to a consumer's machine depends on one credential and
-   offers the consumer little to check.** One pushed tag publishes to nuget.org with no
-   approval step, and nothing ties a shipped binary to the source it was built from.
-3. **Nothing in the library resists a quantum computer, and that is not something a version
-   bump can fix.** No algorithm here is broken today. The exposure is to the future, and for
-   encrypted DIDComm messages it starts now, because ciphertext can be recorded today and
-   decrypted later.
-4. **The library gives an application no way to say "only these algorithms" and no record
-   of which algorithm ran.** Those are the two things the advisory asks an organization to
-   be able to do.
-5. **The cryptographic code itself held up.** No forgery, key recovery, predictable shared
-   secret, memory-safety fault or process crash was found at this commit.
-
-## 2. How to read this report
-
-### What the advisory asks, and how it applies to a library
-
-The advisory is written for organizations that run networks. It lists six actions. A library
-runs no network service, so each action was mapped to its nearest real counterpart here.
-
-| Advisory action | What it means for NetCrypto |
-|---|---|
-| 1. Inventory where cryptography is used | List every algorithm the library offers, its parameters, and every dependency at its exact version |
-| 2. Move TLS services to TLS 1.3 with approved profiles | The library has no TLS. The check was on the connections that restore, build and release rely on |
-| 3. Stand up post-quantum certificate authorities | The library runs none. The check was on which certificates the published package depends on |
-| 4. Replace certificates and code signing | What is signed in a release, by whom, and what a consumer can verify |
-| 5. Update software to enable post-quantum algorithms, and leave no other defaults in place | What the platform already offers, what blocks the library from offering it, and which choices the library makes for the caller |
-| 6. Triage what cannot be fixed, and detect weak cryptography still in use | Ways a weaker algorithm ends up being used, and whether an application can restrict or observe that |
-
-### What "not approved" means in this report
-
-The advisory measures against two lists published for United States national security
-systems:
-
-- **CNSA 2.0** is the target. For asymmetric cryptography it contains only post-quantum
-  algorithms: ML-KEM-1024 for establishing keys and ML-DSA-87 for signatures. It also
-  contains AES-256 and SHA-384 or SHA-512.
-- **CNSA 1.0** is the older, classical list, accepted as an interim step: elliptic-curve
-  cryptography on curve P-384, SHA-384, AES-256, and RSA or Diffie-Hellman at 3072 bits or
-  more.
-
-"Not approved" means "not on these lists". It does **not** mean broken. Ed25519, X25519,
-P-256 and secp256k1 are sound against every attacker that exists today, and several of them
-are required by the specifications this library serves (did:key, DIDComm, JOSE, the W3C
-`bbs-2023` cryptosuite, Ethereum). Whether the national-security profile binds your consumers
-is your decision. The audit reports the label; it does not treat the label as a defect.
-
-### Two kinds of quantum exposure
-
-Every elliptic-curve and pairing-based scheme, on any curve and at any size, can be broken
-by a sufficiently large quantum computer. P-384 is no exception, which is why CNSA 1.0 is
-only an interim list. The consequence depends on what the algorithm protects:
-
-- **Confidentiality (key agreement).** An attacker can record encrypted traffic today and
-  decrypt it once a quantum computer exists. The exposure therefore begins now, for any
-  message that must stay secret for years.
-- **Authenticity (signatures).** A signature can only be forged once the quantum computer
-  exists. The exposure begins later, and it applies to signatures and keys that are still
-  relied on at that time, such as long-lived identifiers.
-
-### Severity and verification
-
-- **High**: exploitable against a published artifact now, or one stolen credential away
-  from a substituted package. One finding is marked "high, strategic": it cannot be
-  exploited today but shapes everything else.
-- **Medium**: a real weakness with a narrow precondition, or a missing control the advisory
-  asks for.
-- **Low**: a defect or gap with no demonstrated attack.
-
-Every finding at medium or above was re-checked by a second, independent means: by reading
-the cited code, by repeating the check with a separate program, or both. Section 7 says
-which.
-
-## 3. What the findings mean
-
-### 3.1 The fix for forged BBS proofs has not been released (finding 1, high)
-
-**What was found.** `CHANGELOG.md` has an entry `[1.8.0] - 2026-11-28` whose first line
-reads "BBS: forged proofs no longer verify. Every earlier version accepts them — upgrade."
-But:
-
-- no `v1.8.0` tag exists locally or on the remote; the newest is `v1.7.1`, with 40 commits
-  on `main` after it;
-- `.github/workflows/release.yml` publishes only when a `v*` tag is pushed;
-- all five native binaries inside the published 1.7.1 package contain zkryptium 0.6.1, the
-  affected version;
-- net-did, didcomm-dotnet and zcap-dotnet all pin NetCrypto 1.7.1.
-
-**What it means.** By the project's own description, an application that verifies BBS
-proofs with 1.7.1 or earlier can be shown a proof that passes verification with no genuine
-signature behind it, for disclosed content of the presenter's choosing. A second entry in
-the same section (a disclosed message presented under another message's index) is also
-fixed only on `main`. The `[Unreleased]` section adds two more security changes that have
-not shipped either: validation of BLS public keys on import, and a cap on the work one
-proof verification can cause.
-
-The changelog tells readers to upgrade to a version that, as far as the repository shows,
-they cannot yet install. Anyone verifying BBS proofs through the published package remains
-exposed until a release is cut.
-
-**What limits it.** Only BBS proof verification is affected. Signing, and every other
-algorithm, is not. I did not establish whether any of the three sibling repositories
-verifies BBS proofs.
-
-**What I could not confirm.** Whether 1.8.0 is on nuget.org. Checking would have put the
-package name in a request to an outside service. If it was published some other way, this
-finding falls away. You can confirm in seconds.
-
-**What to do.** Confirm the nuget.org listing. If 1.8.0 is absent, tag and release, then
-move the three downstream pins. The changelog already carries a stop-gap for verifiers that
-cannot upgrade at once.
-
-### 3.2 Who can publish, and what a consumer can check (findings 2, 4, 5, 25, 26)
-
-**What was found.**
-
-- **Publishing (finding 2, high).** The release workflow runs on any tag beginning with `v`,
-  on any commit, using the workflow file from that commit. The job that publishes has no
-  approval gate, and the release workflow does not run the test suite.
-- **Actions (finding 4, medium).** All five GitHub Actions are referenced as
-  `name@v4` or `name@v1`. Those are labels the action's owner can move.
-- **Verification by consumers (finding 5, medium).** The package carries only nuget.org's
-  own signature. There is no signature from you, no build-provenance attestation and no
-  software bill of materials. The native binaries carry no commit identifier and are
-  unsigned, or signed without an identity. A rebuild from the tag produced a file of the
-  same size but different bytes.
-- **Checksums (finding 25, low).** `SHA256SUMS.txt` is produced by the same job it
-  describes, is not signed, and its package line cannot match the file nuget.org serves,
-  because nuget.org adds its signature afterwards.
-- **Tags and commits (finding 26, low).** Release tags and your own commits are unsigned.
-
-**What it means.** Three separate things, each worth stating plainly:
-
-1. *One credential is enough to publish.* Anyone holding a credential that can push a tag
-   (your token or SSH key, a collaborator, an installed application) can publish a package
-   under the NetCrypto name. No second person and no approval step stands in the way. For a
-   cryptography library, a substituted package means leaked keys or accepted forgeries in
-   everything built on it.
-2. *Third-party code runs with your publish rights.* If the repository behind one of those
-   five actions were compromised and its label moved, its code would run inside your publish
-   job the next time you release, without anyone touching your repository.
-3. *A substitution could not be detected afterwards.* nuget.org's signature says "this
-   account uploaded these bytes". It does not say "these bytes were built from this commit".
-   If a native binary were swapped during the build, nobody, including you, would have a
-   way to tell.
-
-**What is already right.** Publishing uses short-lived credentials obtained through OIDC, so
-no long-lived secret sits in the repository. Workflow permissions are least-privilege. The
-Rust dependencies are pinned by hash and built with `--locked`. Pull requests from forks
-cannot reach any credential.
-
-**What I could not see.** GitHub settings (rules restricting who may create `v*` tags,
-environments) and nuget.org settings (the scope of the publishing policy). A tag rule may
-already narrow finding 2.
-
-**What to do.** These are configuration changes, not code:
-
-- Add an `environment:` with a required reviewer to the publish job, and name the same
-  environment in the nuget.org publishing policy.
-- Restrict creation of `v*` tags with a ruleset.
-- Pin each action to a full commit hash.
-- Add a build-provenance attestation for the package and each native binary.
-- Carry file digests from the job that builds to the jobs that pack and publish.
-
-### 3.3 Which native library gets loaded (finding 3, medium)
-
-**What was found.** The BBS native library is requested by bare name
-(`src/NetCrypto/Native/ZkryptiumNative.cs:12`), with no restriction on where the operating
-system may look for it and no check of the file that loads. When the library is not in the
-application folder, the operating system looks elsewhere. On macOS that includes the
-process's working directory. I confirmed the mechanism with the genuine library: the same
-program reported BBS unavailable from one directory and available from another, with
-nothing else changed.
-
-**What it means.** The library deliberately supports running without the native payload:
-BBS then reports itself unavailable, which is a safe failure. This finding turns that safe
-failure into trust in whatever file with the right name is found first. Since the loaded
-library answers every BBS verification, a file placed in the working directory would decide
-which signatures and proofs are accepted.
-
-**What limits it.** Two conditions must both hold. The deployment must lack the native
-payload (the supported BBS-absent mode, or a platform outside the five the package ships
-for), and someone must be able to write to the process's working directory. A normal
-deployment on one of the five platforms, with the payload beside the application, is not
-affected: the application folder is searched first. Windows and Linux were not tested. I
-would expect Windows to behave similarly and Linux not to search the working directory, but
-that is expectation, not evidence.
-
-**What to do.** Load the library by absolute path under the application's base directory,
-using an import resolver. Consider checking a pinned hash before reporting BBS as available.
-Until then, document that a deployment without the native payload must not run from a
-directory others can write to.
-
-### 3.4 Quantum exposure (findings 6, 7, 8, 12)
-
-**What was found.**
-
-- **No post-quantum algorithm (finding 6, high, strategic).** Every key-agreement and
-  signature algorithm in the library is elliptic-curve or pairing-based.
-- **No single backend covers all platforms (finding 7, medium).** .NET 10 includes ML-KEM
-  and ML-DSA, but they report "not supported" on macOS, which is two of the five platforms
-  the package ships for. Microsoft's documentation lists Windows support as "Windows 11
-  Insiders". libsodium stops at ML-KEM-768. BouncyCastle 2.6.2 and later covers every
-  platform, but the repository currently forbids it under `src/`.
-- **The interfaces assume Diffie-Hellman (finding 8, medium).** ML-KEM is a key
-  encapsulation mechanism: the sender uses the recipient's public key to produce a
-  ciphertext and a secret, and the recipient recovers the secret from the ciphertext.
-  `DeriveSharedSecret` cannot express that, and neither can the key-store interfaces. The
-  reference key store also caps key-agreement input at 256 bytes; an ML-KEM-1024 ciphertext
-  is 1568.
-- **Three fixed parameters (finding 12, low to medium).** `KeyAgreement` is always X25519
-  with HKDF-SHA-256. `ConcatKdf` is always SHA-256. BBS has one ciphersuite.
-
-**What it means.**
-
-*For confidentiality, the exposure is current.* The one place the library's key agreement
-protects secrecy downstream is DIDComm, and DIDComm messages travel through third-party
-mediators, where they can be recorded. A message encrypted today that must stay secret for
-ten years is at risk if a capable quantum computer appears within ten years.
-
-*For signatures, the exposure is deferred but long.* A did:key identifier **is** a public
-key, so it cannot be rotated to a new algorithm; the identifier itself would have to be
-replaced. Capability delegation chains and did:webvh update keys have the same long life.
-
-*Some of it cannot be fixed by you.* BBS has no post-quantum equivalent that offers the same
-selective disclosure, in any library. did:webvh is Ed25519 by specification and did:ethr is
-secp256k1 by specification. The advisory's sixth action is written for exactly this: record
-these as not upgradable, with a plan, instead of treating them as failures.
-
-*Nothing has to break to add post-quantum algorithms.* No shipped public signature needs to
-change. The work is additive: new key types, a new interface for key encapsulation, a new
-key-store operation, and encodings. The hard decision is the backend for macOS.
-
-*Size will be felt.* An ML-DSA-87 public key is 2592 bytes and a signature 4627. A did:key
-built from one is about 3,550 characters, which exceeds the reference store's 512-byte alias
-limit.
-
-**An interim step that works today.** With no code change, a consumer can already assemble a
-chain that is entirely CNSA 1.0: P-384 key agreement, HKDF with SHA-384, AES-256 key wrap,
-AES-256-GCM, and ECDSA P-384 with SHA-384. The audit ran it end to end. It does not resist a
-quantum computer, but it is the interim profile the advisory names. Two things stand in its
-way in practice: `ConcatKdf` cannot use SHA-384, so a JOSE-conformant ECDH-ES flow on P-384
-still hashes with SHA-256; and nothing in the documentation shows this chain.
-
-**What to do.** Publish the P-384, SHA-384, AES-256 profile as documentation and a sample
-now. Add a `ConcatKdf` overload that takes SHA-384 or SHA-512. Then plan ML-KEM-1024 first,
-because confidentiality is the exposure that has already started, and ML-DSA-87 second.
-
-### 3.5 Control and visibility (findings 9, 10, 11, 13, 14)
-
-**What was found.**
-
-- **No policy (finding 9, medium).** No option, allow-list or configuration anywhere in the
-  library restricts which algorithms are accepted. `JwkConverter` ignores a key's declared
-  `alg`, `use` and `key_ops`: a P-256 key that declares `alg: ES384` is imported as P-256.
-- **No telemetry (finding 10, medium).** The library emits no log, event, trace or metric.
-- **The replacement seam has gaps (finding 11, medium).** The design's stated route to
-  custom behaviour is to register your own `ICryptoProvider`. Recoverable secp256k1 signing,
-  BBS, key generation and the static helpers do not go through it.
-- **Documentation (finding 13, low).** The README quick start, most samples and several doc
-  comments lead with Ed25519, P-256, X25519 and SHA-256 and never say which choices are on
-  an approved list. One example derives a 128-bit key for `A128GCM`, which no cipher in the
-  library accepts.
-- **Unknown key types (finding 14, low).** A few `switch` statements treat a key type they
-  do not recognize as valid, so a key type added later could pass through them unchecked.
-
-**What it means.** The type of key a verifier ends up using is decided by data the other
-party controls: the curve named in a JWK, or the prefix of a multibase key. If your
-application means to accept only P-384 and is handed an Ed25519 key with a valid Ed25519
-signature, the library verifies it and returns `true`. Nothing was forged; the application
-simply has to check the key type itself, every time, at every entry point.
-
-That is a common design for a library of primitives. It is also exactly what the advisory's
-fifth action says not to leave in place ("configure the product to exclusively use the
-approved cryptography profile"), and the sixth action's request for detection cannot be met
-at all: an operator cannot learn from the library whether anything still uses P-256.
-
-Finding 11 matters because it closes the obvious workaround. A team that writes a
-"P-384 only" provider and registers it would reasonably believe the restriction holds
-everywhere. It does not.
-
-**What to do.** Add an algorithm policy that the providers, the import functions and the key
-stores all honor, with a ready-made P-384, SHA-384, AES-256 preset. Add an event source or
-meter that records operation, algorithm and outcome. Label approval status in the README
-table.
-
-### 3.6 Key-use and trust-boundary defects (findings 15 to 20, all low)
-
-None of these gave an attacker a forgery or a key. Each is a place where the code does less
-than its own contract says, or where a safe habit is left to the caller.
-
-- **Digest signing is an unlisted capability (15).** `SignDigestAsync` signs any 32 bytes
-  with a secp256k1 key. Because an ES256K signature is a signature over the SHA-256 of the
-  message, whoever may request digest signatures can obtain a valid message signature. That
-  is inherent in signing raw digests, which Ethereum requires. The gap is that the
-  capability list does not mention the operation, while the contract says an unlisted
-  operation must fail. Someone building a hardware-backed store from this model could
-  expose it without realizing it grants full signing rights on that key.
-- **Keys are not bound to one purpose (16).** The same private key can sign and perform key
-  agreement on the NIST curves, and one BLS key works for plain BLS and for BBS. No attack
-  was shown, and a verifier cannot confuse the two signature kinds. Using one key for two
-  purposes is discouraged because a flaw in one use can then expose the other.
-- **A signer can outlive its key (17).** If an alias is deleted and re-created with a
-  different key, an existing `KeyStoreSigner` keeps announcing the old public key while
-  signing with the new one. The signature will not verify under the announced key, so the
-  result is a visible failure, not a forgery. But NFR-6 says a stale handle must throw, and
-  on the ordinary signing path it does not.
-- **Provider output is trusted on the older paths (18).** The older `IKeyStore` methods
-  return whatever a replaced provider produced, unchecked, and the newer store accepts an
-  all-zero key-agreement result from a provider. This only matters if the provider itself
-  is faulty or hostile.
-- **A JWK length check is missing (19).** `JwkConverter` accepts an Ed25519 or X25519 key of
-  any length, which NFR-3 requires it to reject. Using such a key fails later, safely. A
-  doc comment also claims these curves have no invalid points, which is not true of
-  Ed25519.
-- **One key, several spellings (20).** The same key or signature can be written several
-  ways: six multibase encodings, JWK coordinates with a trimmed or padded value, and ECDSA
-  signatures with an unusual integer encoding. This matters only to code that compares keys
-  or signatures as text or bytes, for example a block-list or a replay cache.
-
-Findings 17 and 19 are the two I would fix first: both are small, both contradict a written
-requirement, and I reproduced both.
-
-### 3.7 Dependencies and build hygiene (findings 21 to 24, 27)
-
-- **The BLS package version is unlisted (21, low).** `Nethermind.Crypto.Bls` 1.0.5 has been
-  hidden on nuget.org by its publisher; only `0.3.17.15` is listed. Restores still work,
-  but the tools that report outdated packages stay silent, and the exact revision of the
-  underlying blst library cannot be stated. It means your pairing backend sits on a line
-  its publisher has withdrawn, without any tool telling you.
-- **A yanked Rust crate (22, low).** `sha2` 0.11.2 was withdrawn by its authors two days
-  after the lockfile last changed. The bug behind the withdrawal affects processor targets
-  you do not ship. Builds still work. Moving to 0.11.3 is routine.
-- **No advisory scan for Rust in CI (23, low).** Nothing runs `cargo audit`, and the release
-  pack step would only warn about a known-vulnerable NuGet package.
-- **Some inputs float (24, low).** Runner images and the SDK patch level are not pinned, and
-  there is no NuGet lock file. The README says "pinned sources", and six statements across
-  the README, the PRD and the native README claim more than the workflows do.
-- **Smaller notes (27, informational).** The AEAD functions take a caller-supplied nonce
-  and offer no variant that generates one. For AES-GCM, reusing a nonce under one key is
-  catastrophic, so a generating overload would remove a sharp edge. Both KDFs accept an
-  empty secret. One README row names the wrong backend.
-
-No scanner reports a known vulnerability against any pinned version.
-
-## 4. What is in good shape
-
-- **Symmetric cryptography.** AES-GCM, AES key wrap and AES-CBC-HMAC accept 256-bit keys
-  only. Shorter keys, truncated tags and other nonce sizes are rejected.
-- **No legacy algorithms.** RSA, DSA, classic Diffie-Hellman, SHA-1, MD5 and 3DES cannot be
-  reached through the library.
-- **Key agreement.** Weak X25519 peer keys are refused, with no predictable secret. Invalid
-  points on the NIST curves are refused.
-- **Signature verification.** No forged Ed25519, ECDSA or BLS signature was accepted in any
-  of the attempts.
-- **The newer key-store interface.** It refused every algorithm it does not advertise,
-  including look-alike and differently-cased identifiers.
-- **The native boundary.** No out-of-bounds read or crash was reached. Errors in the Rust
-  code are caught before they cross into .NET. Secret keys are wiped on the Rust side.
-- **Publishing credentials.** Short-lived, with no stored secret.
-
-## 5. Recommended order of work
-
-1. **Release the fix (finding 1).** Confirm the nuget.org listing; if 1.8.0 is absent, tag,
-   release, and move the downstream pins.
-2. **Gate publishing (findings 2 and 4).** Environment with a reviewer, tag ruleset, actions
-   pinned by commit. Configuration only.
-3. **Fix native loading (finding 3).** A small, contained code change.
-4. **Publish the interim profile (findings 12 and 13).** Documentation, one sample, and a
-   `ConcatKdf` overload.
-5. **Close the two small contract gaps (findings 17 and 19).**
-6. **Add provenance (finding 5).** Attestation, digests between jobs, a commit identifier in
-   the native library.
-7. **Design the policy and telemetry surface (findings 9 to 11).** This needs a design
-   decision before code, since it touches the "single provider" posture in the concept
-   document.
-8. **Plan post-quantum support (findings 6 to 8).** ML-KEM-1024 first. Decide the macOS
-   backend; that choice drives the rest.
-9. **Housekeeping (findings 21 to 24).**
-
-## 6. What this audit did not cover
-
-- **Other platforms.** Every probe ran on macOS arm64. Native library loading, ECDSA
-  signature parsing and platform post-quantum support may differ on Linux and Windows.
-- **The nuget.org listing** for NetCrypto 1.8.0.
-- **GitHub and nuget.org settings**, which are not visible from a checkout.
-- **A real ML-KEM or ML-DSA run** through the .NET types, which are unsupported on this
-  machine.
-- **`dataproofs-dotnet`**, where the DIDComm encryption envelope is assembled.
-- **Timing side channels**, and the internals of blst and libsodium beyond their versions.
-- **Fixes.** Nothing was changed. This is a report of what exists.
-
-## 7. All findings at a glance
-
-"Checked" says how the finding was confirmed independently of the agent that first reported
-it. "Reproduced" means a separate program was written and run for this report.
-
-| # | Severity | Finding | Checked |
-|---|---|---|---|
-| 1 | High | Fix for forged BBS proofs is not in any tagged release | Tags, lockfile at the tag, published binaries; nuget.org listing not checked |
-| 2 | High | One pushed tag publishes, with no approval gate and no tests | Read the workflow |
-| 3 | Medium | Native library found through the working directory, with no integrity check | Reproduced on macOS |
-| 4 | Medium | Actions pinned by mutable tag | Read the workflows |
-| 5 | Medium | No publisher signature, provenance or reproducible build | Signature type reproduced; rebuild by one agent |
-| 6 | High, strategic | No post-quantum key agreement or signature | Three agents; source read |
-| 7 | Medium | No backend covers all five platforms for ML-KEM-1024 and ML-DSA-87 | Probed on macOS by three agents; other platforms from documentation |
-| 8 | Medium | No interface for key encapsulation; store limits below post-quantum sizes | Limits read; rest by agent probe |
-| 9 | Medium | No algorithm policy; JWK `alg` ignored | Reproduced |
-| 10 | Medium | No telemetry of algorithm use | Searched the source |
-| 11 | Medium | Replacing the provider does not cover all cryptography | Read the call sites |
-| 12 | Low to medium | `KeyAgreement`, `ConcatKdf` and BBS fixed to non-approved parameters | Read the source |
-| 13 | Low | Documentation leads with non-approved algorithms, unlabelled | Example read |
-| 14 | Low | Unknown key types treated as valid in some `switch` arms | One site read; rest by agent probe |
-| 15 | Low | Digest signing is an unlisted capability equivalent to message signing | Reproduced |
-| 16 | Low | Keys not bound to one purpose | Two agents |
-| 17 | Low | A signer keeps its old identity after its alias is re-created | Reproduced |
-| 18 | Low | Provider output trusted on the older paths | Agent probe |
-| 19 | Low | JWK import and export skip the length check for Ed25519 and X25519 | Reproduced |
-| 20 | Low | Several encodings resolve to one key or signature | Agent probe, macOS only |
-| 21 | Low | BLS package version unlisted; blst revision unknown | Public registry listing |
-| 22 | Low | Yanked `sha2` in the Rust lockfile | `cargo audit` re-run |
-| 23 | Low | No Rust advisory scan in CI; pack step only warns | Searched the workflows |
-| 24 | Low | Floating build inputs; six documentation claims not borne out | Read; claims by one agent |
-| 25 | Low | Checksum file unsigned and self-produced; no digests between jobs | Read the workflow |
-| 26 | Low | Release tags and owner commits unsigned | `git tag -v` |
-| 27 | Informational | Caller-supplied nonces, empty KDF secrets, one README error | Agent probe |
+| Audit date | 3 December 2026 |
+| Source | NetCrypto `964d0a2`, version 1.8.0 in the project file. The follow-up started at `43a712e` on `docs/cnsa-pqc-readiness-audit`. Only the two original audit documents differ between those commits. |
+| Public release | NetCrypto 1.7.1, tag `v1.7.1`, commit `b38a6c1`. Checked the live NuGet version index, GitHub release list and cached repository-signed package. |
+| Advisory | *Immediate Actions to Push Toward Post-Quantum*, December 2026, version 1.0. Pages 1–4 give the six actions. Pages 6–7 define the algorithm tables. [NSA publication](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) |
+| Audit trail | The [original inventory and probe record](todo20261203-085430-cnsa-pqc-audit.md) preserves the first review. The [follow-up verification record](todo20261203-100245-cnsa-pqc-recheck.md) identifies checks repeated on macOS arm64 with .NET SDK 10.0.404. |
+
+## 1. Decisions for maintainers and operators
+
+1. **Treat the published BBS verifier as affected today.** The public NuGet index ends at 1.7.1. All five native binaries in that package identify zkryptium 0.6.1. The repository documents acceptance of forged selective-disclosure proofs in that version. DataProofs calls the affected method, and the credentials library can register that verifier. Until a fixed package has reached the consuming application, disable affected verification or enforce the project's documented interim checks. [NuGet versions](https://api.nuget.org/v3-flatcontainer/netcrypto/index.json) · [Security changes and interim checks](../CHANGELOG.md#180---2026-11-28)
+2. **Track the plain BLS crash separately.** Both tagged and audited source pass caller-owned buffers to a native decoder. The project previously recorded a process crash when another thread changed a buffer during verification. An ordinary remote request supplying stable bytes does not establish that precondition. This is a current memory-safety issue in a different backend from the BBS proof defect. [Issue 61](https://github.com/moisesja/crypto-dotnet/issues/61)
+3. **Prioritize long-lived confidential messages for PQ migration.** NetCrypto exposes only classical key establishment. A recorded DIDComm envelope can remain sensitive beyond the lifetime of its classical protection. AES-256 inside the envelope cannot protect it once the recipient's key agreement is defeated. Signature users face a different decision about how long they will trust classical issuer, update or delegation keys. [Provider dispatch](../src/NetCrypto/DefaultCryptoProvider.cs) · [Key types](../src/NetCrypto/KeyType.cs)
+4. **Strengthen the release gate before relying on it as evidence of a fix.** The job runs a BBS signature smoke test on three hosted operating systems. It does not exercise proof verification or require full CI on the exact tagged commit. The live GitHub rulesets query returned no rulesets. Who can publish still depends on credentials and the registry-side Trusted Publishing policy. [Release workflow](../.github/workflows/release.yml) · [Packaged smoke program](../.github/smoke/Program.cs)
+
+The original IDs 1–27 remain in §5. The recheck confirms 1 on the public feed and gives separate entries to the plain BLS crash (28), release-only dependency advisories (29) and BBS proof workload (30). The two additional findings concern an uncleared derived-key copy (31) and a stale native library in local test output (32). Deployment counts and live production exposure remain unknown.
+
+## 2. Applying the six advisory actions
+
+| Action and PDF page | Evidence in this audit | Owner and outstanding work |
+|---|---|---|
+| 1. Inventory cryptography, p. 1 | §3 identifies algorithms, parameters, versions and call sites. §4 distinguishes confidentiality, authenticity and availability. | Library maintainers own the primitive inventory. Service owners must add deployed versions, owners, ingress, reliance by other systems, data retention and mission impact. |
+| 2. Update TLS, p. 2 | NetCrypto implements no TLS endpoint. NuGet restore, CI and publication depend on external services. The prior review observed TLS 1.2/1.3 and classical certificates on build endpoints. One observed handshake describes a negotiated connection, not all settings the service permits. | Owners of application ingress, internal endpoints and proxies should verify the TLS version, cipher suite, key-exchange group and certificate chain separately. Prefer TLS 1.3. Where needed, apply the advisory's TLS 1.2 interim profile or its RFC 10024 TLS hybrid guidance. Record exceptions and observed negotiations. [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) |
+| 3. Prepare CAs and trust anchors, p. 2 | The library operates no CA. The verified 1.7.1 NuGet repository signature chains through DigiCert. The original inventory records an RSA-3072 leaf and RSA-4096 CA keys. The package and timestamp rely on classical trust. | NuGet, its CA and consumers' platform trust stores control this chain. Release and platform owners should record the provider's PQ roadmap and test acceptance of replacement roots. The advisory names RSA-3072 or P-384 as a classical baseline for root updates, with a legacy RSA-2048 exception. |
+| 4. Update certificates and signing, p. 3 | Findings 2–5, 21, 25–26 cover who can publish, what is signed, and whether native binaries can be traced to source. | Release engineering owns the publisher process. Assign renewal contacts, track the repository-signing leaf's May 2027 expiry separately from timestamp validity, stage rotation with consumers, and verify signed package and native manifests before retiring old trust. |
+| 5. Upgrade and enforce a profile, pp. 3–4 | 1.7.1 still carries older native code. The public API exposes neither ML-KEM nor ML-DSA. No common setting restricts all providers, imports, stores and direct helper calls. | Maintainers should qualify corrected packages and PQ-capable backends on each supported platform. Protocol owners select and test interoperable suites. Require an explicit failure when the deployment's required profile is unavailable. |
+| 6. Contain exceptions and detect live use, p. 4 | The primitive library supplies no operation-level telemetry. DIDComm already records JOSE key-management and content-encryption identifiers at its service boundary. Those tags alone do not identify the ECDH curve. [DIDComm trace tags](https://github.com/moisesja/didcomm-dotnet/blob/667d1d3dccb703b973a598670a82eac3c9577deb/src/DidComm.Core/Facade/DidCommClient.cs#L333) | Service owners can restrict affected routes and issuers now. Collect algorithm, operation, curve, outcome and deployed version at a trusted boundary. Compare counts before and after migration, investigate residual classical use, and assign an expiry to each exception. |
+
+The advisory sets its CNSA yardstick for US national security systems. An algorithm's presence in an appendix table establishes a match for that primitive and purpose. A production profile also depends on protocol parameters, implementation, configuration and key management. This review makes no certification determination.
+
+## 3. What NetCrypto and its consumers use
+
+| Use | Inventory at the audited source | Interpretation under the supplied appendix |
+|---|---|---|
+| Key establishment | Raw X25519, ECDH P-256/P-384/P-521. The convenience `KeyAgreement` method fixes X25519 and HKDF-SHA-256. Ed25519-to-X25519 conversion also exists. | All are quantum-vulnerable. Only P-384 ECDH appears in interim Table II. The inventory prompt on p. 1 also mentions P-521. Table II specifies P-384 alone. |
+| Signatures and proofs | Ed25519, ECDSA P-256/SHA-256, P-384/SHA-384, P-521/SHA-512, secp256k1 including recoverable digest signatures, plain BLS12-381 G1/G2, and BBS BLS12-381/SHA-256 selective disclosure. | P-384/SHA-384 matches the classical ECDSA entry. Table I specifies ML-DSA-87 for general signatures and ML-KEM-1024 for establishing keys. There is no Table I selective-disclosure replacement for BBS. |
+| Symmetric and hash | AES-GCM and AES-KW each take a 32-byte AES key. A256CBC-HS512 takes a **64-byte composite key** split into 32-byte MAC and AES keys. Also exposed are XChaCha20-Poly1305, SHA-256/384/512, Keccak-256, HKDF with three SHA-2 choices, and SHA-256 Concat KDF. | AES-256 is in both tables. SHA-384 is in both and SHA-512 in Table I. The approval of a component does not establish approval of an entire AEAD, KDF, JOSE suite or deployment. Keccak-256 differs from standardized SHA-3. [CBC-HMAC contract](../src/NetCrypto/AesCbcHmacCipher.cs) |
+| Signing software and hardware | Release checksums and the NuGet repository signature use SHA-256. No publisher-controlled PQ signature appears in the workflow. | Table I also permits LMS/XMSS for software and firmware signing. Its SHA3-384/512 allowance is limited to internal hardware functionality. These exceptions do not extend to general DID signatures or release-file hashing. |
+| Internal hashes | The capable store hashes mutation-request fingerprints and capability revisions with SHA-256. These operations remain even when a caller selects P-384 for signing. | The first supports idempotency and conflict detection. The second identifies a capability snapshot. Record both when defining what a profile covers. Neither is an envelope key exchange. [Store implementation](../src/NetCrypto/CapableInMemoryKeyStore.cs) |
+
+The managed pins include NSec 26.4.0 (resolved libsodium 1.0.22), NBitcoin.Secp256k1 4.0.0, Nethermind.Crypto.Bls 1.0.5, NetCid 1.6.0 and Microsoft.IdentityModel.Tokens 8.19.1. Native BBS uses zkryptium 0.9.0 at the audited commit and 0.6.1 in 1.7.1. The previous [component inventory](todo20261203-085430-cnsa-pqc-audit.md#products-at-patch-level) records additional dependencies. Scan results for the current checkout and the released artifact differ (§4). [Managed pins](../Directory.Packages.props) · [Native lockfile](../native/zkryptium-ffi/Cargo.lock)
+
+### Protocol and platform constraints
+
+**DIDComm confidentiality.** In the local DidComm checkout `667d1d3`, `EnvelopeWriter` delegates to the DataProofs JOSE builder. DataProofs `3e35209` derives the raw ECDH secret and calls NetCrypto's SHA-256 Concat KDF. RFC 7518 §4.6.2 fixes SHA-256 for ECDH-ES. Switching either peer to HKDF-SHA-384, or changing the hash under that algorithm identifier, changes the wire protocol. P-384 with SHA-384 and AES-256 can be demonstrated as individual primitives. Migrating an envelope needs a compatible, explicitly identified suite at both ends. TLS controls protect the corresponding transport hop. Mediators and stored end-to-end envelopes have their own exposure. [Downstream KDF](https://github.com/moisesja/dataproofs-dotnet/blob/v2.1.0/src/DataProofsDotnet.Jose/Encryption/EcdhEsKdf.cs#L170) · [RFC 7518 §4.6.2](https://www.rfc-editor.org/rfc/rfc7518#section-4.6.2) · [Concat KDF implementation](../src/NetCrypto/ConcatKdf.cs)
+
+**Identities and credentials.** A `did:key` that embeds an old public key requires a new identifier and a trust transition. For rotatable identifiers, issuers and delegations, inventory validity periods, update-key algorithms and relying-party support. For `bbs-2023`, Ethereum and method-specific keys, a change of primitive can change the proof format or identifier. Continue those uses only under an explicit exception where required, with a replacement or retirement milestone.
+
+**Backend and API readiness.** Microsoft's support matrix lists OpenSSL 3.5+ for Linux ML-KEM/ML-DSA, Windows 11 Insiders for CNG, and no Apple support through these .NET APIs. The earlier macOS probe reported both unsupported. No backend in the shipped default configuration covers the two required algorithms across all five RIDs. BouncyCastle is currently a test dependency. Any production alternative needs a separate evaluation and positive and unsupported-platform tests. [Microsoft platform matrix](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-kem) · [Production references](../src/NetCrypto/NetCrypto.csproj)
+
+The existing agreement request accepts a peer public key and returns one secret. A KEM also produces ciphertext at encapsulation and consumes it at decapsulation. ML-KEM-1024 ciphertexts are 1,568 bytes, which exceeds the capable store's 256-byte peer-input limit. ML-DSA-87 public keys and signatures are 2,592 and 4,627 bytes respectively. The 512-byte UTF-8 limit is on **aliases** and affects consumers that embed an encoded public key in an alias. Define separate KEM operations, encodings and size contracts. The current store enumerates every `KeyType` for Generate/Import, so adding enum values also requires runtime capability checks, length validation and a decision about existing external providers. [Store limits and capability construction](../src/NetCrypto/CapableInMemoryKeyStore.cs) · [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) · [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)
+
+## 4. Findings that change the priority of work
+
+### 1 and 30. The public BBS verifier has integrity and availability exposure
+
+The NuGet version index returned 1.7.1 as its highest version on 3 December. GitHub's newest public release was also `v1.7.1`. That tag pins zkryptium 0.6.1, and each packaged RID carries its version string. The changelog records an issuer-authenticity failure for BBS presentations, a separate disclosed-index binding defect, and acceptance of an identity public key by affected BBS verification paths. A verifier relying on one of these results can accept a presentation the issuer did not authorize. These are documented pre-quantum defects. [NuGet package](https://www.nuget.org/packages/NetCrypto/1.7.1) · [GitHub release](https://github.com/moisesja/crypto-dotnet/releases/tag/v1.7.1) · [Project security record](../CHANGELOG.md#180---2026-11-28)
+
+The DataProofs checkout and its `v2.1.0` tag both pin NetCrypto 1.7.1. In `Bbs2023Cryptosuite.cs` the default constructor selects `DefaultBbsCryptoProvider` at line 111, and lines 661–670 turn its `VerifyProof` result into success or failure. The credentials checkout `d90d000` pins DataProofsDotnet.Rdfc 2.1.0 and NetCrypto 1.7.1. Its RDFC extension registers that verifier on opt-in. NetDid, DIDComm and Zcap also reference 1.7.1 in the reviewed snapshots. Their reference alone establishes dependency exposure, not use of BBS verification. [DataProofs verifier](https://github.com/moisesja/dataproofs-dotnet/blob/v2.1.0/src/DataProofsDotnet.Rdfc/DataIntegrity/Bbs2023Cryptosuite.cs#L661) · [Credentials registration](https://github.com/moisesja/credentials-dotnet/blob/d90d0004b954fdcf977249268ab0db6b8ef98581/src/Credentials.Rdfc/CredentialsRdfcBuilderExtensions.cs#L61)
+
+**Finding 30, availability.** Separately, `v1.7.1` places no message-count bound on `VerifyProof` before expensive native work. The project's prior performance review recorded seconds of CPU time for one rejected proof. Audited source defaults to 4,096 messages and checks the bound before native verification. It still needs endpoint-specific request-size, concurrency and rate limits. The count limit does not constrain total service load or the cost of reading all caller inputs. Deployments accepting untrusted proofs should size those limits for the largest legitimate credential. [Release verifier](https://github.com/moisesja/crypto-dotnet/blob/v1.7.1/src/NetCrypto/DefaultBbsCryptoProvider.cs#L214) · [Source guard](../src/NetCrypto/DefaultBbsCryptoProvider.cs) · [Project performance record](../CHANGELOG.md#unreleased)
+
+### 28. Plain BLS verification can read beyond a changing input buffer
+
+In both 1.7.1 and `964d0a2`, `DefaultCryptoProvider.VerifyBls` passes the caller's key and signature spans directly into Nethermind's decoders for both BLS orientations. A second in-process writer can change shared backing storage during native decoding. The issue-54 review documented a macOS process crash on this separate verification path. The import validator now decodes a bounded private copy. That fix does not cover plain signature verification. Source and the published tag were checked independently in this follow-up. The prior crash was not rerun. Remote reachability requires evidence about buffer sharing in a host. Key disclosure and code execution have not been established. [Verification source](https://github.com/moisesja/crypto-dotnet/blob/964d0a2/src/NetCrypto/DefaultCryptoProvider.cs#L527) · [Prior crash record](todo20261129-issue54-bls-public-key-validation.md#out-of-scope-reported-not-fixed) · [Issue 61](https://github.com/moisesja/crypto-dotnet/issues/61)
+
+Until the fix ships, verification callers should retain exclusive ownership of the input bytes throughout the call. The permanent fix belongs in the library. Validate supported encodings and lengths, decode private snapshots of both inputs, preserve valid input compatibility, and check both public-key groups on each supported platform. [Existing private-copy validation](../src/NetCrypto/BlsPublicKeyValidator.cs)
+
+### 2–5 and 25–26. What authenticates a release
+
+- **Publication.** A `v*` tag initiates native builds, packaging and smoke tests. The publish job depends on pack and smoke, has OIDC and release-write permissions, and names no protected environment. Full CI runs on pull requests and pushes to `main`, with no check here linking the tagged commit to a successful run. For release gating, require an authorized tag targeting a reviewed, tested commit. Inspect the NuGet-side policy and require a reviewer for publication. The repository rulesets API, including inherited rulesets, returned `[]`. Registry policy and credential access were not inspected. [Release workflow](../.github/workflows/release.yml) · [Build workflow](../.github/workflows/build.yml)
+- **What was tested.** The packed smoke exercises BBS sign/verify on three hosted OS legs. Linux arm64 and macOS x64 receive presence checks. The test enables both the local feed and nuget.org without source mapping. A re-run for an existing version does not prove which copy was exercised. Scope NetCrypto to the newly packed feed, use an isolated cache and include proof-verification regression coverage in the release gate. A clean run should identify the exact candidate payload tested. [Smoke program](../.github/smoke/Program.cs) · [NuGet source mapping](https://learn.microsoft.com/en-us/nuget/consume-packages/package-source-mapping)
+- **What a consumer can verify.** `dotnet nuget verify --all` successfully verified 1.7.1's SHA-256 NuGet **repository** signature on this host, with a timestamp revocation-status warning. This authenticates the repository-signed package. The workflow supplies no publisher signature, authenticated source-to-binary attestation or SBOM. Deterministic managed build settings and SourceLink supply useful source metadata. One previous macOS rebuild differed byte-for-byte. That observation concerns that rebuild only. [Build metadata](../Directory.Build.props) · [Package project](../src/NetCrypto/NetCrypto.csproj)
+- **Digests and signing.** GitHub's artifact actions validate archive digests on download and document a warning on mismatch. The workflow does not independently authenticate each native file from build through publication. Its unsigned SHA-256 manifest describes the pre-NuGet archive. NuGet's added signature changes the whole-file digest. Match extracted payload hashes and publish a signed, source-bound manifest. Pin third-party actions to full commit IDs. The `v1.7.1` tag object is unsigned. Its target merge commit contains a signature header. The two objects have different signing evidence. [Workflow](../.github/workflows/release.yml) · [GitHub artifact digest behavior](https://docs.github.com/en/actions/tutorials/store-and-share-data#validating-artifacts)
+- **Which native implementation runs.** The managed BBS provider requests a bare library name and tests one symbol. The original macOS review observed working-directory resolution when the packaged library was missing. The 1.7.1 macOS binary exports the same BBS symbols declared by the audited source, so an availability result also cannot identify a patched implementation. This is a conditional deployment risk. Check the actual runtime path and release digest, resolve from trusted deployment locations, and fail closed for a missing or incompatible payload. Search order on Windows and Linux was not tested. [Probe](../src/NetCrypto/DefaultBbsCryptoProvider.cs) · [Native imports](../src/NetCrypto/Native/ZkryptiumNative.cs)
+
+### 21–23 and 29. The deployed dependency graph differs from the checkout
+
+Using the same local RustSec database (`9afcb877`, 3 December), `cargo audit --no-fetch` found zero vulnerability entries in the audited Cargo lockfile. The **release lockfile** produced one vulnerability for timing variability in `crypto-bigint` 0.5.5 and one unsoundness warning for `rand` 0.8.5 involving a custom logger. These are dependency matches. Whether a shipped NetCrypto call exercises the affected operation or logger configuration remains unverified. The BBS proof defect has independent project evidence. Scanning the .NET solution's restored managed dependencies reported no advisories and does not inspect crates compiled into a native binary. [RustSec timing advisory](https://rustsec.org/advisories/RUSTSEC-2026-0387.html) · [RustSec rand warning](https://rustsec.org/advisories/RUSTSEC-2026-0097.html)
+
+The current lockfile still pins `sha2` 0.11.2. The crates.io sparse index marks it yanked and 0.11.3 unyanked. A yank and a vulnerability advisory are distinct signals. NuGet registration confirms `Nethermind.Crypto.Bls` 1.0.5 is unlisted. Its package manifest identifies binding commit `a53533fc`. At that commit the publisher workflow builds blst from a dispatch-supplied ref defaulting to `master` and replaces the checked-in native binaries at pack time. The binding commit alone therefore cannot identify the blst source in the package. Ask the publisher for the resolved commit and per-platform build evidence. [crates.io index](https://index.crates.io/sh/a2/sha2) · [NuGet registration](https://api.nuget.org/v3/registration5-gz-semver2/nethermind.crypto.bls/1.0.5.json) · [Binding publisher workflow](https://github.com/NethermindEth/blst-bindings/blob/a53533fc0112f16a453f744c39cb12cecf953784/.github/workflows/test.yml)
+
+### 31. Partial-block Concat KDF leaves an extra copy of the derived key
+
+For a requested key length that is not a multiple of 32 bytes, `ConcatKdf.DeriveKey` computes whole SHA-256 blocks into a managed array, copies the requested prefix into a second array, and returns the second. The first array still contains the complete returned key. Callers can wipe only the copy they receive. This path is identical in 1.7.1 and the audited source. The repository's 16-byte RFC 7518 test exercises it in normal use. The reviewed DIDComm A256KW paths request 32 bytes and return the original array. The impact is residual secret material for an observer who already has process-memory access. No disclosure or retention duration was measured. FR-18 is scoped to asymmetric keys and their intermediates. [KDF output handling](https://github.com/moisesja/crypto-dotnet/blob/964d0a2/src/NetCrypto/ConcatKdf.cs#L80) · [Published-vector test](../tests/NetCrypto.Tests/Crypto/Kdf/ConcatKdfTests.cs)
+
+Write complete blocks directly into an exact-size result, then use a cleared scratch block for a partial tail. Alternatively, clear the separate rounded buffer on all exit paths. Preserve the published-vector output and cover both partial- and whole-block requests.
+
+### 32. The local test output contains the pre-fix BBS backend
+
+The ignored native release directory and both Debug and Release test outputs in the working checkout contained the same dylib. All three copies contained the zkryptium 0.6.1 build marker and had SHA-256 `fc0f0b422c223beab92c2c4ca2a15f1c4db1fad2e591a517583c8c44233d2b3d`. The audited lockfile pins 0.9.0. Test and BBS sample projects copy an existing native file with `PreserveNewest`, without rebuilding it or checking its backend version. The provider probes a symbol available in both versions. This can give a developer the wrong backend for validation even when the expected file is found in the intended directory. Finding 3 concerns a different case where resolution falls back to another directory. [Test project](../tests/NetCrypto.Tests/NetCrypto.Tests.csproj) · [BBS sample project](../samples/NetCrypto.Samples.Bbs/NetCrypto.Samples.Bbs.csproj) · [Availability probe](../src/NetCrypto/DefaultBbsCryptoProvider.cs)
+
+CI's native-present job explicitly builds with `--locked`. Local file inspection establishes the version available to tests. Which version any earlier test run or production application loaded remains unknown. Build native code from the reviewed lockfile before copying it, couple the managed/native versions explicitly, and have validation identify the artifact actually under test. In a clean source snapshot, the rebuilt native binary and the managed test output had matching hashes and the 0.9.0 build marker. The macOS loader trace confirmed the BBS sample loaded that snapshot's binary. [CI](../.github/workflows/build.yml) · [Follow-up verification record](todo20261203-100245-cnsa-pqc-recheck.md)
+
+## 5. Finding register and comparison with the first review
+
+Severity reflects consequence and preconditions at this baseline. **High strategic** denotes a migration priority. **Conditional** identifies a technical or operational precondition. Rows citing the original probe record retain its platform and scope.
+
+| ID | Severity | Disposition and evidence |
+|---|---|---|
+| 1 | High | **Confirmed on the public feed.** The 1.7.1 BBS integrity defects remain in the latest public package. Downstream verifier and opt-in registration traced in §4. |
+| 2 | High, conditional | **Narrowed.** Tagged publication lacks an exact-commit full-suite gate and protected publish environment. Smoke tests and OIDC exist. Effective authority also depends on registry settings. |
+| 3 | Medium, conditional | **Retained.** Original macOS native search-path observation requires missing trusted payload and a writable search location. Single-symbol availability also leaves native version unverified. |
+| 4 | Medium | **Retained.** Mutable action tags appear in build and release, including the credentialed publish job. Their change authority lies upstream. |
+| 5 | Medium | **Narrowed.** The package's repository signature verifies. Publisher identity and native source-to-binary provenance lack independent evidence. |
+| 6 | High strategic | **Confirmed for public-key operations.** Default signing and agreement are classical. Long-retained confidential traffic has the earliest exposure. AES-256 and SHA-384/512 remain useful. |
+| 7 | Medium, readiness | **Narrowed to shipped backends.** No current production configuration supplies both CNSA 2.0 algorithms across all five RIDs. Platform documentation and prior macOS result in §3. |
+| 8 | Medium, readiness | **Retained.** KEM operations, capability discovery, encodings and suitable bounds need design. The alias limit matters only when an application embeds long key material in an alias. |
+| 9 | Medium, conditional | **Retained.** `JwkConverter` extracts key material from `kty`/`crv` without enforcing `alg`, `use` or `key_ops`. Authorization belongs at a trusted protocol boundary. A conflicting declaration alone does not demonstrate signature bypass. [Converter](../src/NetCrypto/JwkConverter.cs) |
+| 10 | Medium, readiness | **Narrowed.** No NetCrypto operation-level metrics, events or tracing were identified. DIDComm's `DidCommClient.cs` already records JOSE `alg` and `enc` on active traces. Curve and complete call coverage remain open. |
+| 11 | Medium, readiness | **Retained.** One `ICryptoProvider` registration does not cover BBS, key generation, static helpers or recoverable digest signing. BBS and key generation have their own injectable interfaces. [Registrations](../src/NetCrypto/ServiceCollectionExtensions.cs) |
+| 12 | Low–medium, readiness | **Corrected remedy.** Convenience key agreement fixes X25519/HKDF-SHA-256. Concat KDF and BBS have fixed parameters. Preserve JOSE wire semantics and treat any separately specified suite as a coordinated migration. |
+| 13 | Low | **Retained.** Examples emphasize classical choices and the Concat KDF example derives an A128GCM-sized key. Label examples by protocol, purpose and profile. [Example](../src/NetCrypto/ConcatKdf.cs) |
+| 14 | Low | **Retained.** `IsValidEcPoint`'s default arm can return true for undefined enum values. Other dispatchers reject unknown types. New enum values also need explicit store capabilities and lengths. [Key validation](../src/NetCrypto/KeyTypeExtensions.cs) |
+| 15 | Low | **Narrowed.** Recoverable digest signing is accessible via the legacy operation but absent from the capable request catalog. Document and authorize it separately when granting key use. No bypass of the capable request dispatcher was shown. [Catalog](../src/NetCrypto/KeyStoreCapabilities.cs) |
+| 16 | Low, conditional | **Retained.** A suitable NIST key can both sign and agree, and a G2 key can serve plain BLS and BBS. Stores that require purpose separation must enforce it at provisioning and use. |
+| 17 | Low, integrity | **Qualified.** Ordinary `KeyStoreSigner.SignAsync` delegates by alias while advertising the saved public key. After alias rebinding it can sign with the replacement key. FR-7b explicitly scopes instance-bound requests, while NFR-6 describes stale-handle protection broadly. Prefer instance-bound calls and resolve the legacy contract. [Signer](../src/NetCrypto/KeyStoreSigner.cs) · [PRD](../netcrypto-prd.md) |
+| 18 | Low, conditional | **Retained.** Legacy calls trust injected provider output. The capable agreement path checks secret length and can accept a correctly sized all-zero result from a faulty provider. The default X25519 provider rejects low-order peers in the original tests. [Store](../src/NetCrypto/CapableInMemoryKeyStore.cs) |
+| 19 | Low, input validation | **Extended.** OKP import skips the 32-byte check for Ed25519/X25519. Raw OKP export simply encodes its input, including for BLS. Audited BLS import validates the point. Enforce each contract at the boundary so exported material round-trips through a strict importer. [Converter](../src/NetCrypto/JwkConverter.cs) |
+| 20 | Low, conditional | **Retained with platform caveat.** Multiple accepted encodings can represent the same identity or signature. The original report records macOS ECDSA observations. Applications should bind replay checks to messages and normalize identities before comparing them. [Prior verification](todo20261203-085430-cnsa-pqc-audit.md#key-use-hygiene-and-trust-boundaries) |
+| 21 | Low, supply chain | **Refined.** BLS package unlisted. Binding commit identifiable, native blst commit unresolved (§4). Unlisting alone does not identify a security defect. |
+| 22 | Low, maintenance | **Confirmed.** `sha2` 0.11.2 is yanked. Evaluate an unyanked compatible version and verify the five native builds. |
+| 23 | Low, detection | **Retained.** CI builds Cargo with `--locked` but lacks a RustSec audit. The release pack step does not elevate NuGet advisory warnings to errors. Scan the release lockfile and final dependency inventory. |
+| 24 | Low, provenance | **Retained.** Floating runner and SDK selectors, unlocked NuGet resolution, and release-time system packages limit build repeatability. Separate those inputs from Cargo's pinned lockfile and toolchain. |
+| 25 | Low, provenance | **Corrected.** GitHub checks transfer digests. An unsigned prepublication manifest and absence of independently verified per-file digests still limit what consumers can establish (§4). |
+| 26 | Low, provenance | **Narrowed.** The latest annotated release tag has no signature. Its merge target carries a signature header. A blanket statement about unsigned commits is unsupported. |
+| 27 | Informational | **Retained.** Callers supply nonces, KDF helpers accept empty secrets, and the README's raw-X25519 backend row says BCL where the provider calls NSec. Prevent AES-GCM nonce reuse per key at the point that allocates nonces. |
+| 28 | Medium, conditional | **Elevated from the original notes.** Caller-buffer mutation during plain BLS verification can cause a native out-of-bounds read and process crash. Present at tag and source (§4). |
+| 29 | Medium, reachability unverified | **Added for the release.** The 1.7.1 Rust lockfile matches a timing advisory and a distinct unsoundness warning. The current native dependency scan gives a different result (§4). |
+| 30 | Medium, availability | **Split from finding 1.** Unbounded native proof work in 1.7.1 affects exposed BBS verifiers. Audited source bounds the message count per call. Deployment limits determine remaining aggregate risk (§4). |
+| 31 | Low, key-material lifetime | **New.** Concat KDF leaves an internal copy of the returned key uncleared for partial-block lengths in both 1.7.1 and the audited source. Exact-block DIDComm A256KW avoids this branch (§4). |
+| 32 | Medium, local build assurance | **New.** A stale vulnerable native binary is present in the local managed test output. Timestamp-based copying and a version-insensitive availability check can conceal mixed builds (§4). |
+
+## 6. Mitigation order and acceptance evidence
+
+| Priority and owner | Action | Evidence to close |
+|---|---|---|
+| Immediate — BBS verifier operators | Identify deployments using `bbs-2023` derived proofs, record effective managed and native versions, and disable affected verification or enforce the interim checks. Bound proof input, concurrency and rate. | Inventory names the service and owner, identifies the loaded artifact and shows that all exposed routes enforce the chosen containment. |
+| Next security release — NetCrypto and downstream maintainers | Ship a reviewed fixed native and managed pair for findings 1 and 30. Address 28 independently. Update DataProofs, Credentials and other consumers according to reachable features. | A clean install from the public feed identifies the intended five native payloads. Valid and invalid proof fixtures give the intended verdict through the downstream pipeline. BLS verification uses private inputs in both orientations. |
+| Release gate — repository and registry owners | Restrict release tags, require exact-commit CI against freshly built native payloads and reviewed publication, bind OIDC to the intended environment, and publish attestations connecting tag, build inputs and per-RID payload hashes. | A staged release demonstrates the gate, verifies the actual candidate package and yields a manifest a consumer can check against the registry artifact. |
+| Confidentiality first — DIDComm and deployment owners | Rank classical envelope users by sensitivity, retention, exposure and traffic volume. Contain sensitive routes until a compatible end-to-end suite can be deployed. | Two independent endpoints interoperate on the new profile, reject unauthorized fallback, and report the negotiated algorithm. Tests include stored envelopes and mediator paths. |
+| Key hygiene — primitive maintainers | Remove the temporary Concat KDF key copy in finding 31. | The partial final block is cleared and the published partial-block vector and full-block callers produce the same outputs. |
+| Planned migration — crypto, identity and platform owners | Qualify ML-KEM-1024 and ML-DSA-87 by RID and key store. Plan credential reissuance, identifier replacement or key rotation where the protocol allows. Assign owners and dates to BBS and other protocol-bound exceptions. | Published vectors pass, unsupported combinations fail closed, and operators can compare residual algorithm use with the baseline and retire the old trust paths. |
+
+**Verification boundary.** In a clean snapshot of the audited commit, all **164 selected tests passed** on macOS arm64, including hashes, KDFs, AES, capable-store discovery, a published BBS key-generation vector and native proof round trips. The BBS sample also accepted an honest disclosure and rejected a changed disclosed message. The original review reported rejection of low-order X25519 peers, invalid NIST points and unadvertised capable-store request algorithms on its tested paths. It also checked public registries, release metadata, native package contents, NuGet signature verification, both Rust lockfiles and downstream source. The original runtime observations were on macOS arm64. Linux/Windows behavior, registry account permissions, production traffic, tenant controls, hardware keys, timing reachability and actual certificate rotation remain deployment or vendor questions. The work changed audit documentation only.
