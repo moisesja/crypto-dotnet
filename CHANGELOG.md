@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-03
+
 ### Security
 
 - Fixed a regression in 1.9.0 where BBS signing could exhaust the process stack if the legacy
@@ -790,7 +792,8 @@ library stack behind stable interfaces, so no domain library binds directly to a
 - **Native BBS distribution** for five RIDs (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`,
   `win-x64`), packed into the single NuGet package; the repository stays source-only.
 
-[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.0...v1.7.1
