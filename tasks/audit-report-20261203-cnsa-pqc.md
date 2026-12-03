@@ -142,6 +142,10 @@ Severity reflects consequence and preconditions at the 1.9.1 baseline. **High st
 | 32 | Low, local build assurance | **Narrowed** | One stale 0.6.1 binary remains in the Debug test output. Copy rules unchanged. Lowered from medium because the published artifact is now verified. |
 | 33 | Medium | **New** | Affected versions are listed with no deprecation or advisory; no repository security advisory; five sibling checkouts pin 1.7.1 (§4). |
 
+**Tracking.** Every open finding has a GitHub issue labelled `post-quantum-prep`: #66–#91 for
+2–18, 20–21, 24–27 and 31–33, and the existing #59 (finding 19) and #53 (finding 23). The
+finding-to-issue mapping is in [the issue-filing record](todo20261203-pqc-audit-issues.md#results).
+
 ## 6. Mitigation order and acceptance evidence
 
 | Priority and owner | Action | Evidence to close |
