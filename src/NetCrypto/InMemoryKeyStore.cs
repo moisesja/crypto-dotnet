@@ -13,7 +13,11 @@ namespace NetCrypto;
 /// handed to <see cref="ImportAsync"/> is owned by the store from that point on — do not keep
 /// using it independently, and do not import the same instance under two aliases. Deleting or
 /// disposing concurrently with an in-flight operation on the same alias is a race the caller
-/// must avoid.
+/// must avoid. For signing and key agreement, the injected provider receives a temporary copy
+/// of the private key, which the store wipes on return or exception. Both operations require
+/// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
+/// For a supported operation, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
+/// the provider is invoked, including when using a signer created by the store.
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 {
@@ -94,9 +98,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
-        // Borrow instead of reading KeyPair.PrivateKey: the clone-per-read getter would leave one
-        // unzeroed private-key copy on the heap per signature.
-        var signature = entry.KeyPair.WithPrivateKey(
+        var signature = entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
             privateKey => _cryptoProvider.Sign(entry.KeyPair.KeyType, privateKey, data.Span));
         return Task.FromResult(signature);
     }
@@ -149,7 +151,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         byte[] z;
         try
         {
-            z = entry.KeyPair.WithPrivateKey(
+            z = entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                 privateKey => _cryptoProvider.DeriveSharedSecret(entry.KeyPair.KeyType, privateKey, peerPublicKey.Span));
         }
         catch (ArgumentException ex) when (ex.ParamName == "publicKey")

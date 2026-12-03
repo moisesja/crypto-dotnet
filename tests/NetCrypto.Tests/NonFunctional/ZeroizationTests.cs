@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.NonFunctional;
@@ -51,6 +52,64 @@ public class ZeroizationTests
         var method = typeof(DefaultKeyGenerator).GetMethod("BuildBlsKeyPair", BindingFlags.NonPublic | BindingFlags.Static)!;
         RandomSourceWiringTests.Instructions(method).Select(i => i.Member?.DeclaringType)
             .Should().NotContain(typeof(Nethermind.Crypto.Bls.Scalar));
+    }
+
+    [Fact]
+    public void WithProviderKey_AllocatesAFixedSizeStackBuffer()
+    {
+        var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey),
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var allocation = instructions.Single(i => i.OpCode == OpCodes.Localloc);
+        var size = instructions.TakeWhile(i => i.Offset < allocation.Offset)
+            .Last(i => i.OpCode != OpCodes.Conv_U);
+
+        size.OpCode.Should().Be(OpCodes.Ldc_I4_S, "the stack allocation must use a constant byte count");
+        method.GetMethodBody()!.GetILAsByteArray()![size.Offset + size.OpCode.Size].Should().Be(66,
+            "P-521 has the largest supported raw private key");
+    }
+
+    [Fact]
+    public void WithProviderKey_InvokesTheWipingHelper()
+    {
+        const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
+        const BindingFlags helper = BindingFlags.NonPublic | BindingFlags.Static;
+        var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey), instance)!;
+        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), helper)!;
+        var calls = RandomSourceWiringTests.Instructions(method)
+            .Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
+            .Select(i => i.Member).ToList();
+
+        calls.Should().Contain(wipePath, "provider calls must use the tested copy-and-wipe path");
+        calls.Should().NotContain(typeof(Func<ReadOnlySpan<byte>, byte[]>).GetMethod("Invoke")!,
+            "WithProviderKey must not bypass cleanup by calling the provider directly");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProviderKeyCopy_WipesTheSpanPassedToTheCallback(bool providerThrows)
+    {
+        byte[] source = Enumerable.Repeat((byte)0xA5, 32).ToArray();
+        byte[] scratch = new byte[source.Length];
+        var failure = new InvalidOperationException("provider failed");
+        byte[] output = [7];
+        var call = () => KeyPair.InvokeWithKeyCopy(source, scratch, key =>
+        {
+            key.Overlaps(scratch).Should().BeTrue();
+            key.SequenceEqual(source).Should().BeTrue();
+            if (providerThrows)
+                throw failure;
+            return output;
+        });
+
+        if (providerThrows)
+            call.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(failure);
+        else
+            call().Should().BeSameAs(output);
+
+        scratch.Should().OnlyContain(b => b == 0);
+        source.Should().OnlyContain(b => b == 0xA5);
     }
 
     // --- KeyPair.Dispose ---

@@ -22,9 +22,8 @@ namespace NetCrypto;
 /// <remarks>
 /// <para>
 /// It is deliberately a sibling of <see cref="InMemoryKeyStore"/> rather than a change to it:
-/// the older store keeps its exact behavior for existing consumers, and this one is free to be
-/// strict. Both own the key material they hold — delete destroys the key rather than merely
-/// unlisting it, and disposal zeroizes what remains.
+/// its request-based operations add capability and instance checks. Both stores own the key
+/// material they hold. Deletion destroys the key and disposal zeroizes what remains.
 /// </para>
 /// <para>
 /// What it demonstrates, in the order a backend author will need it: GUID-based
@@ -37,8 +36,12 @@ namespace NetCrypto;
 /// overload; and BBS advertised only when the process can actually perform it.
 /// </para>
 /// <para>
-/// For BBS signing, the injected provider receives a temporary copy of the private key. The
+/// For signing and key agreement, each injected provider receives a temporary copy of the private key. The
 /// store wipes that copy on success or failure and keeps the stored key isolated from writes.
+/// Provider-backed signing (including BBS) and agreement require the raw key length: 48 bytes
+/// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different length raises
+/// <see cref="ArgumentException"/> before the provider is invoked. The exception names <c>request</c>
+/// on request-based overloads and <c>privateKey</c> on the alias-based overloads.
 /// </para>
 /// <para>
 /// <b>Threading.</b> Every operation takes the backend's single lock, so operations against one
@@ -420,10 +423,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             var entry = RequireEntry(request.Alias, request.InstanceId);
             RequireKeyMatchesAlgorithm(entry, spec);
 
-            // Borrow instead of reading KeyPair.PrivateKey: the clone-per-read getter would
-            // leave one unzeroed private-key copy on the heap per signature.
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
                     privateKey => _cryptoProvider.Sign(spec.KeyType, privateKey, data, spec.Format)),
                 nameof(request),
                 "signing",
@@ -534,19 +535,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(privateKey =>
-                {
-                    Span<byte> providerKey = stackalloc byte[privateKey.Length];
-                    privateKey.CopyTo(providerKey);
-                    try
-                    {
-                        return bbs.Sign(providerKey, providerMessages, providerHeader);
-                    }
-                    finally
-                    {
-                        CryptographicOperations.ZeroMemory(providerKey);
-                    }
-                }),
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.BbsSign,
+                    privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
                 nameof(request),
                 "BBS signing",
                 ct);
@@ -607,7 +597,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             // The stored private scalar is read here but never returned: only the raw shared
             // secret Z leaves the store, mirroring SignAsync.
             var z = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                     privateKey => _cryptoProvider.DeriveSharedSecret(spec.KeyType, privateKey, peerPublicKey)),
                 nameof(request),
                 "key agreement",
@@ -717,7 +707,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
-            var signature = entry.KeyPair.WithPrivateKey(
+            var signature = entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
                 privateKey => _cryptoProvider.Sign(entry.KeyPair.KeyType, privateKey, data.Span));
             return Task.FromResult(signature);
         }
@@ -781,7 +771,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             byte[] z;
             try
             {
-                z = entry.KeyPair.WithPrivateKey(
+                z = entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                     privateKey => _cryptoProvider.DeriveSharedSecret(entry.KeyPair.KeyType, privateKey, peerPublicKey.Span));
             }
             catch (ArgumentException ex) when (ex.ParamName == "publicKey")

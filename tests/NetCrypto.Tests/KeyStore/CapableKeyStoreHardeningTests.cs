@@ -69,6 +69,151 @@ public class CapableKeyStoreHardeningTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    [InlineData(33)]
+    [Trait("Category", "NativeFFI")]
+    public async Task InvalidLegacyBbsKey_IsRejectedBeforeCallingProvider(int length)
+    {
+        using var backend = new InMemoryKeyStoreBackend();
+        var provider = new HostileBbsProvider();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", bbs: provider);
+        using var valid = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        var info = await store.ImportAsync("issuer", new KeyPair
+        {
+            KeyType = valid.KeyType, PublicKey = valid.PublicKey, PrivateKey = new byte[length],
+        });
+        var request = new KeyBbsSignRequest(info.Alias, info.InstanceId!.Value,
+            KeyStoreAlgorithms.BbsBls12381Sha256, [], ReadOnlyMemory<byte>.Empty);
+
+        var act = () => store.SignBbsAsync(request);
+        (await act.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
+        provider.SignCalls.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(KeyType.X25519, "X25519 is a key agreement algorithm, not a signing algorithm.")]
+    [InlineData((KeyType)8, "Unsupported key type for signing: 8")]
+    public async Task MalformedSigningPair_PreservesUnsupportedAlgorithmDiagnostic(KeyType keyType, string message)
+    {
+        using var pair = new KeyPair { KeyType = keyType, PrivateKey = [1], PublicKey = [2] };
+        using var signer = new KeyPairSigner(pair, CapableStoreTestSupport.CryptoProvider, ownsKeyPair: false);
+        var sign = () => signer.SignAsync(Payload);
+        var actual = (await sign.Should().ThrowExactlyAsync<ArgumentException>()).Which;
+        actual.ParamName.Should().BeNull();
+        actual.Message.Should().Be(message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedEd25519Pair_LegacyAgreementRejectsKeyType(bool capable)
+    {
+        using var backend = new InMemoryKeyStoreBackend();
+        using var legacy = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        using var capableStore = CapableStoreTestSupport.NewStore(backend, "ns");
+        IKeyStore store = capable ? capableStore : legacy;
+        await store.ImportAsync("k", new KeyPair { KeyType = KeyType.Ed25519, PrivateKey = [1], PublicKey = [2] });
+        var agree = () => store.DeriveSharedSecretAsync("k", Payload);
+        (await agree.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("keyType");
+    }
+
+    [Fact]
+    public async Task CustomProvider_DoesNotReceiveAnExpandedEd25519Key()
+    {
+        using var generated = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var pair = new KeyPair
+        {
+            KeyType = KeyType.Ed25519, PublicKey = generated.PublicKey, PrivateKey = new byte[64],
+        };
+        var provider = new HostileCryptoProvider { SignReturns = () => new byte[64] };
+        using var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false);
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", provider);
+        var info = await store.ImportAsync("k", pair);
+
+        var direct = () => signer.SignAsync(Payload);
+        var byRequest = () => store.SignAsync(new KeySignRequest("k", info.InstanceId!.Value,
+            KeyStoreAlgorithms.Ed25519, Payload));
+
+        (await direct.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("privateKey");
+        (await byRequest.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
+        provider.SignCalls.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task InjectedCryptoProvider_ReceivesIndependentKey(bool sign, bool useRequest)
+    {
+        using var backend = new InMemoryKeyStoreBackend();
+        var provider = new HostileCryptoProvider();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", provider);
+        var type = sign ? KeyType.Ed25519 : KeyType.X25519;
+        var (alias, id) = await store.SeedAsync("k", type);
+        var pair = backend.Keys[("ns", alias)].KeyPair;
+        var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var stored = (byte[])field.GetValue(pair)!;
+        bool? overlaps = null;
+        provider.ObserveKey = key => overlaps = key.Overlaps(stored);
+
+        if (sign && useRequest)
+            await store.SignAsync(new KeySignRequest(alias, id, KeyStoreAlgorithms.Ed25519, Payload));
+        else if (sign)
+            await store.SignAsync(alias, Payload);
+        else
+        {
+            using var peer = CapableStoreTestSupport.KeyGenerator.Generate(type);
+            if (useRequest)
+                await store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, id,
+                    KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
+            else
+                await store.DeriveSharedSecretAsync(alias, peer.PublicKey);
+        }
+
+        overlaps.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("store sign")]
+    [InlineData("store signer")]
+    [InlineData("store agreement")]
+    [InlineData("pair signer")]
+    public async Task SimpleProviderPaths_ReceiveIndependentKeys(string path)
+    {
+        using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384);
+        var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var stored = (byte[])field.GetValue(pair)!;
+        bool? overlaps = null;
+        var provider = new HostileCryptoProvider { ObserveKey = key => overlaps = key.Overlaps(stored) };
+        using var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, provider);
+        await store.ImportAsync("k", pair);
+
+        switch (path)
+        {
+            case "store sign":
+                await store.SignAsync("k", Payload);
+                break;
+            case "store signer":
+                var aliasSigner = await store.CreateSignerAsync("k");
+                await aliasSigner.SignAsync(Payload);
+                break;
+            case "store agreement":
+                using (var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384))
+                    await store.DeriveSharedSecretAsync("k", peer.PublicKey);
+                break;
+            case "pair signer":
+                using (var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false))
+                    await signer.SignAsync(Payload);
+                break;
+        }
+
+        overlaps.Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "NativeFFI")]

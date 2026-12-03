@@ -12,6 +12,22 @@ namespace NetCrypto;
 /// </summary>
 internal static class RawKeyGuard
 {
+    // When a legacy pair is invalid in both ways, preserve the operation's original diagnostic.
+    internal static ArgumentException InvalidProviderKey(KeyType keyType, KeyStoreOperation operation, int size) =>
+        KeyStoreAlgorithmTable.All.Any(spec => spec.KeyType == keyType && spec.Operation == operation)
+            ? new ArgumentException($"A {keyType} private key must be {size} bytes.", "privateKey")
+            : UnsupportedOperation(keyType, operation);
+
+    internal static ArgumentException UnsupportedOperation(KeyType keyType, KeyStoreOperation operation) =>
+        operation switch
+        {
+            KeyStoreOperation.KeyAgreement => new ArgumentException(
+                $"Key type {keyType} is not ECDH-capable. Supported: X25519, P-256, P-384, P-521.", nameof(keyType)),
+            KeyStoreOperation.Sign when keyType == KeyType.X25519 =>
+                new ArgumentException("X25519 is a key agreement algorithm, not a signing algorithm."),
+            _ => new ArgumentException($"Unsupported key type for signing: {keyType}")
+        };
+
     /// <summary>
     /// Throw a parameter-named <see cref="System.ArgumentException"/> if <paramref name="value"/>
     /// is not exactly <paramref name="expected"/> bytes long.
