@@ -105,12 +105,12 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// <remarks>
     /// <para>
     /// Verifying a proof costs work in proportion to the number of messages it covers, about
-    /// 0.4 ms of CPU per message on a current desktop core: one generator (a hash-to-curve) and
+    /// 0.42 ms of CPU per message on an Apple M3 Max core: one generator (a hash-to-curve) and
     /// one scalar multiplication each. That number is <c>R + U</c>: <c>R</c> revealed messages,
     /// which the presentation supplies, and <c>U</c> hidden ones, which the proof's own length
     /// gives (for <see cref="BbsCiphersuite.Bls12381Sha256"/> a proof is 272 bytes plus 32 for each
-    /// hidden message). The sender of a proof chooses both, so without a bound a 1 MB proof costs
-    /// the verifier about 12 s before it is rejected (issue #56). The draft sets no limit.
+    /// hidden message). The sender of a proof chooses both, so without a bound a 960 KB proof took
+    /// the verifier 12.6 s to reject (issue #56). The draft sets no limit.
     /// </para>
     /// <para>
     /// The default, 4096, is the cap <see cref="CapableInMemoryKeyStore"/> puts on BBS signing, so
@@ -467,7 +467,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // verify (see ReadAscendingIndices); the native library is not called.
         var messages = ReadMessages(revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)));
         var indices = ReadAscendingIndices(revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)));
-        if (indices is null)
+        if (indices is null || messages.Length != indices.Length)
             return false;
 
         // Bound the work (issue #56). Verification costs one generator and one scalar

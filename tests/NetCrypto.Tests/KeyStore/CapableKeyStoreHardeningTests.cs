@@ -68,6 +68,38 @@ public class CapableKeyStoreHardeningTests
         (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unavailable);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "NativeFFI")]
+    public async Task BbsProvider_BorrowsAnIndependentKey(bool throwOnFirstCall)
+    {
+        using var backend = new InMemoryKeyStoreBackend();
+        var provider = new HostileBbsProvider();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", bbs: provider);
+        var (alias, instanceId) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
+        var pair = backend.Keys[("ns", alias)].KeyPair;
+        var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var stored = (byte[])field.GetValue(pair)!;
+        bool? overlaps = null;
+        provider.ObserveKey = key =>
+        {
+            overlaps = key.Overlaps(stored);
+            if (throwOnFirstCall)
+                throw new InvalidOperationException("provider failed");
+        };
+        var request = new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
+            [new ReadOnlyMemory<byte>(Payload)], ReadOnlyMemory<byte>.Empty);
+        if (throwOnFirstCall)
+            await FluentActions.Awaiting(() => store.SignBbsAsync(request)).Should().ThrowAsync<KeyStoreException>();
+        else
+            await store.SignBbsAsync(request);
+
+        overlaps.Should().BeFalse("the provider must receive its own span");
+        provider.ObserveKey = null;
+        await store.SignBbsAsync(request);
+    }
+
     [Fact]
     [Trait("Category", "NativeFFI")]
     public async Task AWellFormedButMeaninglessBbsSignature_IsRejected()
@@ -1070,6 +1102,8 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
 
     internal Func<byte[]>? SignReturns { get; set; }
 
+    internal Action<ReadOnlySpan<byte>>? ObserveKey { get; set; }
+
     internal Action<IReadOnlyList<byte[]>>? BeforeSign { get; set; }
 
     /// <summary>When set, the real provider signs this list instead of the one it was handed.</summary>
@@ -1100,6 +1134,7 @@ internal sealed class HostileBbsProvider : IBbsCryptoProvider
     public byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)
     {
         SignCalls++;
+        ObserveKey?.Invoke(privateKey);
         LastSignMessageCount = messages.Count;
         BeforeSign?.Invoke(messages);
         if (OverwriteHeaderWith is { } forged)

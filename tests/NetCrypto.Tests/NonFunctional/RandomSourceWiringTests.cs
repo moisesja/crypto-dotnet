@@ -111,6 +111,7 @@ public class RandomSourceWiringTests
         var named = new Dictionary<Type, string[]>
         {
             [typeof(DefaultKeyGenerator)] = ["PlatformRandom", "BuildBlsKeyPair", "CreateSecp256k1FromCandidates"],
+            [typeof(CryptographicOperations)] = [nameof(CryptographicOperations.ZeroMemory)],
             [typeof(DefaultRandomSource)] = [nameof(DefaultRandomSource.Fill)],
             [typeof(Span<byte>)] = [".ctor", "op_Implicit", "Clear"],
             [typeof(ReadOnlySpan<byte>)] = [".ctor", "op_Implicit"],
@@ -267,9 +268,9 @@ public class RandomSourceWiringTests
     private static IEnumerable<MemberInfo> ReferencedBy(MethodBase method) =>
         Instructions(method).Where(instruction => instruction.Member is not null).Select(instruction => instruction.Member!);
 
-    private readonly record struct Instruction(int Offset, OpCode OpCode, MemberInfo? Member, bool BranchesBackward);
+    internal readonly record struct Instruction(int Offset, OpCode OpCode, MemberInfo? Member, bool BranchesBackward);
 
-    private static IEnumerable<Instruction> Instructions(MethodBase method)
+    internal static IEnumerable<Instruction> Instructions(MethodBase method)
     {
         var il = method.GetMethodBody()?.GetILAsByteArray();
         if (il is null)

@@ -37,6 +37,10 @@ namespace NetCrypto;
 /// overload; and BBS advertised only when the process can actually perform it.
 /// </para>
 /// <para>
+/// For BBS signing, the injected provider receives a temporary copy of the private key. The
+/// store wipes that copy on success or failure and keeps the stored key isolated from writes.
+/// </para>
+/// <para>
 /// <b>Threading.</b> Every operation takes the backend's single lock, so operations against one
 /// backend are serialized — including the signature computation itself. That is the correct
 /// trade for a reference implementation: the idempotency contract requires ledger read,
@@ -530,7 +534,19 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithPrivateKey(privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
+                () => entry.KeyPair.WithPrivateKey(privateKey =>
+                {
+                    Span<byte> providerKey = stackalloc byte[privateKey.Length];
+                    privateKey.CopyTo(providerKey);
+                    try
+                    {
+                        return bbs.Sign(providerKey, providerMessages, providerHeader);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(providerKey);
+                    }
+                }),
                 nameof(request),
                 "BBS signing",
                 ct);

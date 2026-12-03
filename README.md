@@ -318,7 +318,7 @@ example to detect replay — would see one proof under many encodings
 **Proofs from the network: bound the work they can cost.** Verifying a proof costs work for every
 message it covers — about 0.4 ms of CPU per message on an Apple M3 Max core, whether the proof is
 valid or not. That count is the revealed messages plus the hidden ones the proof's length implies,
-and the sender chooses both. Through 1.8.0 a 1 MB proof cost about 12 s before `VerifyProof`
+and the sender chooses both. Through 1.8.0 a 960 KB proof cost 12.6 s before `VerifyProof`
 returned `false`, and needed no key, signature or credential to send
 ([#56](https://github.com/moisesja/crypto-dotnet/issues/56)).
 `DefaultBbsCryptoProvider.MaxProofMessageCount` caps it. A proof that covers more messages returns
@@ -349,8 +349,7 @@ services.AddNetCrypto();
 
 ## Native BBS library and the supported "BBS-absent" mode
 
-BBS is the only non-managed primitive: the `zkryptium-ffi` Rust crate
-([`native/zkryptium-ffi/`](native/zkryptium-ffi/)) is compiled per platform and shipped
+The `zkryptium-ffi` Rust crate implements BBS ([source](native/zkryptium-ffi/)). It is compiled per platform and shipped
 **inside this single NuGet package** under `runtimes/{rid}/native/`. A consumer that restores
 NetCrypto gets the BBS native payload transitively — no per-consumer native assets are needed.
 
@@ -368,11 +367,16 @@ On any of these RIDs `IBbsCryptoProvider.IsAvailable` returns `true` after a pla
 `dotnet restore`. The tag-triggered release workflow **fails the build** if any RID's native
 payload is missing from the produced `.nupkg` (the "Verify nupkg contains all five RIDs" step),
 publishes a SHA-256 checksum per binary, and then **smoke-tests** the packed package — installing
-it into a clean console app and running a BBS sign/verify round-trip — so the guarantee is
-verified against the actual published artifact, not the source tree.
+it into a clean console app on each of the three smoke runners. The app signs and verifies
+messages, derives and verifies a selective-disclosure proof, then checks that the verifier
+rejects the proof with one trailing byte.
 
-**All managed primitives work with no native library present** (unlisted platforms,
-or environments that prohibit native code). This is a supported, CI-tested mode:
+**BBS-absent mode** supports running without `zkryptium-ffi`. Other primitives retain their
+own platform dependencies. In particular, BLS key generation, signing, verification and public-key
+validation require blst, supplied by Nethermind.Crypto.Bls for the five RIDs above.
+If that dependency cannot initialize, `FromPublicKey`, `IsValidEcPoint` and
+`JwkConverter.ExtractPublicKey` propagate `TypeInitializationException` when a BLS key reaches
+the native check. To check BBS availability:
 
 ```csharp
 var bbs = new DefaultBbsCryptoProvider();

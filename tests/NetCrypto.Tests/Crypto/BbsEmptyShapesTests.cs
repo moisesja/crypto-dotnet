@@ -22,7 +22,7 @@ namespace NetCrypto.Tests.Crypto;
 /// <para>
 /// <b>What these tests can and cannot show about the vectors.</b> Signing is deterministic, so
 /// a pinned signature is checkable: the tool re-signs with the second implementation and
-/// compares bytes, and <see cref="Sign_ProducesTheSameBytesAsTheSecondImplementation"/> compares
+/// compares bytes, and <see cref="Sign_ProducesThePinnedSignature"/> compares
 /// NetCrypto's. A proof is randomized, so nothing can show from its bytes who made it: the tests
 /// show that NetCrypto verifies the pinned proofs, the tool shows that the second implementation
 /// verifies them too, and that it <em>produced</em> them rests on the file's provenance record.
@@ -122,7 +122,7 @@ public class BbsEmptyShapesTests
     [InlineData(ZeroMessagesNothingElse)]
     [InlineData(OneMessage)]
     [InlineData(TenMessages)]
-    public void Sign_ProducesTheSameBytesAsTheSecondImplementation(string caseName)
+    public void Sign_ProducesThePinnedSignature(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];
@@ -138,7 +138,7 @@ public class BbsEmptyShapesTests
     [InlineData(ZeroMessagesNothingElse)]
     [InlineData(OneMessage)]
     [InlineData(TenMessages)]
-    public void Verify_AcceptsTheSecondImplementationsSignature_AndNothingNearIt(string caseName)
+    public void Verify_AcceptsThePinnedSignature_AndNothingNearIt(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];
@@ -208,7 +208,7 @@ public class BbsEmptyShapesTests
     [InlineData(ZeroMessagesNothingElse)]
     [InlineData(OneMessage)]
     [InlineData(TenMessages)]
-    public void DeriveProof_OverTheSecondImplementationsSignature_RevealingNothing_Verifies(string caseName)
+    public void DeriveProof_OverThePinnedSignature_RevealingNothing_Verifies(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];

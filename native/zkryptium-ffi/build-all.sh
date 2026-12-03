@@ -69,7 +69,7 @@ if [[ "${1:-}" == "--all" ]]; then
     rustup target add aarch64-unknown-linux-gnu 2>/dev/null || true
     build_target "aarch64-unknown-linux-gnu" "linux-arm64" "libzkryptium_ffi.so"
 
-    # Windows x64
+    # Local Windows x64 cross-build uses MinGW. Release CI builds natively with MSVC.
     rustup target add x86_64-pc-windows-gnu 2>/dev/null || true
     build_target "x86_64-pc-windows-gnu" "win-x64" "zkryptium_ffi.dll"
 fi

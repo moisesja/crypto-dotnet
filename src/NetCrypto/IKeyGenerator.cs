@@ -19,6 +19,8 @@ public interface IKeyGenerator
     /// draft-irtf-cfrg-bls-signature). They throw <see cref="ArgumentException"/> with parameter
     /// name <c>publicKey</c> on invalid input.
     /// </summary>
+    /// <exception cref="TypeInitializationException">The default BLS validator reached the native
+    /// point check and Nethermind.Crypto.Bls could not initialize, for example because blst could not load.</exception>
     PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey);
 
     /// <summary>Derive an X25519 key agreement key from an Ed25519 key pair.</summary>
