@@ -23,6 +23,11 @@ public interface ICryptoProvider
     /// </summary>
     /// <remarks>
     /// <para>
+    /// BLS verification requires compressed encodings. A G1 public key is 48 bytes with a
+    /// 96-byte G2 signature. A G2 public key is 96 bytes with a 48-byte G1 signature.
+    /// Either overload returns <c>false</c> for an uncompressed key or signature.
+    /// </para>
+    /// <para>
     /// <b>ECDSA signatures are not unique per message.</b> For every ECDSA key type here
     /// (P-256/384/521 and secp256k1), both <c>(R, S)</c> and <c>(R, n-S)</c> are valid signatures
     /// over the same key and message, and this method accepts both. Never treat accepted signature
@@ -130,7 +135,9 @@ public interface IBbsCryptoProvider
     /// <summary>
     /// Sign an ordered set of messages using a BLS12-381 G2 private key.
     /// </summary>
-    /// <param name="privateKey">32-byte BLS12-381 secret scalar.</param>
+    /// <param name="privateKey">32-byte BLS12-381 secret scalar, borrowed for the duration of this
+    /// call. Providers must treat it as read-only. <see cref="CapableInMemoryKeyStore"/> supplies
+    /// a temporary copy and wipes it as the call finishes.</param>
     /// <param name="messages">
     /// The ordered set of messages to sign. May be empty: the signature then covers
     /// <paramref name="header"/> alone. With no messages and an empty header the signature
@@ -261,7 +268,8 @@ public interface IBbsCryptoProvider
     /// untrusted senders should bound that count. <see cref="DefaultBbsCryptoProvider"/> returns
     /// <c>false</c>, without calling the native library, for a proof that covers more than
     /// <see cref="DefaultBbsCryptoProvider.MaxProofMessageCount"/> messages (4096 by default;
-    /// issue #56).
+    /// issue #56). It also returns <c>false</c> for unequal revealed message and index counts
+    /// before encoding either list.
     /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>

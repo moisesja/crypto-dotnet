@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-03
+
 ### Security
 
+- BLS signature verification now requires compressed encodings for both inputs. A G1 public key
+  is 48 bytes and its G2 signature is 96 bytes. A G2 key is 96 bytes and its G1 signature is 48
+  bytes. Both verification overloads return `false` for an uncompressed key or signature.
+  The verifier decodes private copies of the two inputs. (#61, #62)
+- BLS key generation, restoration and signing now wipe the storage used by the backend's
+  secret key when the operation finishes, including on failure. G2 key derivation uses that
+  scalar directly. (#62)
+- When `CapableInMemoryKeyStore` delegates BBS signing, it gives the provider a temporary copy
+  of the private key and wipes it on return or exception. The stored key stays isolated from
+  provider writes. (#62)
 - **BBS: how long one `VerifyProof` call can work is now capped.** Verifying a proof
   costs one generator (a hash-to-curve) and one scalar multiplication per message it covers. That
   is the revealed messages plus the hidden ones its length implies, about 0.42 ms per message on
@@ -49,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `DefaultBbsCryptoProvider.VerifyProof` returns `false` when the revealed message and index
+  counts differ. It checks the counts before encoding either list or calling the native verifier.
+  (#62)
+- The native BBS lockfile pins `sha2` 0.11.3. crates.io yanked 0.11.2 on 2026-11-30. (#62)
+- Before building a release, CI checks the tag against the package version, the dated changelog
+  heading and the shipped API baseline. The packaged smoke test verifies a derived proof and
+  requires rejection after one byte is appended. (#62)
 - **BBS: by default, `VerifyProof` returns `false` for a proof over more than 4096 messages,**
   valid or not. Through 1.8.0 such a proof verified. 4096 is the cap `CapableInMemoryKeyStore`
   already puts on BBS signing, so every proof derived from a signature that store can make still
@@ -71,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length is refused too. Every key NetCrypto generates or derives, and every published key tried,
   is accepted unchanged. The check runs in blst (Nethermind.Crypto.Bls), with or without the
   native BBS library, and costs about 36 µs (G1) or 49 µs (G2) per key on an Apple M3 Max core.
+  If Nethermind.Crypto.Bls cannot initialize (for example, blst cannot load), all three entry
+  points propagate `TypeInitializationException` when a BLS key reaches native validation.
   Checking a rejected key costs no more than checking a valid one, and `FromPublicKey` and
   `ExtractPublicKey` add about 2–3 µs to throw. A `PublicKeyReference` built with an object
   initializer is still not checked. (#54)
@@ -108,9 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DeriveProof` refuses it. A signature whose `A` is the identity no longer yields a proof from
   `DeriveProof` (draft-10 §4.2.4.3, §4.2.4.6). `DeriveProof` refuses both the way it refuses any
   signature or key that does not decode. (#51)
-- **The native library's dependency tree is free of known advisories.** The zkryptium 0.6.1 tree
+- **The native dependency upgrade removed two advisories.** The zkryptium 0.6.1 tree
   carried RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5, timing variability) and RUSTSEC-2026-0097
-  (`rand` 0.8.5); the 0.9.0 tree has neither and `cargo audit` reports nothing against it. Whether
+  (`rand` 0.8.5). The 0.9.0 tree removed both. Its 2026-11-28 audit reported no warnings.
+  crates.io subsequently yanked the version of `sha2` in that lockfile (see 1.9.0). Whether
   the first was reachable from NetCrypto's BBS calls was not established. (#51)
 
 ### Added
@@ -148,8 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BBS: what else changes with zkryptium 0.9.0.** No signature, key or proof byte changes:
   keygen, sk→pk and signing are byte-identical to 0.6.1, proofs from either version verify under
-  the other, and the draft-10 KeyGen fixture, the CFRG signature and proof fixtures the draft is
-  generated from, the empty-shape vectors and `tools/bbs-cross-check` pass unchanged. What changes
+  the other, and the .NET suite checks the draft-10 KeyGen fixture and the empty-shape
+  vectors. The development tool `tools/bbs-cross-check` separately checks its reference
+  implementation against the draft's signature and proof fixtures. What changes
   is input outside the draft's contract (#51):
   - **`VerifyProof` takes `revealedIndices` in strictly ascending order** — each message at the
     same position in `revealedMessages` as its index (draft-10 §3.5.4) — and returns `false` for
@@ -192,8 +215,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and `VerifyProof` verifies it with empty `revealedMessages` and `revealedIndices`. Such a
     proof is `272 + 32·L` bytes for `L` signed messages.
   - `Verify` and `VerifyProof` already accepted these shapes; they are now documented and
-    tested. No signature changed, `PublicAPI.*.txt` is untouched, and the native library is
-    unchanged. Every other check is as before: null lists and elements, key and signature
+    tested. The empty-list support in #45 required only managed changes and added no public API.
+    It preserved the existing checks for null lists and elements, key and signature
     lengths, index range and uniqueness, and `BbsUnavailableException` when the native library
     is absent.
 
@@ -743,7 +766,8 @@ library stack behind stable interfaces, so no domain library binds directly to a
 - **Native BBS distribution** for five RIDs (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`,
   `win-x64`), packed into the single NuGet package; the repository stays source-only.
 
-[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.6.0...v1.7.0

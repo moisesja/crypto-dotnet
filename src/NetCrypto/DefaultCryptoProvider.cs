@@ -494,47 +494,59 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
         // Nethermind's SecretKey.FromBendian throws BlsException on a wrong-length or otherwise
         // invalid (zero / out-of-range) scalar; convert both to a parameter-named
         // ArgumentException so bad input never leaks a backend exception type (NFR-3).
-        RawKeyGuard.RequireLength(privateKey, 32, nameof(privateKey), "BLS12-381 private key");
-
-        var sk = new Bls.SecretKey();
+        Span<byte> storage = stackalloc byte[32];
         try
         {
-            sk.FromBendian(privateKey);
+            var sk = new Bls.SecretKey(storage);
+            RawKeyGuard.LoadBlsSecretKey(sk, privateKey);
+            if (keyType == KeyType.Bls12381G1)
+            {
+                // G1 public key variant: signature lives in G2 → use G2 DST
+                var msgPoint = new Bls.P2();
+                msgPoint.HashTo(data, BlsDstG2, ReadOnlySpan<byte>.Empty);
+                var sig = msgPoint.SignWith(sk);
+                return sig.Compress();
+            }
+            else
+            {
+                // G2 public key variant: signature lives in G1 → use G1 DST
+                var msgPoint = new Bls.P1();
+                msgPoint.HashTo(data, BlsDstG1, ReadOnlySpan<byte>.Empty);
+                var sig = msgPoint.SignWith(sk);
+                return sig.Compress();
+            }
         }
-        catch (Bls.BlsException ex)
+        finally
         {
-            throw new ArgumentException("Invalid BLS12-381 private key.", nameof(privateKey), ex);
-        }
-
-        if (keyType == KeyType.Bls12381G1)
-        {
-            // G1 public key variant: signature lives in G2 → use G2 DST
-            var msgPoint = new Bls.P2();
-            msgPoint.HashTo(data, BlsDstG2, ReadOnlySpan<byte>.Empty);
-            var sig = msgPoint.SignWith(sk);
-            return sig.Compress();
-        }
-        else
-        {
-            // G2 public key variant: signature lives in G1 → use G1 DST
-            var msgPoint = new Bls.P1();
-            msgPoint.HashTo(data, BlsDstG1, ReadOnlySpan<byte>.Empty);
-            var sig = msgPoint.SignWith(sk);
-            return sig.Compress();
+            CryptographicOperations.ZeroMemory(storage);
         }
     }
 
     private static bool VerifyBls(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
     {
+        int keyLength = keyType == KeyType.Bls12381G1 ? 48 : 96;
+        int signatureLength = keyType == KeyType.Bls12381G1 ? 96 : 48;
+        if (publicKey.Length != keyLength || signature.Length != signatureLength)
+            return false;
+
+        // blst reads the encoding flags again after managed validation. Keep both inputs
+        // stable from the compression-bit check through native decoding.
+        Span<byte> keyBytes = stackalloc byte[keyLength];
+        Span<byte> signatureBytes = stackalloc byte[signatureLength];
+        publicKey.CopyTo(keyBytes);
+        signature.CopyTo(signatureBytes);
+        if ((keyBytes[0] & 0x80) == 0 || (signatureBytes[0] & 0x80) == 0)
+            return false;
+
         try
         {
             if (keyType == KeyType.Bls12381G1)
             {
                 // G1 public key, G2 signature → G2 DST
                 var pk = new Bls.P1Affine();
-                pk.Decode(publicKey);
+                pk.Decode(keyBytes);
                 var sig = new Bls.P2Affine();
-                sig.Decode(signature);
+                sig.Decode(signatureBytes);
 
                 if (!pk.InGroup() || !sig.InGroup())
                     return false;
@@ -551,9 +563,9 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             {
                 // G2 public key, G1 signature → G1 DST
                 var pk = new Bls.P2Affine();
-                pk.Decode(publicKey);
+                pk.Decode(keyBytes);
                 var sig = new Bls.P1Affine();
-                sig.Decode(signature);
+                sig.Decode(signatureBytes);
 
                 if (!pk.InGroup() || !sig.InGroup())
                     return false;

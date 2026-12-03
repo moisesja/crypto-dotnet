@@ -725,3 +725,12 @@ pass a private copy, or prove that the callee reads each byte once. Proposed for
 both directions" covers injected providers, not native decoders that re-read their input). The
 same pattern in `DefaultCryptoProvider.Verify` (BLS) predates #54 and is reported. See [[L9]],
 [[L13]], [[L19]].
+
+## L33 — A prepared release can still be unavailable to consumers
+
+The #56 plan described 1.8.0 as tagged at the #55 merge. The BBS work-cap and BLS import
+documentation then used 1.8.0 as a published baseline. On 2026-12-03 the remote tags still
+ended at 1.7.1, and NuGet returned 404 for the recommended 1.8.0 package. The version in
+the props file and the dated changelog heading had established release intent only.
+
+See the [per-release hygiene rule](../netcrypto-prd.md#8-phases-and-gates).

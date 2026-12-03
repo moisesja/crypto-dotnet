@@ -56,13 +56,16 @@ cargo build --release --target x86_64-unknown-linux-gnu
 > `false` and the BBS operations throw `BbsUnavailableException` — running without BBS is
 > a supported mode; every non-BBS primitive keeps working.
 
-| RID | Rust target | Library name |
+| RID | Release CI Rust target | Library name |
 |-----|------------|--------------|
 | `osx-arm64` | `aarch64-apple-darwin` | `libzkryptium_ffi.dylib` |
 | `osx-x64` | `x86_64-apple-darwin` | `libzkryptium_ffi.dylib` |
 | `linux-x64` | `x86_64-unknown-linux-gnu` | `libzkryptium_ffi.so` |
 | `linux-arm64` | `aarch64-unknown-linux-gnu` | `libzkryptium_ffi.so` |
-| `win-x64` | `x86_64-pc-windows-gnu` | `zkryptium_ffi.dll` |
+| `win-x64` | `x86_64-pc-windows-msvc` | `zkryptium_ffi.dll` |
+
+The local `build-all.sh --all` uses the GNU Windows cross toolchain
+(`x86_64-pc-windows-gnu`). Release CI builds on Windows with MSVC.
 
 ## Exported functions
 
@@ -126,8 +129,9 @@ cargo install cargo-audit --locked   # once
 cargo audit
 ```
 
-Against the 0.9.0 lock (70 crates) it reports no advisory and no warning, with
-no `--ignore`. The 0.6.1 lock it replaced carried RUSTSEC-2026-0387
+The 2026-11-28 audit of the original 0.9.0 lock reported no advisories or
+warnings. On 2026-11-30 crates.io yanked its `sha2` 0.11.2 dependency.
+The 1.9.0 lock uses `sha2` 0.11.3. The older 0.6.1 lock carried RUSTSEC-2026-0387
 (`crypto-bigint 0.5.5`, timing variability) and RUSTSEC-2026-0097
 (`rand 0.8.5`, unsound with a custom logger); neither crate version is in the
 tree any more.

@@ -21,8 +21,8 @@ namespace NetCrypto.Tests.Crypto;
 /// Nethermind.Crypto.Bls, so the BBS-absent CI leg runs every one of them.
 /// </para>
 /// <para>
-/// The valid keys are published bytes: the §8.4.1 public key, the base points BP1 and BP2 of
-/// Appendix B, and the §7.2.2 constant P1. The invalid keys are constructed, and
+/// Four valid keys use published bytes (the §8.4.1 public key, BP1, BP2 and §7.2.2 P1).
+/// The other four are two negations and the multiples 2·BP1 and 5·BP2. The invalid keys are constructed, and
 /// <see cref="VectorProperties"/> re-checks what each one is claimed to be without the validator
 /// under test: "off the curve" and "on the curve" with <see cref="BigInteger"/> arithmetic
 /// (whether x³ + b is a square in GF(p) or GF(p²)), and "outside the subgroup" as

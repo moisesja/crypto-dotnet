@@ -174,6 +174,23 @@ public class BbsVerifyProofWorkBoundTests
     }
 
     [Fact]
+    public void MismatchedCounts_AreRejectedBeforeEncodingMessages()
+    {
+        var p = Derive(3, [0]);
+        byte[] message = new byte[64 * 1024];
+        byte[][] messages = [message, message];
+        bool VerifyMismatch() => Bbs.VerifyProof(p.PublicKey, p.Proof, messages, p.RevealedIndices, PresentationHeader, Header);
+
+        VerifyMismatch().Should().BeFalse();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var verified = VerifyMismatch();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        verified.Should().BeFalse();
+        allocated.Should().BeLessThan(message.Length, "a count mismatch needs no message encoding buffer");
+    }
+
+    [Fact]
     public void Rejection_AllocatesNothingSizedFromTheProof()
     {
         // Pins the claim against a managed copy or parse of the proof before the bound. This is

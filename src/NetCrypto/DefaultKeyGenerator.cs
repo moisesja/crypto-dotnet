@@ -415,32 +415,36 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     {
         // Generate 32 bytes of random IKM, then use blst keygen
         Span<byte> ikm = stackalloc byte[32];
-        PlatformRandom.Fill(ikm);
-
-        var sk = new Bls.SecretKey();
-        sk.Keygen(ikm);
-        ikm.Clear(); // the IKM is seed material — wipe it as soon as keygen has consumed it
-
-        return BuildBlsKeyPair(keyType, sk);
+        Span<byte> storage = stackalloc byte[32];
+        try
+        {
+            PlatformRandom.Fill(ikm);
+            var sk = new Bls.SecretKey(storage);
+            sk.Keygen(ikm);
+            return BuildBlsKeyPair(keyType, sk);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(ikm);
+            CryptographicOperations.ZeroMemory(storage);
+        }
     }
 
     private static KeyPair RestoreBls(KeyType keyType, ReadOnlySpan<byte> privateKey)
     {
         // FromBendian throws BlsException on a wrong-length/invalid scalar; normalize to a
         // parameter-named ArgumentException (NFR-3), matching SignBls.
-        RawKeyGuard.RequireLength(privateKey, 32, nameof(privateKey), "BLS12-381 private key");
-
-        var sk = new Bls.SecretKey();
+        Span<byte> storage = stackalloc byte[32];
         try
         {
-            sk.FromBendian(privateKey);
+            var sk = new Bls.SecretKey(storage);
+            RawKeyGuard.LoadBlsSecretKey(sk, privateKey);
+            return BuildBlsKeyPair(keyType, sk);
         }
-        catch (Bls.BlsException ex)
+        finally
         {
-            throw new ArgumentException("Invalid BLS12-381 private key.", nameof(privateKey), ex);
+            CryptographicOperations.ZeroMemory(storage);
         }
-
-        return BuildBlsKeyPair(keyType, sk);
     }
 
     private static KeyPair BuildBlsKeyPair(KeyType keyType, Bls.SecretKey sk)
@@ -450,24 +454,9 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         var scalarBytes = sk.ToBendian();
         try
         {
-            byte[] publicKey;
-            if (keyType == KeyType.Bls12381G1)
-            {
-                // G1 public key: 48 bytes compressed
-                var pk = new Bls.P1();
-                pk.FromSk(sk);
-                publicKey = pk.Compress();
-            }
-            else
-            {
-                // G2 public key: 96 bytes compressed
-                // P2 doesn't have FromSk — use scalar multiplication on the generator
-                var scalar = new Bls.Scalar();
-                scalar.FromBendian(scalarBytes);
-                var pk = Bls.P2.Generator().Mult(scalar);
-                publicKey = pk.Compress();
-            }
-
+            var publicKey = keyType == KeyType.Bls12381G1
+                ? new Bls.P1(sk).Compress()
+                : new Bls.P2(sk).Compress();
             return new KeyPair(keyType, publicKey, scalarBytes);
         }
         finally

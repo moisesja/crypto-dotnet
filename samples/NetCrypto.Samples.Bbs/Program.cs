@@ -133,6 +133,7 @@ Console.WriteLine();
 // captured proof cannot be replayed elsewhere.
 Console.WriteLine("=== 5. DeriveProof (selective disclosure) ===");
 
+// Choose indices in strictly ascending order so the verifier can use this same list.
 var revealedIndices = new List<int> { 0, 2 };
 var nonce = "verifier-challenge-42"u8.ToArray();
 
@@ -148,6 +149,8 @@ Console.WriteLine();
 // issued. It never sees dateOfBirth or the original signature.
 Console.WriteLine("=== 6. VerifyProof ===");
 
+// VerifyProof requires one revealed message per index, in the corresponding position.
+// It returns false if the indices repeat, are out of order, or the messages do not match.
 var revealedMessages = new List<byte[]> { messages[0], messages[2] };
 var proofValid = bbs.VerifyProof(keyPair.PublicKey, proof, revealedMessages, revealedIndices, nonce);
 Console.WriteLine($"  Proof valid for revealed messages: {proofValid}");

@@ -91,18 +91,20 @@ public class BbsVerifyProofIndexOrderTests
 
     // The order is checked as each index is read: a list out of order at its first pair is
     // rejected after two reads, without reading the rest or enumerating it.
-    [Fact]
-    public void AnIndexOutOfOrder_StopsTheReadAtThatIndex()
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(0, 0)]
+    public void NonAscendingIndex_StopsTheReadAtThatIndex(int first, int second)
     {
         var s = Signed(4);
         var proof = Derive(s, [0, 2]);
-        var indices = new CountingList([2, 0, 1, 3]);
+        var indices = new CountingList([first, second, 1, 3]);
 
         var verified = _bbs.VerifyProof(s.PublicKey, proof, [s.Messages[2], s.Messages[0]], indices, PresentationHeader, Header);
 
         verified.Should().BeFalse();
         indices.CountReads.Should().Be(1);
-        indices.IndexerReads.Should().Be(2, "the second index is the one out of order");
+        indices.IndexerReads.Should().Be(2, "the second index must be greater than the first");
         indices.Enumerations.Should().Be(0);
     }
 

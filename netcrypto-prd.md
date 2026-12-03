@@ -42,6 +42,7 @@ crypto-dotnet/
 │   ├── NetCrypto.Samples.Keys/
 │   ├── NetCrypto.Samples.Signing/
 │   ├── NetCrypto.Samples.Signers/
+│   ├── NetCrypto.Samples.CapableKeyStore/
 │   ├── NetCrypto.Samples.Bbs/
 │   ├── NetCrypto.Samples.KeyAgreement/
 │   ├── NetCrypto.Samples.Hashing/
@@ -120,6 +121,7 @@ Migrate verbatim, including: Ed25519 (NSec, 32-byte seed private keys), NIST ECD
 
 **Acceptance criteria:**
 - [ ] All net-did tests under `tests/NetDid.Core.Tests/Crypto/` covering this class migrate (namespaces re-pointed only) and pass unmodified in assertion content.
+- [ ] Both BLS `Verify` overloads require compressed keys and signatures. G1 keys take a 48-byte public key and 96-byte signature, G2 keys a 96-byte public key and 48-byte signature. Uncompressed inputs return `false`. Decode private snapshots so both the managed length and flag checks and the native decoder see the same bytes.
 - [ ] Cross-format test: P-256 signature produced as DER verifies as DER and fails (returns `false`, no throw) when verified as IeeeP1363, and vice versa.
 - [ ] Two-party agreement test per ECDH-capable type (X25519, P-256, P-384, P-521): independently generated pairs derive byte-identical shared secrets from both sides; a non-ECDH key type (e.g. Ed25519) throws `ArgumentException`.
 - [ ] Ed25519 sign/verify validated against RFC 8032 §7.1 test vectors (TEST 1–3 minimum: secret key, public key, message, expected signature).
@@ -255,8 +257,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      largest `L` that `VerifyProof` accepts. A proof with `R > MaxProofMessageCount`, or longer than
      `272 + 32·(MaxProofMessageCount − R)` bytes, returns `false` without calling the native
      library and without allocating anything sized from the proof. `R` is the count of
-     `revealedIndices`, as in the draft. A count of `revealedMessages` that differs makes zkryptium
-     reject the proof before it hashes a message.
+     `revealedIndices`, as in the draft. If the revealed message count differs, the managed verifier
+     returns `false` before encoding either list or calling the native verifier.
    - It caps the length; it does not check it. A proof of invalid length under the cap still
      reaches zkryptium's own first check (change 8). The arithmetic is in `long`, so `int.MaxValue`
      means no limit — the behavior through 1.8.0 — and cannot overflow.
@@ -325,7 +327,8 @@ Migrate `DefaultKeyGenerator` verbatim: `Generate`/`FromPrivateKey`/`FromPublicK
   `ArgumentException(publicKey)`, naming the failed step. `KeyTypeExtensions.IsValidEcPoint` applies the same
   rule to the BLS types (`false`; `null` is `false`), and FR-8's `ExtractPublicKey` applies it to BLS JWKs.
   The check runs in blst through Nethermind.Crypto.Bls — never the zkryptium FFI — so it behaves the same in
-  the BBS-absent mode, and its tests run on all four CI legs. Covered: the §8.4.1 public key, BP1, BP2 and the
+  the BBS-absent mode, and its tests run on all four CI legs. All three entry points require
+  a working blst once a BLS key reaches native validation (see NFR-3). Covered: the §8.4.1 public key, BP1, BP2 and the
   §7.2.2 P1 accepted; the identity; off-curve, outside-the-subgroup and non-canonical encodings (compression
   flag clear; flags 0x20/0x60/0xE0; infinity flag with any other bit set; a coordinate ≥ p) refused, each with
   a zero fill and a varied fill where both apply. "Off the curve" and "outside the subgroup" are re-checked
@@ -512,7 +515,8 @@ correct):
     collection, so sharing its mutable elements would let the producer rewrite the verifier's
     evidence. It receives a separate copy of the **header** too (issue #33): a read-only span
     does not stop a provider writing to the array behind it, and over an empty message list the
-    header is the whole signed statement. **What this covers is a provider that writes to the
+    header is the whole signed statement. The provider also gets its own temporary private-key
+    copy as specified by NFR-6.3. **What this covers is a provider that writes to the
     buffers it was handed, and nothing more.** It does not cover a provider that computes its
     way to memory it was not handed: the adversarial pass reached the store's own verification
     snapshot from the handed header span with `Unsafe.Subtract` — no `unsafe` keyword, no
@@ -845,13 +849,14 @@ Every public API is exemplified by simple, runnable programs under `samples/`, f
 
 **Structure and content rules:**
 
-1. Ten standalone console projects, one per API area, named as in §1.1 (`NetCrypto.Samples.{Area}`). Mapping:
+1. Eleven standalone console projects, one per API area, named as in §1.1 (`NetCrypto.Samples.{Area}`). Mapping:
    | Project | Demonstrates |
    |---|---|
-   | `Keys` | `KeyType`, `IKeyGenerator`/`DefaultKeyGenerator` (generate, from-private, from-public), `KeyPair`, `PublicKeyReference`, `MultibasePublicKey`, Ed25519→X25519 derivation (both forms) |
+   | `Keys` | `KeyType`, `IKeyGenerator`/`DefaultKeyGenerator` (generate, from-private, from-public), `KeyPair`, `PublicKeyReference`, `MultibasePublicKey`, Ed25519→X25519 derivation (both forms), EC point validation and rejection of the BLS identity key |
    | `Signing` | `ICryptoProvider`/`DefaultCryptoProvider` sign/verify per key type; `EcdsaSignatureFormat` — same P-256 key producing DER and IEEE-P1363, and why JOSE needs the latter |
    | `Signers` | `ISigner`, `KeyPairSigner`; `IKeyStore` implemented as a minimal in-memory store *inside the sample*, `KeyStoreSigner`, `StoredKeyInfo`, `CreateSignerAsync` — illustrating the "private key never leaves the store" pattern |
-   | `Bbs` | `IBbsCryptoProvider`, `BbsCiphersuite`, multi-message sign → verify → `DeriveProof` with selective disclosure → `VerifyProof`; checking `IsAvailable` and catching `BbsUnavailableException` as the graceful-degradation pattern |
+   | `CapableKeyStore` | Capability discovery, namespace and key-instance identity, idempotent mutations, import, BBS signing by reference and portable errors |
+   | `Bbs` | Multi-message and header-only signatures, proofs with selective or empty disclosure, matching revealed messages to strictly ascending indices, bounding verification with `MaxProofMessageCount`, and handling an unavailable BBS library |
    | `KeyAgreement` | X25519 `KeyAgreement`, raw `DeriveSharedSecret` (X25519 + P-256), feeding `ConcatKdf` and `Hkdf` — two parties deriving the same key |
    | `Hashing` | `Hash` (SHA-256/384/512), `Keccak256`, including a comment-level warning that Keccak-256 ≠ SHA3-256 |
    | `EvmSigning` | `Secp256k1Recoverable` sign over a Keccak-256 digest, `RecoverPublicKey`, deriving an Ethereum address from the recovered key (usage illustration only — the `v`-encoding boundary note from FR-12 repeated in comments); the `IRecoverableDigestSigner`/`RecoverableSignature` abstraction over key-store-held keys (FR-12b) |
@@ -860,14 +865,14 @@ Every public API is exemplified by simple, runnable programs under `samples/`, f
    | `DependencyInjection` | `AddNetCrypto()`, resolving the interfaces, and overriding a default registration (the Posture-1 swap seam); resolving and replacing `IRandomSource`, and showing that key generation does not draw from the replacement (FR-23) |
 2. Each sample: a single `Program.cs` (top-level statements), target ≤ ~150 lines, every step commented in plain language explaining *why*, not just *what*; `Console.WriteLine` output showing the result of each step; exit code 0 on success and non-zero on any failed expectation.
 3. Samples reference the `NetCrypto` project (ProjectReference in the solution) and **no** test framework (`xunit`, `NUnit`, `MSTest`, `FluentAssertions` are forbidden in `samples/`).
-4. `samples/README.md` indexes the ten projects with a one-line description and a "start here" order.
+4. `samples/README.md` indexes the eleven projects with a one-line description and a "start here" order.
 5. Samples are part of the solution and CI: built with `-warnaserror` and **executed** (each must exit 0) in `build.yml`; the BBS sample must exit 0 both with the native library present (full demo) and absent (prints the `IsAvailable == false` path and skips gracefully) — it demonstrates the supported BBS-absent mode rather than failing in it.
 
 **Acceptance criteria:**
-- [ ] All ten projects exist, build with `-warnaserror`, and run to exit 0 in CI on all three OS legs.
+- [ ] All eleven projects exist, build with `-warnaserror`, and run to exit 0 in CI on all three OS legs.
 - [ ] **Coverage check (mechanical):** a CI script reflects over the `NetCrypto` public API surface and verifies every public type name and every public method/property name appears in at least one `samples/**/*.cs` file; the script's exemption list is empty (or each entry carries a written justification in the script, reviewed by the maintainer). CI fails on uncovered members — this is what makes "every public API is exemplified" agent-verifiable.
 - [ ] `grep -rE "xunit|NUnit|MSTest|FluentAssertions" samples/` returns empty.
-- [ ] `samples/README.md` exists and indexes exactly the ten projects.
+- [ ] `samples/README.md` exists and indexes exactly the eleven projects.
 - [ ] The BBS sample run in the no-native CI leg (FR-20) exits 0 and prints the unavailable-mode path.
 
 ### FR-18 — Memory hygiene: deterministic zeroization of asymmetric key material (1.2.0, issue #17)
@@ -901,7 +906,9 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
    sign/ECDH and generator restore paths), secp256k1 stack buffers, the BLS IKM and `ToBendian()`
-   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. The EC scalar range check
+   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. BLS generation, restoration
+   and signing also wipe the caller-backed, stack-allocated storage of the Nethermind `SecretKey`.
+   Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.
 
@@ -1189,6 +1196,11 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 ### NFR-3 — Input validation
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
+**BLS native dependency.** NFR-3 governs errors in caller input. When a BLS public key reaches
+the native validation step, failure to initialize Nethermind.Crypto.Bls is an environment
+failure. `FromPublicKey`, `IsValidEcPoint` and `ExtractPublicKey` propagate
+`TypeInitializationException`, including when the host cannot load blst.
+
 **Caller-callback exception boundary.** A higher-order public method does not translate an
 exception that escapes execution of a caller-supplied delegate unless that method explicitly
 says otherwise. This includes exceptions raised by code or dependencies the delegate itself
@@ -1204,7 +1216,7 @@ must hold even when the callback throws.
 - **(b) Wrong-shape** — wrong length, oversized, non-multiple-of-block.
 - **(c) Structurally-valid-but-semantically-wrong** — a structurally valid base64 string that is not valid base64url; an off-curve point that still parses; a coordinate that is on-curve by value but left-zero-trimmed in length; a high-S signature; an index past the message count; an oversized length *parameter*. **This is where the defects hide**, because (a) and (b) usually fail fast in obvious ways. All-zero buffers are a specific blind spot: for P-256, `x = 0` decompresses to a *valid* point, so a zero-filled "bad key" silently takes the happy path.
 
-**Forbidden leaked exception types** originating in NetCrypto or one of its dependencies outside a caller-supplied delegate call, from any public method on any input: `IndexOutOfRangeException`, `NullReferenceException`, `System.FormatException`, `OverflowException`, `KeyNotFoundException` (where not the documented contract), and any backend or platform type (`Nethermind.Crypto.Bls+BlsException`, a platform `CryptographicException` from EC import). All must become `ArgumentException`/`ArgumentNullException` with the parameter name — or a documented `false` for verify-style methods. `CryptographicException` is reserved for genuine crypto failures and must **not** double as the catch-all for malformed input. The caller-callback boundary above is the only general exception: anything escaping delegate execution is propagated, not "leaked" by NetCrypto.
+**Forbidden input-validation exceptions** originating in NetCrypto or its dependencies while handling caller input outside a caller-supplied delegate call: `IndexOutOfRangeException`, `NullReferenceException`, `System.FormatException`, `OverflowException`, `KeyNotFoundException` (where not the documented contract), and any backend or platform type (`Nethermind.Crypto.Bls+BlsException`, a platform `CryptographicException` from EC import). All must become `ArgumentException`/`ArgumentNullException` with the parameter name — or a documented `false` for verify-style methods. `CryptographicException` is reserved for genuine crypto failures and must **not** double as the catch-all for malformed input. The caller-callback boundary above is the only general exception: anything escaping delegate execution is propagated, not "leaked" by NetCrypto.
 
 **Acceptance criteria:**
 - [ ] Per-primitive negative tests exist (each FR above includes them).
@@ -1227,6 +1239,9 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
 1. **Validate backend output as strictly as backend input.** A backend may return a structurally invalid or wrong-but-well-formed result for a perfectly valid request. Check shape, length, and range on the return path before handing the value to the caller — a non-nullable, contractually-sized API must not become a passthrough for whatever the provider produced.
 2. **Assert advertised identity matches produced output.** For any type that both advertises an identity and produces identity-bearing output (a recoverable signature literally encodes its signer), recover the identity from the output and compare it to the advertised one before returning; mismatch is a `CryptographicException`. This is what makes **state mutation under a live handle** — deleting an alias and recreating it with a different key — detectable rather than silent identity confusion.
 3. **Hold defensive copies in both directions.** A wrapper that caches identity bytes clones its constructor input and keeps that snapshot separate from any memory it exposes. A wrapper that must verify the original request after the backend returns needs *two* copies — a private verification snapshot and a separate copy handed to the backend — because a backend can recover and mutate the backing array of a `ReadOnlyMemory<byte>` it was given.
+   For delegated BBS signing, `CapableInMemoryKeyStore` also isolates its stored private key.
+   It gives the provider a call-scoped copy and wipes the copy in `finally`. The provider remains
+   trusted with the contents of the secret.
 
 **Acceptance criteria:**
 - [ ] For each delegating type, a test-double backend proves: a malformed result for a valid input is rejected; a wrong-but-well-formed result (correct shape, different key) is rejected; a well-behaved backend's output still round-trips.
@@ -1243,10 +1258,12 @@ Matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`. Steps per leg: instal
 
 **Acceptance criteria:**
 - [ ] All three legs green, including BBS tests (proving the FFI works on all three OS families).
-- [ ] All ten `samples/` projects are built and executed in each leg; each exits 0 (FR-17).
+- [ ] All eleven `samples/` projects are built and executed in each leg; each exits 0 (FR-17).
 - [ ] A fourth leg runs `dotnet test` **without** building the native library, filtered to exclude BBS-required tests but **including** the FR-5 unavailability tests — proving supported BBS-absent mode (concept decision 8). The same leg runs the BBS sample, which must exit 0 via its unavailable-mode path.
 
 ### FR-21 — `release.yml` (on tag `v*`)
+
+Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog contains a dated heading for the version, and `PublicAPI.Unshipped.txt` contains no API entries.
 
 Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross` or an arm64 runner); `osx-arm64` and `osx-x64` on a macOS runner (`x86_64-apple-darwin` target added); `win-x64` natively on windows. Artifacts are assembled into `src/NetCrypto/runtimes/{rid}/native/` with the exact filenames .NET probes for (`libzkryptium_ffi.dylib` / `libzkryptium_ffi.so` / `zkryptium_ffi.dll`); then `dotnet pack`; SHA-256 checksums of all five binaries and the `.nupkg` are published as release assets; push to NuGet gated on all prior jobs.
 
@@ -1257,7 +1274,7 @@ Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross`
 
 ### FR-22 — Per-RID smoke test
 
-Post-pack jobs on `ubuntu-latest`, `macos-latest` (arm64), `windows-latest` install the freshly packed `.nupkg` from a local feed into a minimal console project that runs one BBS sign/verify round-trip and prints `IsAvailable`.
+Post-pack jobs on `ubuntu-latest`, `macos-latest` (arm64), `windows-latest` install the freshly packed `.nupkg` from a local feed into a minimal console project. It prints `IsAvailable`, signs and verifies messages, derives and verifies a selective-disclosure proof, and rejects the same proof with one byte appended. Any failed check gives a nonzero exit code.
 
 **Acceptance criteria:**
 - [ ] Smoke test exits 0 with `IsAvailable == true` on all three runner platforms (covers linux-x64, osx-arm64, win-x64 natively).
@@ -1285,12 +1302,12 @@ CBOR APIs; Data Integrity / `eddsa-jcs-2022` proof engine; JCS canonicalizer; JO
 | Phase | Contents | Gate |
 |---|---|---|
 | A — Scaffold + migration | §1, FR-1…FR-9 | All Phase-A ACs + NFR suite green on host platform |
-| B — New primitives + examples | FR-10…FR-17 | All spec-vector tests green; all ten samples run to exit 0; API coverage script passes |
+| B — New primitives + examples | FR-10…FR-17 | All spec-vector tests green; all eleven samples run to exit 0; API coverage script passes |
 | C — CI + packaging | FR-20…FR-22, NFR-1 analyzer wiring | Dry-run release produces verified 5-RID package; samples executed in all CI legs; NFR-3 suite green on **all three** OS legs |
 
 Definition of done = every checkbox in this document checked, plus: README written with the algorithm/spec conformance table (mirroring concept §2, marking BBS as draft-10-pinned) and linking to `samples/README.md` as the primary usage documentation, `PublicAPI.Shipped.txt` reviewed by the maintainer, and the concept-to-FR traceability table verified (every row implemented; no unmapped capability).
 
-**Per-release hygiene.** Every tagged release additionally: promotes `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` (an API published to NuGet is by definition shipped — leaving it "unshipped" erases the baseline's ability to distinguish frozen surface from surface added since the last release), bumps `NetCryptoVersion` in `Directory.Build.props`, and closes the CHANGELOG's `[Unreleased]` section into a dated version heading with its compare link. SemVer classification follows the documented contract: restoring promised behavior for inputs already outside that contract is a patch; adding backward-compatible functionality is minor; breaking documented valid callers is major.
+**Per-release hygiene.** Before describing a version as published, verify its remote tag and its exact package on NuGet. Every tagged release additionally: promotes `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` (an API published to NuGet is by definition shipped — leaving it "unshipped" erases the baseline's ability to distinguish frozen surface from surface added since the last release), bumps `NetCryptoVersion` in `Directory.Build.props`, and closes the CHANGELOG's `[Unreleased]` section into a dated version heading with its compare link. SemVer classification follows the documented contract: restoring promised behavior for inputs already outside that contract is a patch; adding backward-compatible functionality is minor; breaking documented valid callers is major.
 
 ---
 

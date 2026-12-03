@@ -93,6 +93,8 @@ public static class JwkConverter
     /// or the point at infinity.</exception>
     /// <exception cref="ArgumentException">The JWK is null-coordinate, malformed, or of an unsupported key
     /// type/curve; or a BLS12-381 JWK whose <c>x</c> is not a valid public key.</exception>
+    /// <exception cref="TypeInitializationException">The default BLS validator reached the native
+    /// point check and Nethermind.Crypto.Bls could not initialize, for example because blst could not load.</exception>
     public static (KeyType KeyType, byte[] PublicKey) ExtractPublicKey(JsonWebKey jwk)
     {
         ArgumentNullException.ThrowIfNull(jwk);

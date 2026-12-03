@@ -22,6 +22,37 @@ public class ZeroizationTests
         return (byte[])field!.GetValue(pair)!;
     }
 
+    // The pinned backend's parameterless SecretKey constructor allocates its own byte[32].
+    // Check the compiled ownership and cleanup paths without searching process memory.
+    [Theory]
+    [InlineData(typeof(DefaultKeyGenerator), "GenerateBls", 2)]
+    [InlineData(typeof(DefaultKeyGenerator), "RestoreBls", 1)]
+    [InlineData(typeof(DefaultCryptoProvider), "SignBls", 1)]
+    public void BlsSecretStorage_IsBorrowedAndWipedInFinally(Type owner, string name, int wipes)
+    {
+        var method = owner.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var ctor = instructions.Single(i => i.Member is ConstructorInfo
+            && i.Member.DeclaringType == typeof(Nethermind.Crypto.Bls.SecretKey));
+        ((ConstructorInfo)ctor.Member!).GetParameters().Select(p => p.ParameterType)
+            .Should().Equal(new[] { typeof(Span<byte>) }, "the backend must borrow storage owned by this call");
+
+        var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Single(c =>
+            c.Flags == ExceptionHandlingClauseOptions.Finally && ctor.Offset >= c.TryOffset
+            && ctor.Offset < c.TryOffset + c.TryLength);
+        instructions.Count(i => i.Offset >= cleanup.HandlerOffset && i.Offset < cleanup.HandlerOffset + cleanup.HandlerLength
+            && i.Member?.DeclaringType == typeof(System.Security.Cryptography.CryptographicOperations)
+            && i.Member.Name == "ZeroMemory").Should().Be(wipes);
+    }
+
+    [Fact]
+    public void BlsPublicKeyDerivation_CreatesNoBackendScalarCopy()
+    {
+        var method = typeof(DefaultKeyGenerator).GetMethod("BuildBlsKeyPair", BindingFlags.NonPublic | BindingFlags.Static)!;
+        RandomSourceWiringTests.Instructions(method).Select(i => i.Member?.DeclaringType)
+            .Should().NotContain(typeof(Nethermind.Crypto.Bls.Scalar));
+    }
+
     // --- KeyPair.Dispose ---
 
     [Fact]

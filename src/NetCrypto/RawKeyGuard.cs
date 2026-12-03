@@ -1,3 +1,5 @@
+using Bls = Nethermind.Crypto.Bls;
+
 namespace NetCrypto;
 
 /// <summary>
@@ -19,5 +21,18 @@ internal static class RawKeyGuard
         if (value.Length != expected)
             throw new ArgumentException(
                 $"{label} must be {expected} bytes, but was {value.Length}.", paramName);
+    }
+
+    internal static void LoadBlsSecretKey(Bls.SecretKey sk, ReadOnlySpan<byte> privateKey)
+    {
+        RequireLength(privateKey, 32, nameof(privateKey), "BLS12-381 private key");
+        try
+        {
+            sk.FromBendian(privateKey);
+        }
+        catch (Bls.BlsException ex)
+        {
+            throw new ArgumentException("Invalid BLS12-381 private key.", nameof(privateKey), ex);
+        }
     }
 }
