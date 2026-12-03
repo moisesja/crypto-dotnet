@@ -80,6 +80,10 @@ this library.
 
 ## Results
 
+An explanatory report of what these findings mean, written for the owner, is in
+[`audit-report-20261203-cnsa-pqc.md`](audit-report-20261203-cnsa-pqc.md). Finding numbers
+match.
+
 ### Summary
 
 1. **The newest tagged release still carries the known BBS proof forgery.** The fix is on
