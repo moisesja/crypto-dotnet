@@ -19,6 +19,11 @@ def main(tag):
     if not heading:
         sys.exit(f"Missing dated changelog heading for {version}")
     datetime.date.fromisoformat(heading[1])
+    sections = list(re.finditer(r"^## (.+)$", changelog, re.M))
+    if (len(sections) < 2 or sections[0][1] != "[Unreleased]"
+            or sections[1].start() != heading.start()
+            or changelog[sections[0].end():heading.start()].strip()):
+        sys.exit("Move pending changes into the dated release heading below [Unreleased]")
 
 
 if __name__ == "__main__":

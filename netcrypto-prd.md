@@ -1196,10 +1196,14 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 ### NFR-3 — Input validation
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
-**BLS native dependency.** NFR-3 governs errors in caller input. When a BLS public key reaches
-the native validation step, failure to initialize Nethermind.Crypto.Bls is an environment
-failure. `FromPublicKey`, `IsValidEcPoint` and `ExtractPublicKey` propagate
-`TypeInitializationException`, including when the host cannot load blst.
+**BLS native dependency.** Failure to load blst is an environment fault with a specific
+exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
+`Sign` throw `DllNotFoundException` when they reach native key generation or scalar import.
+`FromPublicKey`, `IsValidEcPoint` and `ExtractPublicKey` propagate `TypeInitializationException`
+if Nethermind.Crypto.Bls cannot initialize during native point validation. Both `Verify`
+overloads reject a wrong length or a clear compression bit on either input with `false`
+before native decoding. Inputs that pass both checks reach the decoder and propagate
+`TypeInitializationException` if initialization fails.
 
 **Caller-callback exception boundary.** A higher-order public method does not translate an
 exception that escapes execution of a caller-supplied delegate unless that method explicitly
@@ -1216,7 +1220,7 @@ must hold even when the callback throws.
 - **(b) Wrong-shape** — wrong length, oversized, non-multiple-of-block.
 - **(c) Structurally-valid-but-semantically-wrong** — a structurally valid base64 string that is not valid base64url; an off-curve point that still parses; a coordinate that is on-curve by value but left-zero-trimmed in length; a high-S signature; an index past the message count; an oversized length *parameter*. **This is where the defects hide**, because (a) and (b) usually fail fast in obvious ways. All-zero buffers are a specific blind spot: for P-256, `x = 0` decompresses to a *valid* point, so a zero-filled "bad key" silently takes the happy path.
 
-**Forbidden input-validation exceptions** originating in NetCrypto or its dependencies while handling caller input outside a caller-supplied delegate call: `IndexOutOfRangeException`, `NullReferenceException`, `System.FormatException`, `OverflowException`, `KeyNotFoundException` (where not the documented contract), and any backend or platform type (`Nethermind.Crypto.Bls+BlsException`, a platform `CryptographicException` from EC import). All must become `ArgumentException`/`ArgumentNullException` with the parameter name — or a documented `false` for verify-style methods. `CryptographicException` is reserved for genuine crypto failures and must **not** double as the catch-all for malformed input. The caller-callback boundary above is the only general exception: anything escaping delegate execution is propagated, not "leaked" by NetCrypto.
+**Forbidden leaked exception types** originating in NetCrypto or one of its dependencies outside a caller-supplied delegate call, from any public method on any input: `IndexOutOfRangeException`, `NullReferenceException`, `System.FormatException`, `OverflowException`, `KeyNotFoundException` (where not the documented contract), and any backend or platform type (`Nethermind.Crypto.Bls+BlsException`, a platform `CryptographicException` from EC import). All must become `ArgumentException`/`ArgumentNullException` with the parameter name — or a documented `false` for verify-style methods. `CryptographicException` is reserved for genuine crypto failures and must **not** double as the catch-all for malformed input. The caller-callback boundary above is the only general exception: anything escaping delegate execution is propagated, not "leaked" by NetCrypto.
 
 **Acceptance criteria:**
 - [ ] Per-primitive negative tests exist (each FR above includes them).
@@ -1239,9 +1243,11 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
 1. **Validate backend output as strictly as backend input.** A backend may return a structurally invalid or wrong-but-well-formed result for a perfectly valid request. Check shape, length, and range on the return path before handing the value to the caller — a non-nullable, contractually-sized API must not become a passthrough for whatever the provider produced.
 2. **Assert advertised identity matches produced output.** For any type that both advertises an identity and produces identity-bearing output (a recoverable signature literally encodes its signer), recover the identity from the output and compare it to the advertised one before returning; mismatch is a `CryptographicException`. This is what makes **state mutation under a live handle** — deleting an alias and recreating it with a different key — detectable rather than silent identity confusion.
 3. **Hold defensive copies in both directions.** A wrapper that caches identity bytes clones its constructor input and keeps that snapshot separate from any memory it exposes. A wrapper that must verify the original request after the backend returns needs *two* copies — a private verification snapshot and a separate copy handed to the backend — because a backend can recover and mutate the backing array of a `ReadOnlyMemory<byte>` it was given.
-   For delegated BBS signing, `CapableInMemoryKeyStore` also isolates its stored private key.
-   It gives the provider a call-scoped copy and wipes the copy in `finally`. The provider remains
-   trusted with the contents of the secret.
+   `CapableInMemoryKeyStore` gives its injected providers a call-scoped private-key copy for
+   BBS signing and for both the request and legacy overloads of signing and key agreement.
+   It wipes the copy when the call returns or throws. Each provider is trusted with the secret's
+   contents. Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
+   the stored key within that boundary.
 
 **Acceptance criteria:**
 - [ ] For each delegating type, a test-double backend proves: a malformed result for a valid input is rejected; a wrong-but-well-formed result (correct shape, different key) is rejected; a well-behaved backend's output still round-trips.
@@ -1263,7 +1269,7 @@ Matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`. Steps per leg: instal
 
 ### FR-21 — `release.yml` (on tag `v*`)
 
-Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog contains a dated heading for the version, and `PublicAPI.Unshipped.txt` contains no API entries.
+Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog has an empty `[Unreleased]` section followed by the dated heading for the version, and `PublicAPI.Unshipped.txt` contains no API entries.
 
 Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross` or an arm64 runner); `osx-arm64` and `osx-x64` on a macOS runner (`x86_64-apple-darwin` target added); `win-x64` natively on windows. Artifacts are assembled into `src/NetCrypto/runtimes/{rid}/native/` with the exact filenames .NET probes for (`libzkryptium_ffi.dylib` / `libzkryptium_ffi.so` / `zkryptium_ffi.dll`); then `dotnet pack`; SHA-256 checksums of all five binaries and the `.nupkg` are published as release assets; push to NuGet gated on all prior jobs.
 

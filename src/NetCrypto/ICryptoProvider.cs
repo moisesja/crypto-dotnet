@@ -14,6 +14,8 @@ public interface ICryptoProvider
     /// <see cref="Sign(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, EcdsaSignatureFormat)"/>
     /// overload.
     /// </summary>
+    /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst
+    /// when importing the 32-byte private key for signing.</exception>
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data);
 
     /// <summary>
@@ -43,6 +45,9 @@ public interface ICryptoProvider
     /// themselves at their own boundary — as <c>KeyStoreSigner</c> does for recoverable output.
     /// </para>
     /// </remarks>
+    /// <exception cref="TypeInitializationException">The default BLS implementation cannot
+    /// initialize its native point decoder, for example because blst is missing. A wrong length
+    /// or a clear compression bit on either input returns <c>false</c> before that decoder runs.</exception>
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 
     /// <summary>
@@ -51,6 +56,8 @@ public interface ICryptoProvider
     /// algorithm-native wire format — secp256k1 already returns 64-byte compact (R‖S),
     /// which matches <see cref="EcdsaSignatureFormat.IeeeP1363"/>.
     /// </summary>
+    /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst
+    /// when importing the 32-byte private key for signing.</exception>
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, EcdsaSignatureFormat format);
 
     /// <summary>
@@ -65,6 +72,9 @@ public interface ICryptoProvider
     /// <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>
     /// for what that means for replay caches and canonicality-sensitive protocols.
     /// </remarks>
+    /// <exception cref="TypeInitializationException">The default BLS implementation cannot
+    /// initialize its native point decoder, for example because blst is missing. A wrong length
+    /// or a clear compression bit on either input returns <c>false</c> before that decoder runs.</exception>
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, EcdsaSignatureFormat format);
 
     /// <summary>

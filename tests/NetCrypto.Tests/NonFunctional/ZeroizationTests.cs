@@ -53,6 +53,33 @@ public class ZeroizationTests
             .Should().NotContain(typeof(Nethermind.Crypto.Bls.Scalar));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProviderKeyCopy_WipesTheSpanPassedToTheCallback(bool providerThrows)
+    {
+        byte[] source = Enumerable.Repeat((byte)0xA5, 32).ToArray();
+        byte[] scratch = new byte[source.Length];
+        var failure = new InvalidOperationException("provider failed");
+        byte[] output = [7];
+        var call = () => KeyPair.InvokeWithKeyCopy(source, scratch, key =>
+        {
+            key.Overlaps(scratch).Should().BeTrue();
+            key.SequenceEqual(source).Should().BeTrue();
+            if (providerThrows)
+                throw failure;
+            return output;
+        });
+
+        if (providerThrows)
+            call.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(failure);
+        else
+            call().Should().BeSameAs(output);
+
+        scratch.Should().OnlyContain(b => b == 0);
+        source.Should().OnlyContain(b => b == 0xA5);
+    }
+
     // --- KeyPair.Dispose ---
 
     [Fact]

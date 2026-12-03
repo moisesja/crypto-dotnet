@@ -140,6 +140,36 @@ public sealed class KeyPair : IDisposable
         }
     }
 
+    // Provider callbacks receive an isolated span. Only the algorithm determines its size,
+    // including when this pair was stored through an unvalidated legacy import.
+    internal byte[] WithProviderKey(Func<ReadOnlySpan<byte>, byte[]> use)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            int size = KeyType.PrivateKeyLength();
+            if (_privateKey.Length != size)
+                throw new ArgumentException($"A {KeyType} private key must be {size} bytes.", "privateKey");
+
+            Span<byte> providerKey = stackalloc byte[size];
+            return InvokeWithKeyCopy(_privateKey, providerKey, use);
+        }
+    }
+
+    internal static byte[] InvokeWithKeyCopy(ReadOnlySpan<byte> source, Span<byte> providerKey,
+        Func<ReadOnlySpan<byte>, byte[]> use)
+    {
+        try
+        {
+            source.CopyTo(providerKey);
+            return use(providerKey);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(providerKey);
+        }
+    }
+
     /// <summary>
     /// The multicodec-prefixed, multibase-encoded public key (e.g., "z6Mkf...")
     /// </summary>

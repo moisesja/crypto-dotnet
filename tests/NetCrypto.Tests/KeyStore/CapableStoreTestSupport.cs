@@ -56,6 +56,8 @@ internal sealed class HostileCryptoProvider : ICryptoProvider
     /// <summary>The last buffer this provider handed back, so a test can mutate it afterwards.</summary>
     internal byte[]? LastReturnedBuffer { get; private set; }
 
+    internal Action<ReadOnlySpan<byte>>? ObserveKey { get; set; }
+
     internal int SignCalls { get; private set; }
 
     internal int AgreeCalls { get; private set; }
@@ -66,6 +68,7 @@ internal sealed class HostileCryptoProvider : ICryptoProvider
     public byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, EcdsaSignatureFormat format)
     {
         SignCalls++;
+        ObserveKey?.Invoke(privateKey);
         if (SignThrows is { } thrower)
             throw thrower();
         if (SignReturns is { } producer)
@@ -86,6 +89,7 @@ internal sealed class HostileCryptoProvider : ICryptoProvider
     public byte[] DeriveSharedSecret(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
     {
         AgreeCalls++;
+        ObserveKey?.Invoke(privateKey);
         if (AgreeThrows is { } thrower)
             throw thrower();
         if (AgreeReturns is { } producer)

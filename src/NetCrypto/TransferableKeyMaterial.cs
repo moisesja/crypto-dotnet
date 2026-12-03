@@ -194,16 +194,8 @@ public sealed class TransferableKeyMaterial : IDisposable
     private static void ValidatePrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
     {
         RawKeyGuard.RequireLength(
-            privateKey, PrivateKeyLength(keyType), nameof(privateKey), $"A {keyType} private key");
+            privateKey, keyType.PrivateKeyLength(), nameof(privateKey), $"A {keyType} private key");
     }
-
-    // The raw scalar/seed size each key type stores, matching what IKeyGenerator produces.
-    private static int PrivateKeyLength(KeyType keyType) => keyType switch
-    {
-        KeyType.P384 => 48,
-        KeyType.P521 => 66,
-        _ => 32, // Ed25519, X25519, P-256, secp256k1, and both BLS12-381 variants
-    };
 
     /// <summary>
     /// The type of the key being transferred — public metadata a store reads to decide whether

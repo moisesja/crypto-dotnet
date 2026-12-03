@@ -316,7 +316,7 @@ example to detect replay — would see one proof under many encodings
 ([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
 
 **Proofs from the network: bound the work they can cost.** Verifying a proof costs work for every
-message it covers — about 0.4 ms of CPU per message on an Apple M3 Max core, whether the proof is
+message it covers — about 0.42 ms of CPU per message on an Apple M3 Max core, whether the proof is
 valid or not. That count is the revealed messages plus the hidden ones the proof's length implies,
 and the sender chooses both. Through 1.8.0 a 960 KB proof cost 12.6 s before `VerifyProof`
 returned `false`, and needed no key, signature or credential to send
@@ -371,12 +371,17 @@ it into a clean console app on each of the three smoke runners. The app signs an
 messages, derives and verifies a selective-disclosure proof, then checks that the verifier
 rejects the proof with one trailing byte.
 
-**BBS-absent mode** supports running without `zkryptium-ffi`. Other primitives retain their
-own platform dependencies. In particular, BLS key generation, signing, verification and public-key
-validation require blst, supplied by Nethermind.Crypto.Bls for the five RIDs above.
-If that dependency cannot initialize, `FromPublicKey`, `IsValidEcPoint` and
-`JwkConverter.ExtractPublicKey` propagate `TypeInitializationException` when a BLS key reaches
-the native check. To check BBS availability:
+**BBS-absent mode** supports running without `zkryptium-ffi`. BLS uses a separate native
+library, blst, supplied by Nethermind.Crypto.Bls for the five RIDs above. The default BLS
+implementations behave as follows when blst is missing.
+
+| Operation | Result without blst |
+|---|---|
+| `Generate`, `FromPrivateKey`, `Sign` | Reaching native key generation or scalar import throws `DllNotFoundException`. `FromPrivateKey` and `Sign` first reject a private key of the wrong length with `ArgumentException`. |
+| `Verify` | Returns `false` before native decoding if the key or signature has the wrong length or lacks the compression bit. Inputs passing both checks reach the native decoder and throw `TypeInitializationException`. |
+| `FromPublicKey`, `IsValidEcPoint`, `JwkConverter.ExtractPublicKey` | A BLS key that reaches native point validation throws `TypeInitializationException`. |
+
+Check BBS availability with `IBbsCryptoProvider.IsAvailable`.
 
 ```csharp
 var bbs = new DefaultBbsCryptoProvider();

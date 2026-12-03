@@ -9,6 +9,14 @@ namespace NetCrypto;
 /// </summary>
 public static class KeyTypeExtensions
 {
+    // The raw scalar/seed size each key type stores, matching what IKeyGenerator produces.
+    internal static int PrivateKeyLength(this KeyType keyType) => keyType switch
+    {
+        KeyType.P384 => 48,
+        KeyType.P521 => 66,
+        _ => 32, // Ed25519, X25519, P-256, secp256k1, and both BLS12-381 variants
+    };
+
     private static readonly Dictionary<KeyType, ulong> CodeByKeyType = new()
     {
         [KeyType.Ed25519] = Multicodec.Ed25519Pub,

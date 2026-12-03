@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Fixed a regression in 1.9.0 where BBS signing could exhaust the process stack if the legacy
+  `CapableInMemoryKeyStore.ImportAsync(alias, KeyPair)` had stored an oversized private key.
+  `SignBbsAsync` now rejects a stored key of any length other than 32 bytes with
+  `ArgumentException` naming `request` before copying it or calling the BBS provider. (#62)
+- `CapableInMemoryKeyStore` now gives its injected `ICryptoProvider` a temporary private-key
+  copy for signing and key agreement through both the request and legacy overloads. The store
+  wipes the copy on success or failure. (#62)
+
 ## [1.9.0] - 2026-12-03
 
 ### Security
