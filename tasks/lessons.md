@@ -734,3 +734,15 @@ ended at 1.7.1, and NuGet returned 404 for the recommended 1.8.0 package. The ve
 the props file and the dated changelog heading had established release intent only.
 
 See the [per-release hygiene rule](../netcrypto-prd.md#8-phases-and-gates).
+
+## L34 — Closing #62 before its evidence was complete
+
+I closed #62 after verifying both published packages. Its acceptance criteria also required a
+post-fix measurement of BLS scalar residue with a positive control and an independent adversarial
+pass. Our compiled-code tests established buffer ownership and cleanup instructions. They could
+not establish the observed contents of memory after each operation. I disclosed those limits in
+the closing comment and still marked the issue complete. The reviewer reopened it.
+
+Apply the [verification gate](../AGENTS.md) to each acceptance item before closure. Record the
+specific evidence beside the item and keep any outstanding measurement or review open until its
+result arrives or the owner explicitly revises the criterion.
