@@ -39,7 +39,7 @@ namespace NetCrypto;
 /// For signing and key agreement, each injected provider receives a temporary copy of the private key. The
 /// store wipes that copy on success or failure and keeps the stored key isolated from writes.
 /// Provider-backed signing (including BBS) and agreement require the raw key length: 48 bytes
-/// for P-384, 66 for P-521 and 32 for the other supported types. A different length raises
+/// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different length raises
 /// <see cref="ArgumentException"/> before the provider is invoked. The exception names <c>request</c>
 /// on request-based overloads and <c>privateKey</c> on the alias-based overloads.
 /// </para>
@@ -424,7 +424,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
                     privateKey => _cryptoProvider.Sign(spec.KeyType, privateKey, data, spec.Format)),
                 nameof(request),
                 "signing",
@@ -535,7 +535,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.BbsSign,
                     privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
                 nameof(request),
                 "BBS signing",
@@ -597,7 +597,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             // The stored private scalar is read here but never returned: only the raw shared
             // secret Z leaves the store, mirroring SignAsync.
             var z = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(
+                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                     privateKey => _cryptoProvider.DeriveSharedSecret(spec.KeyType, privateKey, peerPublicKey)),
                 nameof(request),
                 "key agreement",
@@ -707,7 +707,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
-            var signature = entry.KeyPair.WithProviderKey(
+            var signature = entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
                 privateKey => _cryptoProvider.Sign(entry.KeyPair.KeyType, privateKey, data.Span));
             return Task.FromResult(signature);
         }
@@ -771,7 +771,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             byte[] z;
             try
             {
-                z = entry.KeyPair.WithProviderKey(
+                z = entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                     privateKey => _cryptoProvider.DeriveSharedSecret(entry.KeyPair.KeyType, privateKey, peerPublicKey.Span));
             }
             catch (ArgumentException ex) when (ex.ParamName == "publicKey")

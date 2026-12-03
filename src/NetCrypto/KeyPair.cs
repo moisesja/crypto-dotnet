@@ -142,17 +142,17 @@ public sealed class KeyPair : IDisposable
 
     // Provider callbacks receive an isolated span. Only the algorithm determines its size,
     // including when this pair was stored through an unvalidated legacy import.
-    internal byte[] WithProviderKey(Func<ReadOnlySpan<byte>, byte[]> use)
+    internal byte[] WithProviderKey(KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             int size = KeyType.PrivateKeyLength();
             if (_privateKey.Length != size)
-                throw new ArgumentException($"A {KeyType} private key must be {size} bytes.", "privateKey");
+                throw RawKeyGuard.InvalidProviderKey(KeyType, operation, size);
 
-            Span<byte> providerKey = stackalloc byte[size];
-            return InvokeWithKeyCopy(_privateKey, providerKey, use);
+            Span<byte> providerKey = stackalloc byte[66]; // P-521, the largest supported raw key.
+            return InvokeWithKeyCopy(_privateKey, providerKey[..size], use);
         }
     }
 

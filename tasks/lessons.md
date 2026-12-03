@@ -754,3 +754,8 @@ effect on custom providers in other wrappers. The wipe test exercised the helper
 stayed green when the production caller bypassed it. In this review we traced each public entry
 point to the guard, documented its exception parameter, and verified that the production caller
 uses the helper whose cleanup the behavioral test observes.
+
+The follow-up review found a separate gap in the allocation check. Rejecting a small wrong-length
+key before the provider callback does not establish how much stack the caller allocated. The
+regression now checks the constant operand of the actual allocation, which can be verified without
+constructing a large key or crashing a test process.

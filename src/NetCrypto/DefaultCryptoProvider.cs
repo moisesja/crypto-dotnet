@@ -29,9 +29,8 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             KeyType.P384 => SignEcDsa(privateKey, data, ECCurve.NamedCurves.nistP384, HashAlgorithmName.SHA384, ecFormat),
             KeyType.P521 => SignEcDsa(privateKey, data, ECCurve.NamedCurves.nistP521, HashAlgorithmName.SHA512, ecFormat),
             KeyType.Secp256k1 => SignSecp256k1(privateKey, data),
-            KeyType.X25519 => throw new ArgumentException("X25519 is a key agreement algorithm, not a signing algorithm."),
             KeyType.Bls12381G1 or KeyType.Bls12381G2 => SignBls(keyType, privateKey, data),
-            _ => throw new ArgumentException($"Unsupported key type for signing: {keyType}")
+            _ => throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.Sign)
         };
     }
 
@@ -96,7 +95,7 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             KeyType.P256 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP256),
             KeyType.P384 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP384),
             KeyType.P521 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP521),
-            _ => throw new ArgumentException($"Key type {keyType} is not ECDH-capable. Supported: X25519, P-256, P-384, P-521.", nameof(keyType))
+            _ => throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.KeyAgreement)
         };
     }
 

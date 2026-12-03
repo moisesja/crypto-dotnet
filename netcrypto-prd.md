@@ -1250,9 +1250,12 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    signing path. Each wrapper wipes the copy on return or exception. Providers are trusted with the secret's
    contents. Before copying or invoking a provider, all three wrappers require the raw private-key
    length for the declared type (P-384: 48 bytes, P-521: 66 bytes, every other supported type: 32).
-   A length mismatch raises `ArgumentException(request)` on request-based overloads and
+   For a supported operation, a length mismatch raises `ArgumentException(request)` on request-based overloads and
    `ArgumentException(privateKey)` on alias-based operations and direct `KeyPairSigner.SignAsync`.
-   This applies to custom providers as well. Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
+   This applies to custom providers as well. On a malformed legacy pair, an unsupported signing
+   or agreement algorithm keeps its operation-specific diagnostic. The temporary buffer has a fixed
+   capacity of 66 bytes; the provider receives only the validated key length.
+   Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
    the stored key within that boundary.
 
 **Acceptance criteria:**
@@ -1275,7 +1278,7 @@ Matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`. Steps per leg: instal
 
 ### FR-21 — `release.yml` (on tag `v*`)
 
-Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog has an empty `[Unreleased]` section followed by the dated heading for the version, and `PublicAPI.Unshipped.txt` contains no API entries.
+Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog has an empty `[Unreleased]` section followed by dated release notes for the version, and `PublicAPI.Unshipped.txt` contains no API entries. Change lists and category headings belong inside release sections. HTML comments and link references do not count as notes.
 
 Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross` or an arm64 runner); `osx-arm64` and `osx-x64` on a macOS runner (`x86_64-apple-darwin` target added); `win-x64` natively on windows. Artifacts are assembled into `src/NetCrypto/runtimes/{rid}/native/` with the exact filenames .NET probes for (`libzkryptium_ffi.dylib` / `libzkryptium_ffi.so` / `zkryptium_ffi.dll`); then `dotnet pack`; SHA-256 checksums of all five binaries and the `.nupkg` are published as release assets; push to NuGet gated on all prior jobs.
 

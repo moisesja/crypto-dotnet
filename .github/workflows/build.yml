@@ -75,6 +75,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test release metadata guard
+        run: python3 .github/test_check_release.py
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x

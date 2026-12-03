@@ -55,6 +55,21 @@ public class ZeroizationTests
     }
 
     [Fact]
+    public void WithProviderKey_AllocatesAFixedSizeStackBuffer()
+    {
+        var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey),
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var allocation = instructions.Single(i => i.OpCode == OpCodes.Localloc);
+        var size = instructions.TakeWhile(i => i.Offset < allocation.Offset)
+            .Last(i => i.OpCode != OpCodes.Conv_U);
+
+        size.OpCode.Should().Be(OpCodes.Ldc_I4_S, "the stack allocation must use a constant byte count");
+        method.GetMethodBody()!.GetILAsByteArray()![size.Offset + size.OpCode.Size].Should().Be(66,
+            "P-521 has the largest supported raw private key");
+    }
+
+    [Fact]
     public void WithProviderKey_InvokesTheWipingHelper()
     {
         const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;

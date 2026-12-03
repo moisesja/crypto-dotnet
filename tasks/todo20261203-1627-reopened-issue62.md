@@ -36,3 +36,14 @@ Release build passed with warnings as errors. Native-present tests passed (2,030
 - [x] Verified Release with the native backend (2,032 library tests and 21 external-store tests) and without it (1,645 and 21). An independent code review checked the documented parameter names and suggested restricting the wiring assertion to actual call instructions.
 
 C3 tracks version preparation in the release PR after merge. For C4, the external reviewer reported their independent pass on the PR head was running. Their earlier published measurements cover the 1.9.0 tree.
+
+## Follow-up review of ed4646b
+
+The external reviewer completed C4 on macOS arm64 and confirmed the provider isolation and allocation fixes. The three follow-ups are covered by the existing provider and release-guard work.
+
+- [x] A1. The stack buffer has a fixed capacity of 66 bytes. The compiled allocation check failed with a local-variable operand on ed4646b and now finds the constant. The provider still receives the exact raw-key length for the algorithm.
+- [x] A2. Malformed pairs retain their unsupported-operation diagnostics, including the parameter name on legacy agreement through either store. Supported operations still reject a wrong-length key before calling the provider. The DI registration docs cover HSM handles.
+- [x] A3. Twelve tagged-checkout fixtures cover release content, misplaced entries, headings and Markdown metadata. The old guard failed five of the initial nine cases. The final fixtures pass and run in PR CI.
+- [x] Release build completed with zero warnings. The native-present suite passed (2,037 + 21). Independent defensive review checked A1 and A2 and identified additional documentation and changelog edge cases incorporated in this revision.
+
+The [external review](https://github.com/moisesja/crypto-dotnet/pull/64#pullrequestreview-6179752873) covers the head before A1–A3. Hosted checks on the updated commit are recorded on PR #64.

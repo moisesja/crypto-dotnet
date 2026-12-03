@@ -21,7 +21,9 @@ public static class ServiceCollectionExtensions
     /// a consumer registration for any of these interfaces made <b>before</b> calling
     /// <see cref="AddNetCrypto"/> wins, replacing the default implementation without
     /// any change to NetCrypto itself (e.g. a FIPS-validated or HSM-backed
-    /// <see cref="ICryptoProvider"/>).
+    /// <see cref="ICryptoProvider"/>). <see cref="KeyPairSigner"/> and both in-memory stores
+    /// require private key bytes of the algorithm's raw length before calling a provider.
+    /// For opaque HSM handles of a different size, register a handle-aware <see cref="IKeyStore"/>.
     /// </para>
     /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can

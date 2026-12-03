@@ -16,7 +16,7 @@ namespace NetCrypto;
 /// must avoid. For signing and key agreement, the injected provider receives a temporary copy
 /// of the private key, which the store wipes on return or exception. Both operations require
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
-/// A different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
+/// For a supported operation, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, including when using a signer created by the store.
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
@@ -98,7 +98,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
-        var signature = entry.KeyPair.WithProviderKey(
+        var signature = entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
             privateKey => _cryptoProvider.Sign(entry.KeyPair.KeyType, privateKey, data.Span));
         return Task.FromResult(signature);
     }
@@ -151,7 +151,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         byte[] z;
         try
         {
-            z = entry.KeyPair.WithProviderKey(
+            z = entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
                 privateKey => _cryptoProvider.DeriveSharedSecret(entry.KeyPair.KeyType, privateKey, peerPublicKey.Span));
         }
         catch (ArgumentException ex) when (ex.ParamName == "publicKey")

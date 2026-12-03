@@ -91,6 +91,33 @@ public class CapableKeyStoreHardeningTests
         provider.SignCalls.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(KeyType.X25519, "X25519 is a key agreement algorithm, not a signing algorithm.")]
+    [InlineData((KeyType)8, "Unsupported key type for signing: 8")]
+    public async Task MalformedSigningPair_PreservesUnsupportedAlgorithmDiagnostic(KeyType keyType, string message)
+    {
+        using var pair = new KeyPair { KeyType = keyType, PrivateKey = [1], PublicKey = [2] };
+        using var signer = new KeyPairSigner(pair, CapableStoreTestSupport.CryptoProvider, ownsKeyPair: false);
+        var sign = () => signer.SignAsync(Payload);
+        var actual = (await sign.Should().ThrowExactlyAsync<ArgumentException>()).Which;
+        actual.ParamName.Should().BeNull();
+        actual.Message.Should().Be(message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedEd25519Pair_LegacyAgreementRejectsKeyType(bool capable)
+    {
+        using var backend = new InMemoryKeyStoreBackend();
+        using var legacy = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        using var capableStore = CapableStoreTestSupport.NewStore(backend, "ns");
+        IKeyStore store = capable ? capableStore : legacy;
+        await store.ImportAsync("k", new KeyPair { KeyType = KeyType.Ed25519, PrivateKey = [1], PublicKey = [2] });
+        var agree = () => store.DeriveSharedSecretAsync("k", Payload);
+        (await agree.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("keyType");
+    }
+
     [Fact]
     public async Task CustomProvider_DoesNotReceiveAnExpandedEd25519Key()
     {
