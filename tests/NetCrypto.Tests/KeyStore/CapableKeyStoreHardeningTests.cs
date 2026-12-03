@@ -127,6 +127,43 @@ public class CapableKeyStoreHardeningTests
     }
 
     [Theory]
+    [InlineData("store sign")]
+    [InlineData("store signer")]
+    [InlineData("store agreement")]
+    [InlineData("pair signer")]
+    public async Task SimpleProviderPaths_ReceiveIndependentKeys(string path)
+    {
+        using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384);
+        var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var stored = (byte[])field.GetValue(pair)!;
+        bool? overlaps = null;
+        var provider = new HostileCryptoProvider { ObserveKey = key => overlaps = key.Overlaps(stored) };
+        using var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, provider);
+        await store.ImportAsync("k", pair);
+
+        switch (path)
+        {
+            case "store sign":
+                await store.SignAsync("k", Payload);
+                break;
+            case "store signer":
+                var aliasSigner = await store.CreateSignerAsync("k");
+                await aliasSigner.SignAsync(Payload);
+                break;
+            case "store agreement":
+                using (var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384))
+                    await store.DeriveSharedSecretAsync("k", peer.PublicKey);
+                break;
+            case "pair signer":
+                using (var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false))
+                    await signer.SignAsync(Payload);
+                break;
+        }
+
+        overlaps.Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Category", "NativeFFI")]

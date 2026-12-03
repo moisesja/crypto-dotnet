@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ArgumentException` naming `request` before copying it or calling the BBS provider. (#62)
 - `CapableInMemoryKeyStore` now gives its injected `ICryptoProvider` a temporary private-key
   copy for signing and key agreement through both the request and legacy overloads. The store
-  wipes the copy on success or failure. (#62)
+  wipes the copy on success or failure. `InMemoryKeyStore` applies the same protection to
+  signing and key agreement, and `KeyPairSigner` applies it to provider-backed signing. (#62)
 
 ## [1.9.0] - 2026-12-03
 

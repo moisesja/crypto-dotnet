@@ -7,7 +7,8 @@ namespace NetCrypto;
 /// By default the signer <b>owns</b> the wrapped key pair: <see cref="Dispose"/> disposes it,
 /// zeroizing the private key material. Pass <c>ownsKeyPair: false</c> to the three-argument
 /// constructor when the key pair's lifecycle is managed elsewhere. Callers that never dispose
-/// keep the pre-1.2.0 behavior unchanged.
+/// keep the pre-1.2.0 behavior unchanged. For ordinary signing the injected provider receives
+/// a temporary private-key copy, which the signer wipes when the call finishes.
 /// </remarks>
 public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposable
 {
@@ -69,9 +70,7 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // Borrow instead of reading KeyPair.PrivateKey: the clone-per-read getter would leave one
-        // unzeroed private-key copy on the heap per signature.
-        var sig = _keyPair.WithPrivateKey(privateKey => _crypto.Sign(_keyPair.KeyType, privateKey, data.Span));
+        var sig = _keyPair.WithProviderKey(privateKey => _crypto.Sign(_keyPair.KeyType, privateKey, data.Span));
         return Task.FromResult(sig);
     }
 

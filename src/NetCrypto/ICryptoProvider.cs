@@ -5,6 +5,11 @@ namespace NetCrypto;
 /// <summary>
 /// Low-level cryptographic operations. Application code should use <see cref="ISigner"/> instead.
 /// </summary>
+/// <remarks>
+/// The in-memory stores and <see cref="KeyPairSigner"/> give an injected provider a call-scoped
+/// private-key copy for signing or key agreement. They wipe that copy when the call exits.
+/// Providers are trusted with the contents of the key during the operation.
+/// </remarks>
 public interface ICryptoProvider
 {
     /// <summary>

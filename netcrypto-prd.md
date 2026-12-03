@@ -895,13 +895,13 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    borrow API as the preferred path.
 3. **`InMemoryKeyStore : IDisposable`.** `Dispose()` zeroizes every stored pair; `DeleteAsync`
    disposes the evicted pair (delete destroys the key, not just the directory entry);
-   `SignAsync`/`DeriveSharedSecretAsync` use the borrow API; a duplicate-alias `GenerateAsync`
+   `SignAsync`/`DeriveSharedSecretAsync` isolate the provider key as required by NFR-6.3; a duplicate-alias `GenerateAsync`
    disposes the orphaned fresh pair. The store owns imported pairs (documented); disposing or
    deleting concurrently with an in-flight operation on the same alias is a documented caller
    race to avoid.
 4. **`KeyPairSigner : IDisposable`.** Owns-and-disposes the wrapped pair by default; a
    three-argument constructor overload (`ownsKeyPair: false`) makes it non-owning. `SignAsync`
-   uses the borrow API.
+   gives the provider a temporary key copy under NFR-6.3.
 5. **Generator/provider intermediates wiped in `finally`:** the Ed25519 expanded scalar and
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
@@ -1245,7 +1245,9 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
 3. **Hold defensive copies in both directions.** A wrapper that caches identity bytes clones its constructor input and keeps that snapshot separate from any memory it exposes. A wrapper that must verify the original request after the backend returns needs *two* copies — a private verification snapshot and a separate copy handed to the backend — because a backend can recover and mutate the backing array of a `ReadOnlyMemory<byte>` it was given.
    `CapableInMemoryKeyStore` gives its injected providers a call-scoped private-key copy for
    BBS signing and for both the request and legacy overloads of signing and key agreement.
-   It wipes the copy when the call returns or throws. Each provider is trusted with the secret's
+   `InMemoryKeyStore` applies the same rule to signing and key agreement, and `KeyPairSigner`
+   applies it to signing. Signers created by a store delegate by alias through its protected
+   signing path. Each wrapper wipes the copy on return or exception. Providers are trusted with the secret's
    contents. Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
    the stored key within that boundary.
 
