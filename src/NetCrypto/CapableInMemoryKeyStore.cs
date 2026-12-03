@@ -22,9 +22,8 @@ namespace NetCrypto;
 /// <remarks>
 /// <para>
 /// It is deliberately a sibling of <see cref="InMemoryKeyStore"/> rather than a change to it:
-/// the older store keeps its exact behavior for existing consumers, and this one is free to be
-/// strict. Both own the key material they hold — delete destroys the key rather than merely
-/// unlisting it, and disposal zeroizes what remains.
+/// its request-based operations add capability and instance checks. Both stores own the key
+/// material they hold. Deletion destroys the key and disposal zeroizes what remains.
 /// </para>
 /// <para>
 /// What it demonstrates, in the order a backend author will need it: GUID-based
@@ -39,6 +38,10 @@ namespace NetCrypto;
 /// <para>
 /// For signing and key agreement, each injected provider receives a temporary copy of the private key. The
 /// store wipes that copy on success or failure and keeps the stored key isolated from writes.
+/// Provider-backed signing (including BBS) and agreement require the raw key length: 48 bytes
+/// for P-384, 66 for P-521 and 32 for the other supported types. A different length raises
+/// <see cref="ArgumentException"/> before the provider is invoked. The exception names <c>request</c>
+/// on request-based overloads and <c>privateKey</c> on the alias-based overloads.
 /// </para>
 /// <para>
 /// <b>Threading.</b> Every operation takes the backend's single lock, so operations against one

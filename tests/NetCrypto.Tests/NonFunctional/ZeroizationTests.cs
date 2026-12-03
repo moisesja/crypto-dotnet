@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.NonFunctional;
@@ -51,6 +52,22 @@ public class ZeroizationTests
         var method = typeof(DefaultKeyGenerator).GetMethod("BuildBlsKeyPair", BindingFlags.NonPublic | BindingFlags.Static)!;
         RandomSourceWiringTests.Instructions(method).Select(i => i.Member?.DeclaringType)
             .Should().NotContain(typeof(Nethermind.Crypto.Bls.Scalar));
+    }
+
+    [Fact]
+    public void WithProviderKey_InvokesTheWipingHelper()
+    {
+        const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
+        const BindingFlags helper = BindingFlags.NonPublic | BindingFlags.Static;
+        var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey), instance)!;
+        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), helper)!;
+        var calls = RandomSourceWiringTests.Instructions(method)
+            .Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
+            .Select(i => i.Member).ToList();
+
+        calls.Should().Contain(wipePath, "provider calls must use the tested copy-and-wipe path");
+        calls.Should().NotContain(typeof(Func<ReadOnlySpan<byte>, byte[]>).GetMethod("Invoke")!,
+            "WithProviderKey must not bypass cleanup by calling the provider directly");
     }
 
     [Theory]

@@ -8,7 +8,10 @@ namespace NetCrypto;
 /// zeroizing the private key material. Pass <c>ownsKeyPair: false</c> to the three-argument
 /// constructor when the key pair's lifecycle is managed elsewhere. Callers that never dispose
 /// keep the pre-1.2.0 behavior unchanged. For ordinary signing the injected provider receives
-/// a temporary private-key copy, which the signer wipes when the call finishes.
+/// a temporary private-key copy, which the signer wipes when the call finishes. Signing requires
+/// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
+/// A different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
+/// the provider is invoked, even if a custom provider accepts that representation.
 /// </remarks>
 public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposable
 {

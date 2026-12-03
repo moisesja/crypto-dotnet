@@ -14,7 +14,10 @@ namespace NetCrypto;
 /// using it independently, and do not import the same instance under two aliases. Deleting or
 /// disposing concurrently with an in-flight operation on the same alias is a race the caller
 /// must avoid. For signing and key agreement, the injected provider receives a temporary copy
-/// of the private key, which the store wipes on return or exception.
+/// of the private key, which the store wipes on return or exception. Both operations require
+/// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
+/// A different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
+/// the provider is invoked, including when using a signer created by the store.
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 {

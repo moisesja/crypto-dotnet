@@ -1248,7 +1248,11 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    `InMemoryKeyStore` applies the same rule to signing and key agreement, and `KeyPairSigner`
    applies it to signing. Signers created by a store delegate by alias through its protected
    signing path. Each wrapper wipes the copy on return or exception. Providers are trusted with the secret's
-   contents. Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
+   contents. Before copying or invoking a provider, all three wrappers require the raw private-key
+   length for the declared type (P-384: 48 bytes, P-521: 66 bytes, every other supported type: 32).
+   A length mismatch raises `ArgumentException(request)` on request-based overloads and
+   `ArgumentException(privateKey)` on alias-based operations and direct `KeyPairSigner.SignAsync`.
+   This applies to custom providers as well. Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
    the stored key within that boundary.
 
 **Acceptance criteria:**

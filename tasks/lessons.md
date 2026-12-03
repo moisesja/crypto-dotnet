@@ -746,3 +746,11 @@ the closing comment and still marked the issue complete. The reviewer reopened i
 Apply the [verification gate](../AGENTS.md) to each acceptance item before closure. Record the
 specific evidence beside the item and keep any outstanding measurement or review open until its
 result arrives or the owner explicitly revises the criterion.
+
+## L35 — Reviewing a shared provider boundary
+
+The first changelog entry described the BBS case that prompted the size guard and omitted its
+effect on custom providers in other wrappers. The wipe test exercised the helper directly and
+stayed green when the production caller bypassed it. In this review we traced each public entry
+point to the guard, documented its exception parameter, and verified that the production caller
+uses the helper whose cleanup the behavioral test observes.

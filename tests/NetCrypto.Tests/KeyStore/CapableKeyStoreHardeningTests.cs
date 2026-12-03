@@ -91,6 +91,29 @@ public class CapableKeyStoreHardeningTests
         provider.SignCalls.Should().Be(0);
     }
 
+    [Fact]
+    public async Task CustomProvider_DoesNotReceiveAnExpandedEd25519Key()
+    {
+        using var generated = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var pair = new KeyPair
+        {
+            KeyType = KeyType.Ed25519, PublicKey = generated.PublicKey, PrivateKey = new byte[64],
+        };
+        var provider = new HostileCryptoProvider { SignReturns = () => new byte[64] };
+        using var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false);
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", provider);
+        var info = await store.ImportAsync("k", pair);
+
+        var direct = () => signer.SignAsync(Payload);
+        var byRequest = () => store.SignAsync(new KeySignRequest("k", info.InstanceId!.Value,
+            KeyStoreAlgorithms.Ed25519, Payload));
+
+        (await direct.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("privateKey");
+        (await byRequest.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
+        provider.SignCalls.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
