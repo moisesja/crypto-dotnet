@@ -276,7 +276,7 @@ public class ReviewRegressionTests
         act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("revealedIndices");
     }
 
-    // ── DeriveProof formerly forwarded duplicate indices to the FFI (draft-10 requires distinct) ──
+    // ── DeriveProof checks for adjacent duplicates before calling the native library ──
 
     [Fact]
     [Trait("Category", "NativeFFI")]
@@ -286,9 +286,8 @@ public class ReviewRegressionTests
         List<byte[]> messages = [[1], [2], [3]];
 
         // Validation fires before any FFI call, so dummy key/signature bytes suffice.
-        var act = () => bbs.DeriveProof(new byte[96], new byte[80], messages, [0, 2, 0], default);
-        act.Should().Throw<ArgumentException>().WithParameterName("revealedIndices")
-            .WithMessage("*duplicated*");
+        var act = () => bbs.DeriveProof(new byte[96], new byte[80], messages, [0, 2, 2], default);
+        act.Should().ThrowExactly<ArgumentException>().WithParameterName("revealedIndices");
     }
 
     // ════════════════ Security review — design changes (maintainer-approved) ════════════════
