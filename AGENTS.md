@@ -92,6 +92,13 @@ For the overall vision use [`netcrypto-concept.md`](netcrypto-concept.md) as the
   delegates", "no new crypto" is not a waiver — a wrapper inherits the backend's
   exception and canonicalization behavior, and that seam is part of the public
   contract. Procedure: the `adversarial-pass` skill.
+- **External review gate for milestone fixes.** In `orchestrating-release-fixes`,
+  merge a PR or close its issue only after a reviewer outside the current
+  orchestration run approves the final revision and the required checks pass.
+  Record the reviewer, review link, and revision. Agent reviews and comments
+  posted by the current run are internal verification. If a change has already
+  merged, keep the issue open until external review covers the landed change and
+  any findings are resolved.
 - **Input-validation gate.** Before declaring any migration or phase done, sweep
   the public surface against the three input families NFR-3 names. Procedure:
   the `input-validation-sweep` skill. Never pin a contract violation to a

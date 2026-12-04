@@ -35,11 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- BBS `VerifyProof` now reports a null element in the disclosed messages as
-  `ArgumentException` naming `revealedMessages`. (#43)
-
-### Fixed
-
+- BBS operations reject message and disclosure-index encodings that exceed the managed
+  byte array limit with an `ArgumentException` naming the public argument.
+  `VerifyProof` names `revealedMessages` for a null element or oversized encoding. (#43, #50)
 - `CapableInMemoryKeyStore` now reports injected provider failures naming the stored private
   key, as well as provider-thrown `KeyStoreException` instances, as `Unavailable` during
   request-based signing, BBS signing and key agreement. The original exception remains
