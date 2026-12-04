@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
 
+### Fixed
+
+- `CapableInMemoryKeyStore` now reports injected provider failures naming the stored private
+  key, as well as provider-thrown `KeyStoreException` instances, as `Unavailable` during
+  request-based signing, BBS signing and key agreement. The original exception remains
+  available for diagnosis. (#46)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

@@ -164,13 +164,24 @@ public class CapableKeyStoreBoundaryTests
         () => new FormatException("bad format"),
         () => new OverflowException("overflow"),
         () => new InvalidOperationException("provider is confused"),
+        () => new ArgumentException("input unspecified"),
+        () => new ArgumentException("invalid stored key", "privateKey"),
+        () => new KeyStoreException(KeyStoreError.AccessDenied, "provider reported access denied"),
+        () => new KeyStoreException(KeyStoreError.Throttled, "provider reported throttling", TimeSpan.FromHours(6), null),
+        () => new KeyStoreException(KeyStoreError.IdempotencyConflict, "provider reported an idempotency conflict"),
+        () => new KeyStoreException(KeyStoreError.Unavailable, "provider reported its own outage"),
     };
+
+    public static TheoryData<Func<Exception>> ProviderArgumentFailure(string parameterName) =>
+        new() { () => new ArgumentException("provider reported an argument fault", parameterName) };
 
     [Theory]
     [MemberData(nameof(BackendFailures))]
+    [MemberData(nameof(ProviderArgumentFailure), "publicKey")]
     public async Task NoBackendExceptionTypeEscapesSigning(Func<Exception> failure)
     {
-        var crypto = new HostileCryptoProvider { SignThrows = failure };
+        var original = failure();
+        var crypto = new HostileCryptoProvider { SignThrows = () => original };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
         var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
@@ -180,22 +191,57 @@ public class CapableKeyStoreBoundaryTests
 
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
-        thrown.InnerException.Should().BeOfType(failure().GetType(), "diagnosis must not be lost");
+        thrown.InnerException.Should().BeSameAs(original);
+        thrown.RetryAfter.Should().BeNull();
+        crypto.SignCalls.Should().Be(1);
     }
 
     [Theory]
     [MemberData(nameof(BackendFailures))]
+    [MemberData(nameof(ProviderArgumentFailure), "data")]
     public async Task NoBackendExceptionTypeEscapesKeyAgreement(Func<Exception> failure)
     {
-        var crypto = new HostileCryptoProvider { AgreeThrows = failure };
+        var original = failure();
+        var crypto = new HostileCryptoProvider { AgreeThrows = () => original };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
         var (alias, instanceId) = await store.SeedAsync("k", KeyType.X25519);
+        using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
 
         var act = () => store.DeriveSharedSecretAsync(
-            new KeyAgreementRequest(alias, instanceId, KeyStoreAlgorithms.EcdhX25519, new byte[32]));
+            new KeyAgreementRequest(alias, instanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
 
-        (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unavailable);
+        var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeSameAs(original);
+        thrown.RetryAfter.Should().BeNull();
+        crypto.AgreeCalls.Should().Be(1);
+    }
+
+    [Theory]
+    [Trait("Category", "NativeFFI")]
+    [MemberData(nameof(BackendFailures))]
+    [MemberData(nameof(ProviderArgumentFailure), "data")]
+    [MemberData(nameof(ProviderArgumentFailure), "publicKey")]
+    [MemberData(nameof(ProviderArgumentFailure), "messages")]
+    [MemberData(nameof(ProviderArgumentFailure), "header")]
+    public async Task NoBackendExceptionTypeEscapesBbsSigning(Func<Exception> failure)
+    {
+        var original = failure();
+        var bbs = new HostileBbsProvider { BeforeSign = _ => throw original };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", bbs: bbs);
+        var (alias, instanceId) = await store.SeedAsync("k", KeyType.Bls12381G2);
+
+        var act = () => store.SignBbsAsync(
+            new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
+                ["message"u8.ToArray()], "header"u8.ToArray()));
+
+        var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeSameAs(original);
+        thrown.RetryAfter.Should().BeNull();
+        bbs.SignCalls.Should().Be(1);
     }
 
     [Fact]
@@ -277,9 +323,26 @@ public class CapableKeyStoreBoundaryTests
     }
 
     [Fact]
-    public async Task AProviderArgumentFault_IsReportedAgainstTheCallersParameter()
+    public async Task AProviderFaultNamingSigningData_IsReportedAgainstTheRequest()
     {
-        var crypto = new HostileCryptoProvider { AgreeThrows = () => new ArgumentException("bad point", "publicKey") };
+        var original = new ArgumentException("rejected input", "data");
+        var crypto = new HostileCryptoProvider { SignThrows = () => original };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
+
+        var act = () => store.SignAsync(
+            new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256P1363, "message"u8.ToArray()));
+
+        var thrown = (await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request")).Which;
+        thrown.InnerException.Should().BeSameAs(original);
+    }
+
+    [Fact]
+    public async Task AProviderFaultNamingThePeerPublicKey_IsReportedAgainstTheRequest()
+    {
+        var original = new ArgumentException("bad point", "publicKey");
+        var crypto = new HostileCryptoProvider { AgreeThrows = () => original };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
         var (alias, instanceId) = await store.SeedAsync("k", KeyType.X25519);
@@ -287,7 +350,27 @@ public class CapableKeyStoreBoundaryTests
         var act = () => store.DeriveSharedSecretAsync(
             new KeyAgreementRequest(alias, instanceId, KeyStoreAlgorithms.EcdhX25519, new byte[32]));
 
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        var thrown = (await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request")).Which;
+        thrown.InnerException.Should().BeSameAs(original);
+    }
+
+    [Fact]
+    public async Task TheStoreRejectsAMalformedAgreementKeyBeforeCallingTheProvider()
+    {
+        var crypto = new HostileCryptoProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
+        var info = await store.ImportAsync("k", new KeyPair
+        {
+            KeyType = KeyType.X25519, PublicKey = peer.PublicKey, PrivateKey = new byte[31],
+        });
+
+        var act = () => store.DeriveSharedSecretAsync(
+            new KeyAgreementRequest(info.Alias, info.InstanceId!.Value, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
+
+        await act.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("request");
+        crypto.AgreeCalls.Should().Be(0);
     }
 
     [Fact]
