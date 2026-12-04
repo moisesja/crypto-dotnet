@@ -30,8 +30,9 @@ follow-up on this issue. The review-only PR remains the external record.
 
 - Inspected NBitcoin.Secp256k1 4.0.0 at package commit `edc94b6`. Both
   signing paths reach the same RFC6979 implementation. The backend owns the
-  managed hash buffers that can retain private key bytes. FR-18, the
-  changelog, and the original issue plan distinguish these buffers from
+  uncleared managed hash buffers that retain two complete private-key copies
+  after every successful ordinary or recoverable signing operation. FR-18,
+  the changelog, and the original issue plan distinguish these buffers from
   the scalar in the temporary key object.
   [Ordinary signing](https://github.com/MetacoSA/NBitcoin/blob/edc94b6360ff736f7e0b92d23f18fcae9924c09d/NBitcoin/Secp256k1/ECPrivKey.cs),
   [recoverable signing](https://github.com/MetacoSA/NBitcoin/blob/edc94b6360ff736f7e0b92d23f18fcae9924c09d/NBitcoin/Secp256k1/Recovery/ECPrivKey.cs),
@@ -76,3 +77,39 @@ follow-up on this issue. The review-only PR remains the external record.
   the existing `RandomSourceTests.GetBytes_AllocatesTheArrayItReturnsAndNothingElse`
   test. Both cases passed in isolation, and the full serial native-present
   rerun passed. The follow-up changes only the disposal tests and documentation.
+
+## Re-review at 449ad16
+
+- [x] Confirm the re-review concerns and the exact affected versions cited.
+- [x] Assert that the assembly inventory includes all four known acquisition
+  sites and check calls between acquisition and the cleanup scope.
+- [x] Record the complete-key cleanup gap in both signing paths and add an
+  unchecked FR-18 criterion for backend buffer cleanup.
+- [ ] Link the pending tracking issue from FR-18, its unchecked criterion, the
+  changelog, and the pull request evidence when the issue is filed.
+- [x] Verify the inventory and scope assertions with isolated controls in
+  Release and Debug and rerun the applicable tests.
+
+[External re-review](https://github.com/moisesja/crypto-dotnet/pull/101#pullrequestreview-6190931087)
+
+- The scanner must find generation, restoration, ordinary signing, and
+  recoverable signing by name. Every discovered method is then checked, so
+  the assertion also preserves coverage for new methods. The cleanup test
+  now rejects direct or indirect method calls between acquisition and the
+  start of the protected region.
+- All eleven controls failed at their intended assertions in Release.
+  The three re-review controls also failed in Debug. These restrict the
+  inventory to the recoverable path or place an argument check after
+  acquiring a key in one of the two signing paths. The intact focused
+  suite passed 22 tests in each configuration.
+- Independent rereview passed 167 tests in both configurations with
+  warnings as errors using the focused related filter above. The staged
+  cleanup test matches the rereview's source hash.
+- The current release pin is 4.0.0. The external review also reported the
+  same retention with 4.0.1 and 4.0.5. The release notes and FR-18 refer to
+  successful ordinary and recoverable operations. Backend buffer cleanup
+  remains an unchecked criterion pending the separately tracked fix.
+- Final macOS ARM64 Release builds completed with warnings as errors. The
+  native-present run passed 2,082 managed and 21 external-store tests.
+  The native-absent run passed 1,668 managed and 21 external-store tests.
+  The public API coverage check and release metadata test passed.

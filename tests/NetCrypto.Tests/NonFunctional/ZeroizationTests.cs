@@ -33,9 +33,15 @@ public class ZeroizationTests
             .Distinct()
             .ToArray();
 
-        callers.Should().Contain(method => method.DeclaringType == typeof(Secp256k1Recoverable)
-            && method.Name == nameof(Secp256k1Recoverable.Sign),
-            "the inventory must find the known recoverable signing path");
+        (Type Owner, string Name)[] knownCallers =
+        [
+            (typeof(DefaultKeyGenerator), nameof(DefaultKeyGenerator.CreateSecp256k1FromCandidates)),
+            (typeof(DefaultKeyGenerator), "RestoreSecp256k1"),
+            (typeof(DefaultCryptoProvider), "SignSecp256k1"),
+            (typeof(Secp256k1Recoverable), nameof(Secp256k1Recoverable.Sign)),
+        ];
+        callers.Select(method => (method.DeclaringType!, method.Name))
+            .Should().Contain(knownCallers, "the inventory must find all four known acquisition paths");
 
         foreach (var method in callers)
         {
@@ -56,6 +62,12 @@ public class ZeroizationTests
                 clause.Flags == ExceptionHandlingClauseOptions.Finally &&
                 DisposesSecp256k1PrivateKey(instructions, clause, keyLocal),
                 $"{caller} must dispose the acquired key instance or its using alias in finally").Subject;
+
+            // The failed acquisition may construct its argument exception. The success path
+            // should enter the cleanup scope before any further method call.
+            instructions.Skip(acquisitionIndex + 1).TakeWhile(i => i.Offset < cleanup.TryOffset)
+                .Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt || i.OpCode == OpCodes.Calli)
+                .Should().BeEmpty($"{caller} must enter the cleanup scope before making another call");
 
             instructions.Skip(acquisitionIndex + 1).Where(i => RequiresSecp256k1CleanupScope(i.Member)
                     && (i.Offset < cleanup.TryOffset || i.Offset >= cleanup.TryOffset + cleanup.TryLength))

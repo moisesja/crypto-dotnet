@@ -23,9 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
 - secp256k1 key generation, restoration and ordinary signing now dispose the temporary
-  backend private key on exit, clearing its copy of the private scalar. Recoverable signing
-  already uses the same cleanup. NBitcoin.Secp256k1 4.0.0 can still leave private key bytes
-  in its own managed hash buffers after ordinary and recoverable signing. (#38, #101)
+  backend key on exit, clearing the scalar it owns. Recoverable signing already uses this
+  cleanup. With the pinned NBitcoin.Secp256k1 4.0.0, every successful ordinary or recoverable
+  signing operation leaves two complete copies of the private key in uncleared backend-owned
+  managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5. (#38, #101)
 
 ### Internal
 
