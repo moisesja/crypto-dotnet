@@ -178,6 +178,10 @@ public class ServiceCollectionExtensionsTests
             provider.GetServices(otherServiceType).Should().ContainSingle(
                 "overriding {0} must preserve the default registration for {1}", serviceType.Name, otherServiceType.Name)
                 .Which.Should().BeOfType(implementationType);
+
+            var descriptor = services.Single(candidate => candidate.ServiceType == otherServiceType);
+            descriptor.ImplementationType.Should().Be(implementationType);
+            descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
         }
     }
 

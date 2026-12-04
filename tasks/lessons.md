@@ -770,4 +770,8 @@ the crypto provider. Checking preservation within each theory row closes both ga
 temporary registration change against the entire DI class also showed that the BBS precedence change
 fails the existing proof-limit test alongside the new case. The PR description now records both.
 
+The re-review showed that resolving a provider of the expected type can still miss a change from a
+singleton registered by implementation type to a transient or factory. Checking the descriptors in
+the same rows makes both parts of the registration contract observable.
+
 → See the [verification gate](../AGENTS.md) and [FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration).
