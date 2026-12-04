@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
+  schedule. Releases require the same Rust dependency audit and promote NuGet
+  audit warnings to errors during packaging. (#53)
 - secp256k1 key generation, restoration and signing now dispose the temporary backend
   private key on exit, clearing its copy of the private scalar. (#38)
 
