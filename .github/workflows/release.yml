@@ -38,8 +38,11 @@ jobs:
       - name: Check tag, version, public API and changelog
         run: python3 .github/check-release.py "$GITHUB_REF_NAME"
 
+  rust-audit:
+    uses: ./.github/workflows/rust-audit.yml
+
   natives:
-    needs: release-metadata
+    needs: [release-metadata, rust-audit]
     name: native (${{ matrix.rid }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -137,7 +140,7 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-          dotnet pack src/NetCrypto/NetCrypto.csproj --configuration Release \
+          dotnet pack src/NetCrypto/NetCrypto.csproj --configuration Release -warnaserror \
             -p:NetCryptoVersion="${VERSION}" --output artifacts
 
       - name: Verify nupkg contains all five RIDs (FR-21 AC)
