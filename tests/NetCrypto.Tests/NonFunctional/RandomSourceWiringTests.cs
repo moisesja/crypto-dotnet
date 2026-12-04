@@ -34,7 +34,7 @@ public class RandomSourceWiringTests
             .ToDictionary(opCode => opCode.Value);
 
     /// <summary>Every (caller, callee) pair in the NetCrypto assembly, read from its IL.</summary>
-    private static readonly IReadOnlyList<(MethodBase Caller, MethodBase Callee)> Calls =
+    internal static readonly IReadOnlyList<(MethodBase Caller, MethodBase Callee)> Calls =
         NetCryptoAssembly.GetTypes()
             .SelectMany(type => type.GetMethods(AllDeclared).Cast<MethodBase>().Concat(type.GetConstructors(AllDeclared)))
             .SelectMany(caller => ReferencedBy(caller).OfType<MethodBase>().Select(callee => (caller, callee)))
@@ -268,7 +268,8 @@ public class RandomSourceWiringTests
     private static IEnumerable<MemberInfo> ReferencedBy(MethodBase method) =>
         Instructions(method).Where(instruction => instruction.Member is not null).Select(instruction => instruction.Member!);
 
-    internal readonly record struct Instruction(int Offset, OpCode OpCode, MemberInfo? Member, bool BranchesBackward);
+    internal readonly record struct Instruction(
+        int Offset, OpCode OpCode, MemberInfo? Member, bool BranchesBackward, int? LocalIndex, int? BranchTarget);
 
     internal static IEnumerable<Instruction> Instructions(MethodBase method)
     {
@@ -312,16 +313,28 @@ public class RandomSourceWiringTests
             // A branch target is relative to the end of the instruction; at or before the
             // instruction's own start means the code can run again.
             var next = position + operandSize;
-            var backward = opCode.OperandType switch
+            var branchTarget = opCode.OperandType switch
             {
-                OperandType.ShortInlineBrTarget => next + (sbyte)il[position] <= offset,
-                OperandType.InlineBrTarget => next + BitConverter.ToInt32(il, position) <= offset,
-                OperandType.InlineSwitch => Enumerable.Range(0, BitConverter.ToInt32(il, position))
-                    .Any(i => next + BitConverter.ToInt32(il, position + 4 + 4 * i) <= offset),
-                _ => false,
+                OperandType.ShortInlineBrTarget => next + (sbyte)il[position],
+                OperandType.InlineBrTarget => next + BitConverter.ToInt32(il, position),
+                _ => (int?)null,
+            };
+            var backward = branchTarget <= offset || opCode.OperandType == OperandType.InlineSwitch
+                && Enumerable.Range(0, BitConverter.ToInt32(il, position))
+                    .Any(i => next + BitConverter.ToInt32(il, position + 4 + 4 * i) <= offset);
+
+            var localIndex = opCode.Name switch
+            {
+                "ldloc.0" or "stloc.0" => 0,
+                "ldloc.1" or "stloc.1" => 1,
+                "ldloc.2" or "stloc.2" => 2,
+                "ldloc.3" or "stloc.3" => 3,
+                "ldloc.s" or "ldloca.s" or "stloc.s" => il[position],
+                "ldloc" or "ldloca" or "stloc" => BitConverter.ToUInt16(il, position),
+                _ => (int?)null,
             };
 
-            yield return new Instruction(offset, opCode, member, backward);
+            yield return new Instruction(offset, opCode, member, backward, localIndex, branchTarget);
             position = next;
         }
     }

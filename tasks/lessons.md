@@ -793,3 +793,20 @@ to describe the same contract change.
 
 → See the [per-release policy](../netcrypto-prd.md#8-phases-and-gates) and
 [issue #49](https://github.com/moisesja/crypto-dotnet/issues/49).
+
+## L38 — Key cleanup starts at acquisition
+
+The #38 follow-up matched the compiled `finally` and selected operations
+inside its protected region. A validation call could still move between
+successful acquisition and the scope and throw while the key was live.
+The assembly regression now checks for intervening calls. It also names
+all four known paths so narrowing the scanner fails even if it still
+finds recoverable signing.
+
+The first explanation called the pinned backend's retained key bytes a
+possibility. The re-review found the complete key in two backend buffers
+after every successful signing call. Document the pinned version and distinguish
+the observed versions and buffer residue from tests of individual object
+disposal.
+
+See [the verification gate](../AGENTS.md) and [the external re-review](https://github.com/moisesja/crypto-dotnet/pull/101#pullrequestreview-6190931087).
