@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NetCrypto;
@@ -12,6 +13,16 @@ namespace NetCrypto.Tests.DependencyInjection;
 /// </summary>
 public class ServiceCollectionExtensionsTests
 {
+    private static readonly FrozenDictionary<Type, Type> DefaultProviderTypes = new Dictionary<Type, Type>
+    {
+        [typeof(ICryptoProvider)] = typeof(DefaultCryptoProvider),
+        [typeof(IBbsCryptoProvider)] = typeof(DefaultBbsCryptoProvider),
+        [typeof(IKeyGenerator)] = typeof(DefaultKeyGenerator),
+        [typeof(IRandomSource)] = typeof(DefaultRandomSource),
+    }.ToFrozenDictionary();
+
+    public static TheoryData<Type> DefaultProviderServiceTypes => new(DefaultProviderTypes.Keys);
+
     // ----------------------------------------------------------------
     // FR-9 AC: AddNetCrypto() then resolve — all four interfaces
     // yield the defaults.
@@ -127,42 +138,51 @@ public class ServiceCollectionExtensionsTests
         // DefaultKeyGenerator's asks for nothing — where a factory or a pre-built instance could
         // build the provider any way it liked. This reads an empty collection only; it says
         // nothing about what is added when registrations are already present.
-        var expected = new Dictionary<Type, Type>
-        {
-            [typeof(ICryptoProvider)] = typeof(DefaultCryptoProvider),
-            [typeof(IBbsCryptoProvider)] = typeof(DefaultBbsCryptoProvider),
-            [typeof(IKeyGenerator)] = typeof(DefaultKeyGenerator),
-            [typeof(IRandomSource)] = typeof(DefaultRandomSource),
-        };
-
         var services = new ServiceCollection().AddNetCrypto();
 
-        services.Select(descriptor => descriptor.ServiceType).Should().BeEquivalentTo(expected.Keys);
+        services.Select(descriptor => descriptor.ServiceType).Should().BeEquivalentTo(DefaultProviderTypes.Keys);
         foreach (var descriptor in services)
         {
-            descriptor.ImplementationType.Should().Be(expected[descriptor.ServiceType],
+            descriptor.ImplementationType.Should().Be(DefaultProviderTypes[descriptor.ServiceType],
                 $"{descriptor.ServiceType.Name} must be registered by implementation type, not by factory or instance");
             descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
         }
     }
 
     // ----------------------------------------------------------------
-    // FR-9 AC: registering a fake ICryptoProvider BEFORE AddNetCrypto()
-    // → the fake wins (TryAdd semantics; concept §5 Posture-1 swap seam).
+    // FR-9 AC: TryAdd preserves consumer registrations and unrelated defaults (concept §5, Posture 1).
     // ----------------------------------------------------------------
 
-    [Fact]
-    public void AddNetCrypto_FakeCryptoProviderRegisteredFirst_FakeWins()
+    [Theory]
+    [MemberData(nameof(DefaultProviderServiceTypes))]
+    public void AddNetCrypto_ConsumerProviderRegisteredFirst_ConsumerWins(Type serviceType)
     {
-        var fake = Substitute.For<ICryptoProvider>();
+        // Substitutes here serve as identity tokens. Use concrete fakes for calls with spans.
+        object consumer = serviceType == typeof(IRandomSource)
+            ? new CustomRandomSource()
+            : Substitute.For([serviceType], []);
 
         var services = new ServiceCollection();
-        services.AddSingleton(fake);
+        services.AddSingleton(serviceType, consumer);
         services.AddNetCrypto();
 
         using var provider = services.BuildServiceProvider();
 
-        provider.GetRequiredService<ICryptoProvider>().Should().BeSameAs(fake);
+        provider.GetRequiredService(serviceType).Should().BeSameAs(consumer);
+        provider.GetServices(serviceType).Should().ContainSingle(
+            "TryAdd must preserve the consumer registration as the only registration for {0}", serviceType.Name)
+            .Which.Should().BeSameAs(consumer);
+
+        foreach (var (otherServiceType, implementationType) in DefaultProviderTypes.Where(entry => entry.Key != serviceType))
+        {
+            provider.GetServices(otherServiceType).Should().ContainSingle(
+                "overriding {0} must preserve the default registration for {1}", serviceType.Name, otherServiceType.Name)
+                .Which.Should().BeOfType(implementationType);
+
+            var descriptor = services.Single(candidate => candidate.ServiceType == otherServiceType);
+            descriptor.ImplementationType.Should().Be(implementationType);
+            descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
+        }
     }
 
     [Fact]
@@ -192,63 +212,6 @@ public class ServiceCollectionExtensionsTests
 
         provider.GetRequiredService<IBbsCryptoProvider>().Should().BeOfType<DefaultBbsCryptoProvider>()
             .Which.MaxProofMessageCount.Should().Be(4096);
-    }
-
-    [Fact]
-    public void AddNetCrypto_FakeCryptoProviderRegisteredFirst_OtherDefaultsStillRegistered()
-    {
-        var fake = Substitute.For<ICryptoProvider>();
-
-        var services = new ServiceCollection();
-        services.AddSingleton(fake);
-        services.AddNetCrypto();
-
-        using var provider = services.BuildServiceProvider();
-
-        provider.GetRequiredService<IBbsCryptoProvider>()
-            .Should().BeOfType<DefaultBbsCryptoProvider>();
-        provider.GetRequiredService<IKeyGenerator>()
-            .Should().BeOfType<DefaultKeyGenerator>();
-        provider.GetRequiredService<IRandomSource>()
-            .Should().BeOfType<DefaultRandomSource>();
-    }
-
-    // ----------------------------------------------------------------
-    // FR-9 / FR-23 AC: registering an IRandomSource BEFORE AddNetCrypto()
-    // → it wins, and the other three defaults are still registered.
-    // ----------------------------------------------------------------
-
-    [Fact]
-    public void AddNetCrypto_RandomSourceRegisteredFirst_ItWins()
-    {
-        var custom = new CustomRandomSource();
-
-        var services = new ServiceCollection();
-        services.AddSingleton<IRandomSource>(custom);
-        services.AddNetCrypto();
-
-        using var provider = services.BuildServiceProvider();
-
-        provider.GetRequiredService<IRandomSource>().Should().BeSameAs(custom);
-        provider.GetServices<IRandomSource>().Should().ContainSingle(
-            "TryAdd must not add the default next to a consumer registration");
-    }
-
-    [Fact]
-    public void AddNetCrypto_RandomSourceRegisteredFirst_OtherDefaultsStillRegistered()
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton<IRandomSource>(new CustomRandomSource());
-        services.AddNetCrypto();
-
-        using var provider = services.BuildServiceProvider();
-
-        provider.GetRequiredService<ICryptoProvider>()
-            .Should().BeOfType<DefaultCryptoProvider>();
-        provider.GetRequiredService<IBbsCryptoProvider>()
-            .Should().BeOfType<DefaultBbsCryptoProvider>();
-        provider.GetRequiredService<IKeyGenerator>()
-            .Should().BeOfType<DefaultKeyGenerator>();
     }
 
     // ----------------------------------------------------------------

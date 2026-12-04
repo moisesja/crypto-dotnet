@@ -759,3 +759,19 @@ The follow-up review found a separate gap in the allocation check. Rejecting a s
 key before the provider callback does not establish how much stack the caller allocated. The
 regression now checks the constant operand of the actual allocation, which can be verified without
 constructing a large key or crashing a test process.
+
+## L36 — An acceptance criterion that covers every case needs evidence for every case
+
+The #40 tests used one inventory to check registration precedence for four providers, and the FR-9
+criteria also promised to preserve the other defaults for every override. Two separate tests still
+covered that second guarantee for only two providers. The owner demonstrated that the whole suite
+passed when a custom BBS provider suppressed the key generator or a custom key generator suppressed
+the crypto provider. Checking preservation within each theory row closes both gaps. Running each
+temporary registration change against the entire DI class also showed that the BBS precedence change
+fails the existing proof-limit test alongside the new case. The PR description now records both.
+
+The re-review showed that resolving a provider of the expected type can still miss a change from a
+singleton registered by implementation type to a transient or factory. Checking the descriptors in
+the same rows makes both parts of the registration contract observable.
+
+→ See the [verification gate](../AGENTS.md) and [FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration).

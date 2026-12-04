@@ -663,8 +663,7 @@ New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public
 
 **Acceptance criteria:**
 - [ ] `AddNetCrypto()` then resolve: all four interfaces yield the defaults.
-- [ ] Registering a fake `ICryptoProvider` **before** `AddNetCrypto()` → fake wins (TryAdd semantics proven).
-- [ ] Registering an `IRandomSource` **before** `AddNetCrypto()` → it wins and is the only `IRandomSource` registration; the other three defaults are still registered.
+- [ ] For each provider interface, register a consumer instance before `AddNetCrypto()`. Resolving that interface returns the consumer instance, and the consumer instance is the sole registration for that interface. Overriding a provider preserves the other defaults.
 - [ ] `IKeyStore` is **not** registered (no default store exists).
 
 ---
