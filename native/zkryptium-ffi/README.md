@@ -121,12 +121,19 @@ point where the BBS drafts require it to be refused, and accept forged proofs
 built from the issuer's public key alone (zkryptium 0.9.0 CHANGELOG, Security;
 NetCrypto issue #51). NetCrypto 1.0.0-preview.1 through 1.7.1 shipped 0.6.1.
 
-**`cargo audit` is run by hand, not in CI.** Run it whenever `Cargo.lock`
-changes:
+The [Rust dependency audit](../../.github/workflows/rust-audit.yml) scans the
+committed `Cargo.lock` on every push and pull request and every Monday at
+06:23 UTC. The release workflow calls the same audit before building native
+artifacts. Each run refreshes the RustSec advisory database and fails on
+vulnerabilities or warnings. The project has no advisory exceptions. Any
+future exception belongs in this crate's `.cargo/audit.toml` with a comment
+explaining why the affected code is unreachable.
+
+To run the same audit from this directory:
 
 ```bash
-cargo install cargo-audit --locked   # once
-cargo audit
+cargo install cargo-audit --version 0.23.0 --locked --no-default-features   # once
+cargo audit --file Cargo.lock --deny warnings
 ```
 
 The 2026-11-28 audit of the original 0.9.0 lock reported no advisories or
@@ -135,6 +142,10 @@ The 1.9.0 lock uses `sha2` 0.11.3. The older 0.6.1 lock carried RUSTSEC-2026-038
 (`crypto-bigint 0.5.5`, timing variability) and RUSTSEC-2026-0097
 (`rand 0.8.5`, unsound with a custom logger); neither crate version is in the
 tree any more.
+
+The zkryptium fix behind #51 was announced in zkryptium's changelog and had
+no RustSec advisory. Check upstream release notes for fixes outside the
+advisory database.
 
 When taking a zkryptium upgrade, re-run the BBS fixture tests and
 `tools/bbs-cross-check`: the wrapped build must still produce the draft's bytes.
