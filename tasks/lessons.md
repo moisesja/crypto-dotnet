@@ -829,3 +829,17 @@ changelog heading without a conflict, so read the merged `[Unreleased]` section 
 
 → See [Task Management](../AGENTS.md) (Branch First) and
 [the re-review](https://github.com/moisesja/crypto-dotnet/pull/104#pullrequestreview-6204367455).
+
+## L40 — An encoder allocation can own a public argument fault
+
+The #43 plan traced explicit throws and corrected null-element attribution.
+The acceptance criterion also covered failures from size calculations,
+allocation, and copying. The external review found size-related faults in
+the shared encoder and showed that #50's wording still omitted
+`revealedMessages`. The pre-merge review was internal, and its focused test
+count lacked a reproducible filter. The external review arrived after merge
+and #43 had to be reopened.
+
+See the [verification gate](../AGENTS.md), the
+[input-validation sweep](../.claude/skills/input-validation-sweep/SKILL.md), and
+the [external review](https://github.com/moisesja/crypto-dotnet/pull/102#pullrequestreview-6197485813).

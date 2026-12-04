@@ -168,6 +168,14 @@ public interface IBbsCryptoProvider
     /// <c>presentationHeader</c> on <see cref="DeriveProof"/>/<see cref="VerifyProof"/>, which the
     /// holder chooses at derive time. Defaults to empty (no header bound).
     /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="messages"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="privateKey"/> has the wrong length, or <paramref name="messages"/>
+    /// reports a negative count, contains a <see langword="null"/> element, or exceeds the
+    /// maximum supported encoded byte array length.
+    /// </exception>
+    /// <exception cref="BbsUnavailableException">The native BBS library failed to load.</exception>
+    /// <exception cref="CryptographicException">Public key derivation or signing failed.</exception>
     byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages,
         ReadOnlySpan<byte> header = default);
 
@@ -185,6 +193,14 @@ public interface IBbsCryptoProvider
     /// fails (returns <c>false</c>) if it differs from the header bound at sign time. Defaults to
     /// empty.
     /// </param>
+    /// <returns><c>true</c> for a valid signature, otherwise <c>false</c>, including a signature of the wrong length.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="messages"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="publicKey"/> has the wrong length, or <paramref name="messages"/>
+    /// reports a negative count, contains a <see langword="null"/> element, or exceeds the
+    /// maximum supported encoded byte array length.
+    /// </exception>
+    /// <exception cref="BbsUnavailableException">The native BBS library failed to load.</exception>
     bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> signature, IReadOnlyList<byte[]> messages,
         ReadOnlySpan<byte> header = default);
 
@@ -243,8 +259,8 @@ public interface IBbsCryptoProvider
     /// <exception cref="ArgumentException">
     /// <paramref name="publicKey"/> or <paramref name="signature"/> has the wrong length.
     /// <paramref name="messages"/> contains a <see langword="null"/> element. Either list reports
-    /// a negative count, or an index in <paramref name="revealedIndices"/> repeats or follows
-    /// a greater index.
+    /// a negative count or exceeds the maximum supported encoded byte array length. An index
+    /// in <paramref name="revealedIndices"/> repeats or follows a greater index.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// An index in <paramref name="revealedIndices"/> falls outside <paramref name="messages"/>.
@@ -331,9 +347,16 @@ public interface IBbsCryptoProvider
     /// The BBS signature <c>header</c> bound at <see cref="Sign"/>/<see cref="DeriveProof"/> time.
     /// Verification fails if it differs from the header committed by the proof. Defaults to empty.
     /// </param>
-    /// <exception cref="ArgumentException">
-    /// An element of <paramref name="revealedMessages"/> is null.
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="proof"/>, <paramref name="revealedMessages"/>, or
+    /// <paramref name="revealedIndices"/> is <see langword="null"/>.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="publicKey"/> has the wrong length, or <paramref name="revealedMessages"/>
+    /// contains a <see langword="null"/> element. Either list reports a negative count or exceeds
+    /// the maximum supported encoded byte array length.
+    /// </exception>
+    /// <exception cref="BbsUnavailableException">The native BBS library failed to load.</exception>
     bool VerifyProof(
         ReadOnlySpan<byte> publicKey,
         byte[] proof,

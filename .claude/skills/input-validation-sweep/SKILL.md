@@ -59,7 +59,9 @@ callback throws.
    index, or a string to parse.
 2. **Guard before the hand-off.** For anything forwarding bytes to a third-party, native, or
    platform backend, validate length and other cheap invariants *before* the call, and map any
-   residual backend exception to `ArgumentException(paramName)`.
+   residual backend exception to `ArgumentException(paramName)`. Trace size arithmetic,
+   allocations, and copies as well as explicit throws when an acceptance criterion covers
+   every argument fault.
 3. **Assert the parameter, not a set.** Write `.WithParameterName("digest32")`, never "threw
    something in {A, B, C}". A broad pass condition certifies far less than it appears.
 4. **No allow-list.** The suite carries no `KnownBackendDeviations` or equivalent. A test that
