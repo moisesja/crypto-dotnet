@@ -301,14 +301,17 @@ The test suite builds these forgeries from the public key alone, checks them aga
 verification equations with the identity check left out, and asserts that NetCrypto rejects them.
 The forger's building blocks are pinned to draft-10 published bytes (§8.4.2, §8.4.3, §8.4.5.3).
 
-**Revealed indices are strictly ascending.** `VerifyProof` takes `revealedIndices` in strictly
-ascending order, with each message at the same position in `revealedMessages` as its index
-(draft-10 §3.5.4), and returns `false` for any other order or a repeated index. Through 1.7.1 it
-sorted the indices but not the messages, so a holder could present a disclosed message under
-another message's index and still get `true`. `DeriveProof`
-still accepts indices in any order and makes the proof for the sorted set, so present such a
-proof with the indices sorted ([#49](https://github.com/moisesja/crypto-dotnet/issues/49) tracks
-`DeriveProof`'s side).
+**Revealed indices are strictly ascending.** Both `DeriveProof` and `VerifyProof`
+require this order (draft-10 §3.5.3–§3.5.4). A descending or repeated index raises
+`ArgumentException` for `revealedIndices` in `DeriveProof` and yields `false` in
+`VerifyProof`. Earlier versions allowed unsorted indices at derivation and
+produced a proof for the sorted set. Sort the indices before deriving, keep the
+full signed message list in its original order, and supply the revealed messages
+for verification in the order of their matching indices. (#49)
+
+Through 1.7.1, `VerifyProof` sorted the indices independently of the message
+order, so a holder could present a disclosed message under another message's
+index and still get `true`.
 
 **Proof length is checked strictly.** A BLS12-381-SHA-256 proof is 272 bytes plus a whole number
 of 32-byte scalars (draft-10 §4.2.4.5), one for each undisclosed message (§3.7.3), and

@@ -40,10 +40,6 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     // First allocation of a list snapshot; it doubles from here as elements arrive.
     private const int InitialSnapshotCapacity = 16;
 
-    // Largest message count for which DeriveProof tracks repeated indices with one flag per
-    // message; above it, with a sorted set. See ReadIndices.
-    private const int MaxFlaggedMessageCount = 1024 * 1024;
-
     private static readonly bool NativeAvailable;
     private static readonly Exception? NativeLoadError;
 
@@ -145,8 +141,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     // IReadOnlyList<T> is an interface the caller implements. Its Count, indexer and enumerator
     // need not agree with each other or stay the same between reads: default(ArraySegment<T>)
     // reports zero elements and throws from its enumerator, and a custom list can do anything.
-    // Four rules, kept by ReadCount, ReadMessages, ReadIndices, ReadAscendingIndices and Append
-    // below:
+    // Four rules govern the readers and the snapshot growth below:
     //
     // 1. Each list is read ONCE: Count once, then each element once, by index. The enumerator is
     //    never used. Validation, buffer sizing and encoding all work on the returned snapshot, so
@@ -159,12 +154,11 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     // 2. Each element is CHECKED AS IT IS READ, before the snapshot grows for the next one. A
     //    list that is invalid at its first element is rejected after one read, as it was before
     //    lists were snapshotted; it does not cost a read and a slot for every element. In
-    //    VerifyProof, an index not above the one before it ends the read with "does not verify".
-    // 3. Count is a claim, so it bounds the loop but does not size any allocation. The snapshot
-    //    starts small and doubles as elements actually arrive, up to exactly Count; what tracks
-    //    repeated indices is at most 1 MiB or grows with the indices delivered. A list that
-    //    claims two billion elements and delivers none costs sixteen slots, not gigabytes or an
-    //    OutOfMemoryException.
+    //    both proof operations, an index not above the previous one ends the read.
+    // 3. Count is a claim, so it bounds the loop but does not size any allocation without an
+    //    independent bound. The initial snapshot has at most sixteen slots and doubles only
+    //    as elements arrive, up to Count. A list that claims two billion elements and
+    //    delivers none costs sixteen slots.
     // 4. An exception the list's own Count or indexer throws is the caller's code failing, and
     //    propagates unchanged.
     //
@@ -207,55 +201,31 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     }
 
     /// <summary>
-    /// Reads <paramref name="count"/> indices for proof generation, each once by index, checking
-    /// each against <paramref name="signedMessageCount"/> and against the indices already read, at
-    /// the read that delivers it.
+    /// Reads <paramref name="count"/> indices for proof generation, each once by index.
+    /// Draft-10 ProofGen (§3.5.3) requires ascending indices. Each index must be in range
+    /// for <paramref name="signedMessageCount"/> and strictly greater than its predecessor.
     /// </summary>
     /// <remarks>
-    /// Draft-10 proof_gen requires the disclosed indexes to be in range and distinct. Checking
-    /// them here raises a clear argument exception instead of letting a bad index be cast to a
-    /// huge unsigned value at the FFI boundary and come back as an opaque
-    /// <see cref="CryptographicException"/> (NFR-3), and keeps the check from depending on the
-    /// native library. Their order is not checked here: zkryptium sorts them, so the proof is the
-    /// proof for the sorted indices (issue #49).
+    /// Check the range before encoding indices for the native call. A negative index would
+    /// otherwise be cast to a large unsigned value at the FFI boundary and surface as a
+    /// <see cref="CryptographicException"/> instead of a parameter-named range error (NFR-3).
     /// </remarks>
-    private static int[] ReadIndices(IReadOnlyList<int> revealedIndices, int count, int signedMessageCount)
+    private static int[] ReadDerivationIndices(IReadOnlyList<int> revealedIndices, int count, int signedMessageCount)
     {
         if (count == 0)
             return [];
 
         var snapshot = new int[Math.Min(count, InitialSnapshotCapacity)];
-        bool[]? seenFlags = null;
-        SortedSet<int>? seenSet = null;
         for (var i = 0; i < count; i++)
         {
             var index = revealedIndices[i];
             if (index < 0 || index >= signedMessageCount)
                 throw new ArgumentOutOfRangeException(nameof(revealedIndices),
                     $"Revealed index {index} is out of range for {signedMessageCount} message(s).");
-
-            // Has this index been read already? One flag per message is what this method
-            // has always used, and is exact and constant-time. But the message count is still
-            // only the other list's claim at this point, so it may size an allocation only
-            // while that stays harmless if the claim is false: up to MaxFlaggedMessageCount
-            // (1 MiB of flags). Beyond that — far past any message count a proof is practical
-            // for — a sorted set, which grows with the indices actually delivered (about 48
-            // bytes each) and, having no hash, cannot be slowed down by indices chosen to
-            // collide.
-            bool repeated;
-            if (signedMessageCount <= MaxFlaggedMessageCount)
-            {
-                seenFlags ??= new bool[signedMessageCount];
-                repeated = seenFlags[index];
-                seenFlags[index] = true;
-            }
-            else
-            {
-                repeated = !(seenSet ??= []).Add(index);
-            }
-
-            if (repeated)
-                throw new ArgumentException($"Revealed index {index} is duplicated.", nameof(revealedIndices));
+            if (i > 0 && index <= snapshot[i - 1])
+                throw new ArgumentException(
+                    $"Revealed indices must be strictly ascending. Index {index} at position {i} is not greater than {snapshot[i - 1]}.",
+                    nameof(revealedIndices));
 
             Append(ref snapshot, i, count, index);
         }
@@ -272,11 +242,10 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// challenge hashes each index with its message in the order given, so a proof only verifies
     /// for that order. zkryptium 0.9.0 sorts the index/message pairs itself, which would accept a
     /// valid proof presented in any order; 0.6.1 sorted the indices but not the messages. Both
-    /// differ from the draft and from the second implementation NetCrypto is checked against, so
-    /// the order is checked here: anything but strictly ascending — out of order, or repeated —
-    /// is a proof that does not verify. A list that is out of order at its first pair is rejected
-    /// after two reads. Range is not checked: an index the proof does not carry is simply a proof
-    /// that does not verify.
+    /// differ from the draft and from the second implementation NetCrypto is checked against,
+    /// so the managed check rejects anything other than strictly ascending indices. A list
+    /// out of order at its first pair is rejected after two reads. The native verifier handles
+    /// index range and returns failed verification for an index outside the proof.
     /// </remarks>
     private static int[]? ReadAscendingIndices(IReadOnlyList<int> revealedIndices, int count)
     {
@@ -403,14 +372,14 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // index is out of range, so only the empty set passes.
         //
         // Order matters. The message count is read first because the indices are checked against
-        // it; then the indices, each range- and uniqueness-checked as it is read; then the
+        // it; then the indices, each checked for range and order as it is read; then the
         // messages, each null-checked as it is read. So a bad index is reported before any message
         // is read — a bad index has always been reported ahead of a null message — and neither
         // costs more reads than it takes to find. The indices checked are the indices encoded,
         // and the count they are checked against is the count of messages then read, encoded,
         // and used to size the proof buffer.
         var messageCount = ReadCount(messages, nameof(messages));
-        var disclosed = ReadIndices(
+        var disclosed = ReadDerivationIndices(
             revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)), messageCount);
         var signedMessages = ReadMessages(messages, messageCount, nameof(messages));
 

@@ -159,9 +159,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - `DeriveProof` and `VerifyProof` accept an empty revealed set, over one or more messages and
      over zero messages. Such a proof is `272 + 32·L` bytes for `L` signed messages — the
      largest proof for that count, since every message is undisclosed.
-   - Every other check stays: null lists and elements, key and signature lengths, and index
-     range and uniqueness are parameter-named faults as before (NFR-3). Over zero messages every
-     index is out of range, so only the empty set passes.
+   - The empty shapes retain checks for null lists and elements and wrong key or signature
+     lengths in every operation that accepts those inputs (NFR-3). Derivation still rejects
+     out-of-range and repeated indices with parameter-named faults. With zero signed messages,
+     only the empty index set passes.
    - **No signature changes and the Rust crate does not change.** The native layer already
      encodes an empty list as a zero count. `VerifyProof` needs no total-count argument: the
      draft derives the count from the proof's length (§3.5.4).
@@ -173,19 +174,15 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      own `default(ArraySegment<T>)` is one: zero elements, and an enumerator that throws). Such a
      list is now simply empty, in all four operations, as it already was for
      `CapableInMemoryKeyStore`; a negative `Count` is a parameter-named `ArgumentException`; and
-     `DeriveProof` encodes exactly the indices it range-checked. **Each element is checked as
-     it is read** — a `null` message, an out-of-range or repeated index — before the next one is
-     read, so an input that is invalid at its first element is rejected after one read, as it
-     was before lists were snapshotted; in `DeriveProof` the indices are read and checked before
-     any message is, so a bad index is still reported ahead of a null message. An exception
-     thrown by the caller's own `Count` or indexer propagates unchanged. `Count` bounds the read but does not
-     size the allocation: memory follows the elements actually delivered, so a list that claims
-     an absurd `Count` costs what it delivers rather than an `OutOfMemoryException`. The one
-     allocation still sized from a claim is the one `DeriveProof` has always made to spot a
-     repeated index — a flag per message — and only while it is harmless if the claim is false:
-     up to 1,048,576 messages (1 MiB), allocated when the first index passes its range check.
-     Above that a sorted set tracks repeats, growing with the indices delivered; it has no hash
-     for chosen indices to collide in. (`Sign`, `Verify` and `DeriveProof` on the raw provider
+     `DeriveProof` encodes exactly the indices it checked for range and order. **Each element is
+     checked as it is read.** An input with an invalid element is rejected before the next element
+     read. In `DeriveProof`, the provider checks the indices before reading the message elements,
+     so an invalid index is still reported ahead of a null message. An exception from the
+     caller's own `Count` or indexer propagates unchanged. `Count` bounds the read but does not
+     size any allocation without an independent bound. The initial snapshot has at most
+     sixteen slots and grows as elements arrive, so a list claiming an absurd count and
+     delivering no elements incurs only that initial allocation. Derivation checks ordering
+     against the previous index in that snapshot. (`Sign`, `Verify` and `DeriveProof` on the raw provider
      still have no message-count limit of their own; `CapableInMemoryKeyStore` has one for signing.
      `VerifyProof` bounds the messages a proof covers, after these reads — change 9.)
    - **What a proof that reveals nothing shows — and the docs must say exactly this.** `true`
@@ -225,8 +222,15 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      other order or a repeated index, checked as each index is read (after the messages, so a
      `null` message is still reported first), without calling the native library. zkryptium 0.6.1
      sorted the indices but not the messages; 0.9.0 sorts index/message pairs; the draft and the
-     second implementation accept neither. `DeriveProof` still accepts indices in any order and
-     makes the proof for the sorted set; its side is issue #49.
+     second implementation require ascending indices for verification.
+   - `DeriveProof` also requires strictly ascending `revealedIndices` (draft-10 §3.5.3, #49).
+     The provider range-checks each index before comparing it with its predecessor and throws
+     `ArgumentException` naming `revealedIndices` on the first descent or repeat. A range
+     fault remains `ArgumentOutOfRangeException` naming the same parameter. This changes
+     documented valid behavior. Earlier versions accepted descending indices and derived a
+     proof for the sorted set. The [release policy](#8-phases-and-gates) classifies the change
+     as breaking. Callers migrating from the earlier behavior must sort the indices before
+     derivation while preserving the order of the full signed message list.
    - Every pinned BBS output is unchanged by the upgrade: keygen, sk→pk and signatures are
      byte-identical, and proofs from either version verify under the other.
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
@@ -305,7 +309,21 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   `Sign`, `Verify`, and `DeriveProof`. Tests assert the public name and the existing
   validation order for both proof operations.
 - [ ] **Lists are read once.** `default(ArraySegment<T>)` is an empty list for `Sign`, `Verify`, `DeriveProof` and `VerifyProof`; a list reporting `Count == 0` is empty whatever its enumerator would yield, and its enumerator and elements are never read; a list whose `Count` changes between reads is read at its first answer; `DeriveProof` discloses the index it validated when the list would answer differently on a second read; a negative `Count` throws `ArgumentException` naming `messages`, `revealedMessages` or `revealedIndices` as the case may be. For **each of the six list parameters** the suite counts one read of `Count`, one indexed read per element and no enumeration, and a list that shrinks after its first read is used as first read (with eight messages, so a proof buffer sized from a second read would be too small). A list claiming `int.MaxValue` elements and delivering none surfaces its own exception after allocating less than 1 MiB, in all six positions. Each fails with the single read reverted.
-- [ ] **A bad element stops the read.** Over consistent 100,000-element lists: a `null` message at position *k* is rejected after exactly *k* + 1 element reads in `Sign`, `Verify`, `DeriveProof` and `VerifyProof`; in `DeriveProof` an out-of-range index, or a repeat of an earlier one, at position *k* is rejected after exactly *k* + 1 index reads and **no** message read, including when the first message is `null`. No rejection allocates a snapshot of the list: each stays under 32 KiB, plus — in `DeriveProof`, once a valid index has been read — the one flag per message. These fail if validation is moved back to after the read (100,000 reads; 0.9–1.9 MB). With message lists that claim a count and deliver nothing, a repeated index is detected at message counts 1, 3, 1,048,575, 1,048,576, 1,048,577, 2,000,000,000 and `int.MaxValue`, allocating a flag per message at or below 1,048,576 and nothing sized from the count above it; distinct indices are accepted at 5, 1,048,575, 1,048,576, 1,048,577 and `int.MaxValue`.
+- [ ] **A bad element stops the read.** Over consistent 100,000-element lists, a null message
+  at position *k* is rejected after exactly *k* + 1 element reads in `Sign`, `Verify`,
+  `DeriveProof` and `VerifyProof`. In `DeriveProof`, an out-of-range, repeated or descending
+  index at position *k* is rejected after *k* + 1 index reads and zero message-element reads.
+  These early rejections allocate less than 32 KiB. The claimed message count never sizes a
+  duplicate tracker. Tests exercise ascending and repeated indices through `int.MaxValue`
+  without allocating a message list of that size.
+- [ ] **Order is consistent across proof operations (#49).** A descending pair and an unsorted
+  triple throw `ArgumentException(revealedIndices)` during derivation and return `false` during
+  verification. The derivation diagnostic names the first invalid index, its position, and its
+  predecessor. Ascending inputs round-trip. The .NET test suite checks NetCrypto's behavior.
+  The development-only `tools/bbs-cross-check` run checks the same input shapes with Digital
+  Bazaar 3.1.0. It rejects an unsorted presentation of a valid proof and returns a proof from
+  unsorted derivation that fails verification in either order. The comparison between the two
+  implementations is recorded from those separate runs.
 - [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
 - [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.
@@ -1347,6 +1365,10 @@ CBOR APIs; Data Integrity / `eddsa-jcs-2022` proof engine; JCS canonicalizer; JO
 Definition of done = every checkbox in this document checked, plus: README written with the algorithm/spec conformance table (mirroring concept §2, marking BBS as draft-10-pinned) and linking to `samples/README.md` as the primary usage documentation, `PublicAPI.Shipped.txt` reviewed by the maintainer, and the concept-to-FR traceability table verified (every row implemented; no unmapped capability).
 
 **Per-release hygiene.** Before describing a version as published, verify its remote tag and its exact package on NuGet. Every tagged release additionally: promotes `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` (an API published to NuGet is by definition shipped — leaving it "unshipped" erases the baseline's ability to distinguish frozen surface from surface added since the last release), bumps `NetCryptoVersion` in `Directory.Build.props`, and closes the CHANGELOG's `[Unreleased]` section into a dated version heading with its compare link. SemVer classification follows the documented contract: restoring promised behavior for inputs already outside that contract is a patch; adding backward-compatible functionality is minor; breaking documented valid callers is major.
+
+For `1.10.0`, the maintainer approved the breaking BBS derivation change as a
+one-release exception to align proof derivation with the strictly ascending
+disclosure indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
 
 ---
 

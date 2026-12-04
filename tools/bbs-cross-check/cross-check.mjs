@@ -296,6 +296,36 @@ async function checkNetCrypto() {
   }
 }
 
+// Draft-10 requires ascending indices. Check the second implementation's behavior at both ends.
+async function checkDisclosureOrder() {
+  const publicKey = fromHex(draft.publicKey);
+  const header = fromHex(draft.header);
+  const presentationHeader = fromHex(draft.presentationHeader);
+  const messages = draft.messages.slice(0, 4).map(fromHex);
+  const signature = await sign({secretKey: fromHex(draft.secretKey), publicKey, header, messages});
+  const derive = disclosedMessageIndexes => deriveProof({
+    publicKey, signature, header, presentationHeader, messages, disclosedMessageIndexes
+  });
+  const verifies = (proof, disclosedMessageIndexes) => verifyProof({
+    publicKey, proof, header, presentationHeader, disclosedMessageIndexes,
+    disclosedMessages: disclosedMessageIndexes.map(index => messages[index])
+  });
+
+  for(const unsorted of [[2, 0], [3, 0, 1]]) {
+    const ascending = unsorted.toSorted((left, right) => left - right);
+    const proof = await derive(ascending);
+    assert.equal(await verifies(proof, ascending), true, 'ascending indices round-trip');
+    assert.equal(await verifies(proof, unsorted), false, 'a valid proof with unsorted indices is rejected');
+
+    const proofFromUnsorted = await derive(unsorted);
+    assert.equal(await verifies(proofFromUnsorted, unsorted), false, 'unsorted derivation does not round-trip');
+    assert.equal(await verifies(proofFromUnsorted, ascending), false, 'sorting at verification does not repair the proof');
+  }
+
+  console.log('disclosure order: Digital Bazaar 3.1.0 rejects unsorted presentations and returns ' +
+    'proofs for unsorted derivation inputs that fail verification in both orders');
+}
+
 // ---------------------------------------------------------------------------------------------
 const [mode, ...flags] = process.argv.slice(2);
 if(mode === 'generate' && flags.length === 0) {
@@ -303,6 +333,7 @@ if(mode === 'generate' && flags.length === 0) {
 } else if(mode === 'check' && flags.every(flag => flag === '--no-dotnet')) {
   await qualify();
   await checkVectorFile();
+  await checkDisclosureOrder();
   if(flags.includes('--no-dotnet')) {
     console.log('skipped: the live NetCrypto direction (--no-dotnet)');
   } else {

@@ -15,8 +15,8 @@ namespace NetCrypto.Tests.Crypto;
 /// zkryptium 0.9.0 sorts index/message pairs, so it accepts unsorted indices with the messages in
 /// the same order. The second implementation NetCrypto is checked against
 /// (@digitalbazaar/bbs-signatures) accepts neither, and neither does the draft. The provider checks
-/// the order itself. What <see cref="DefaultBbsCryptoProvider.DeriveProof"/> does with unsorted
-/// indices, and whether <c>VerifyProof</c> should throw instead, is issue #49.
+/// the order itself. Issue #49 applies the same ordering rule to
+/// <see cref="DefaultBbsCryptoProvider.DeriveProof"/>.
 /// </remarks>
 [Trait("Category", "NativeFFI")]
 public class BbsVerifyProofIndexOrderTests
