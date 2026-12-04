@@ -787,5 +787,9 @@ historical verification warning and allocation rationale that still applied.
 Record the breaking impact and preserve unchanged contracts when updating the
 affected documentation.
 
+The maintainer subsequently corrected the planned release target. The PR and
+issue plan needed the same correction, while the compatibility label continued
+to describe the same contract change.
+
 → See the [per-release policy](../netcrypto-prd.md#8-phases-and-gates) and
 [issue #49](https://github.com/moisesja/crypto-dotnet/issues/49).
