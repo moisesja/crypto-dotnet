@@ -308,6 +308,13 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   `ArgumentException` naming `revealedMessages` in `VerifyProof` and `messages` in
   `Sign`, `Verify`, and `DeriveProof`. Tests assert the public name and the existing
   validation order for both proof operations.
+- [ ] **Representable BBS list encodings (issues #43 and #50).** The default provider bounds
+  the encoded messages and indices by `Array.MaxLength`, including the count and length fields.
+  It rejects an oversized message list as it reads the first message that crosses that limit,
+  before allocating the encoded buffer. An oversized encoding throws `ArgumentException`
+  naming `revealedMessages` in `VerifyProof`, `messages` in the other operations, or
+  `revealedIndices` for the index encoding. The separate `MaxProofMessageCount` verification
+  limit still applies.
 - [ ] **Lists are read once.** `default(ArraySegment<T>)` is an empty list for `Sign`, `Verify`, `DeriveProof` and `VerifyProof`; a list reporting `Count == 0` is empty whatever its enumerator would yield, and its enumerator and elements are never read; a list whose `Count` changes between reads is read at its first answer; `DeriveProof` discloses the index it validated when the list would answer differently on a second read; a negative `Count` throws `ArgumentException` naming `messages`, `revealedMessages` or `revealedIndices` as the case may be. For **each of the six list parameters** the suite counts one read of `Count`, one indexed read per element and no enumeration, and a list that shrinks after its first read is used as first read (with eight messages, so a proof buffer sized from a second read would be too small). A list claiming `int.MaxValue` elements and delivering none surfaces its own exception after allocating less than 1 MiB, in all six positions. Each fails with the single read reverted.
 - [ ] **A bad element stops the read.** Over consistent 100,000-element lists, a null message
   at position *k* is rejected after exactly *k* + 1 element reads in `Sign`, `Verify`,

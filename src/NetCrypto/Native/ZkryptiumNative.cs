@@ -91,26 +91,25 @@ internal static partial class ZkryptiumNative
 
     // --- Managed helpers for encoding/decoding ---
 
+    internal static int GetEncodedSize(long size, string paramName)
+    {
+        if (size > Array.MaxLength)
+            throw new ArgumentException("The encoded list exceeds the maximum supported byte array length.", paramName);
+        return (int)size;
+    }
+
     /// <summary>
     /// Encode an ordered list of messages into the flat wire format expected by the FFI layer.
     /// Layout: [u32 count][u32 len_0][bytes_0][u32 len_1][bytes_1]...
     /// All u32 values are little-endian.
     /// </summary>
-    internal static byte[] EncodeMessages(IReadOnlyList<byte[]> messages)
+    internal static byte[] EncodeMessages(byte[][] messages, int encodedSize)
     {
-        var totalSize = 4; // count
-        for (var i = 0; i < messages.Count; i++)
-        {
-            var msg = messages[i];
-            if (msg is null)
-                throw new ArgumentException($"Message at index {i} is null.", nameof(messages));
-            totalSize += 4 + msg.Length;
-        }
-
-        var buf = new byte[totalSize];
+        // The provider validated the snapshot and its size together while reading the caller's list.
+        var buf = new byte[encodedSize];
         var offset = 0;
 
-        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)messages.Count);
+        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)messages.Length);
         offset += 4;
 
         foreach (var msg in messages)
@@ -129,12 +128,12 @@ internal static partial class ZkryptiumNative
     /// Layout: [u32 count][u32 idx_0][u32 idx_1]...
     /// All u32 values are little-endian.
     /// </summary>
-    internal static byte[] EncodeIndices(IReadOnlyList<int> indices)
+    internal static byte[] EncodeIndices(int[] indices, string paramName)
     {
-        var buf = new byte[4 + indices.Count * 4];
+        var buf = new byte[GetEncodedSize(sizeof(uint) * (1L + indices.Length), paramName)];
         var offset = 0;
 
-        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)indices.Count);
+        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)indices.Length);
         offset += 4;
 
         foreach (var idx in indices)

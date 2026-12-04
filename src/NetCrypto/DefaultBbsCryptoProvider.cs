@@ -162,11 +162,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     // 4. An exception the list's own Count or indexer throws is the caller's code failing, and
     //    propagates unchanged.
     //
-    // What this does not do: bound the list. A list that really delivers its elements is copied
-    // in full, growing costs about twice the final snapshot in transient allocation, and a Count
-    // above Array.MaxLength that is honored for a billion reads ends in OutOfMemoryException at
-    // the last growth. Sign, Verify and DeriveProof have no message-count limit;
-    // CapableInMemoryKeyStore has one, and is where an untrusted list to sign belongs.
+    // The message reader also bounds the encoded byte length while building the snapshot.
+    // A large encodable list can still require substantial memory for the snapshot and encoding.
     // VerifyProof bounds the messages a proof covers (MaxProofMessageCount), but only after
     // reading the lists, so that bound limits the native work, not these reads.
 
@@ -181,10 +178,12 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
 
     /// <summary>
     /// Reads <paramref name="count"/> messages, each once by index, rejecting a <c>null</c>
-    /// message at the read that finds it.
+    /// message or an unencodable message sequence at the read that finds it.
     /// </summary>
-    private static byte[][] ReadMessages(IReadOnlyList<byte[]> messages, int count, string paramName)
+    private static byte[][] ReadMessages(
+        IReadOnlyList<byte[]> messages, int count, string paramName, out int encodedSize)
     {
+        encodedSize = sizeof(uint);
         if (count == 0)
             return [];
 
@@ -194,6 +193,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
             var message = messages[i];
             if (message is null)
                 throw new ArgumentException($"Message at index {i} is null.", paramName);
+            encodedSize = ZkryptiumNative.GetEncodedSize(encodedSize + (long)sizeof(uint) + message.Length, paramName);
             Append(ref snapshot, i, count, message);
         }
 
@@ -210,7 +210,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// otherwise be cast to a large unsigned value at the FFI boundary and surface as a
     /// <see cref="CryptographicException"/> instead of a parameter-named range error (NFR-3).
     /// </remarks>
-    private static int[] ReadDerivationIndices(IReadOnlyList<int> revealedIndices, int count, int signedMessageCount)
+    private static int[] ReadDerivationIndices(
+        IReadOnlyList<int> revealedIndices, int count, int signedMessageCount, string paramName)
     {
         if (count == 0)
             return [];
@@ -220,12 +221,12 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         {
             var index = revealedIndices[i];
             if (index < 0 || index >= signedMessageCount)
-                throw new ArgumentOutOfRangeException(nameof(revealedIndices),
+                throw new ArgumentOutOfRangeException(paramName,
                     $"Revealed index {index} is out of range for {signedMessageCount} message(s).");
             if (i > 0 && index <= snapshot[i - 1])
                 throw new ArgumentException(
                     $"Revealed indices must be strictly ascending. Index {index} at position {i} is not greater than {snapshot[i - 1]}.",
-                    nameof(revealedIndices));
+                    paramName);
 
             Append(ref snapshot, i, count, index);
         }
@@ -301,6 +302,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // An empty message list is valid input (draft-10 §3.5.1: messages is OPTIONAL and
         // defaults to the empty array): the signature then covers the header alone. It is
         // encoded as a count of zero, which the FFI hands to zkryptium as "no messages".
+        var snapshot = ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages), out var encodedSize);
 
         // Derive the public key from the secret key
         Span<byte> pk = stackalloc byte[PublicKeySize];
@@ -308,8 +310,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (rc != 0)
             throw new CryptographicException("Failed to derive BBS+ public key from secret key.");
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(
-            ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages)));
+        var encodedMessages = ZkryptiumNative.EncodeMessages(snapshot, encodedSize);
         Span<byte> signature = stackalloc byte[SignatureSize];
 
         rc = ZkryptiumNative.bbs_sign(
@@ -336,8 +337,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         if (signature.Length != SignatureSize)
             return false;
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(
-            ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages)));
+        var snapshot = ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages), out var encodedSize);
+        var encodedMessages = ZkryptiumNative.EncodeMessages(snapshot, encodedSize);
 
         var rc = ZkryptiumNative.bbs_verify(
             publicKey,
@@ -380,11 +381,11 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // and used to size the proof buffer.
         var messageCount = ReadCount(messages, nameof(messages));
         var disclosed = ReadDerivationIndices(
-            revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)), messageCount);
-        var signedMessages = ReadMessages(messages, messageCount, nameof(messages));
+            revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)), messageCount, nameof(revealedIndices));
+        var signedMessages = ReadMessages(messages, messageCount, nameof(messages), out var encodedSize);
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(signedMessages);
-        var encodedIndices = ZkryptiumNative.EncodeIndices(disclosed);
+        var encodedIndices = ZkryptiumNative.EncodeIndices(disclosed, nameof(revealedIndices));
+        var encodedMessages = ZkryptiumNative.EncodeMessages(signedMessages, encodedSize);
 
         // Allocate off the total message count with slack: an upper bound for the proof
         // size under any reveal pattern (undisclosed <= messages.Count; the two are equal
@@ -430,7 +431,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // indices are. Indices that are not strictly ascending make the proof one that does not
         // verify (see ReadAscendingIndices); the native library is not called.
         var messages = ReadMessages(
-            revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)), nameof(revealedMessages));
+            revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)), nameof(revealedMessages),
+            out var encodedSize);
         var indices = ReadAscendingIndices(revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)));
         if (indices is null || messages.Length != indices.Length)
             return false;
@@ -448,8 +450,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
             || proof.Length > ProofFixedLength + (long)ProofScalarSize * (MaxProofMessageCount - indices.Length))
             return false;
 
-        var encodedMessages = ZkryptiumNative.EncodeMessages(messages);
-        var encodedIndices = ZkryptiumNative.EncodeIndices(indices);
+        var encodedIndices = ZkryptiumNative.EncodeIndices(indices, nameof(revealedIndices));
+        var encodedMessages = ZkryptiumNative.EncodeMessages(messages, encodedSize);
 
         var rc = ZkryptiumNative.bbs_proof_verify(
             publicKey,
