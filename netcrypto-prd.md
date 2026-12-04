@@ -159,9 +159,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - `DeriveProof` and `VerifyProof` accept an empty revealed set, over one or more messages and
      over zero messages. Such a proof is `272 + 32·L` bytes for `L` signed messages — the
      largest proof for that count, since every message is undisclosed.
-   - Every other check stays: null lists and elements, key and signature lengths, and index
-     range and order are parameter-named faults in derivation (NFR-3). Over zero messages every
-     index is out of range, so only the empty set passes.
+   - The empty shapes retain checks for null lists and elements and wrong key or signature
+     lengths in every operation that accepts those inputs (NFR-3). Derivation still rejects
+     out-of-range and repeated indices with parameter-named faults. With zero signed messages,
+     only the empty index set passes.
    - **No signature changes and the Rust crate does not change.** The native layer already
      encodes an empty list as a zero count. `VerifyProof` needs no total-count argument: the
      draft derives the count from the proof's length (§3.5.4).
@@ -177,9 +178,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      checked as it is read.** An input with an invalid element is rejected before the next element
      read. In `DeriveProof`, the provider checks the indices before reading the message elements,
      so an invalid index is still reported ahead of a null message. An exception from the
-     caller's own `Count` or indexer propagates unchanged. `Count` bounds the read, and the
-     snapshot grows as elements arrive. Derivation checks ordering against the previous index
-     in that snapshot. (`Sign`, `Verify` and `DeriveProof` on the raw provider
+     caller's own `Count` or indexer propagates unchanged. `Count` bounds the read but does not
+     size any allocation without an independent bound. The initial snapshot has at most
+     sixteen slots and grows as elements arrive, so a list claiming an absurd count and
+     delivering no elements incurs only that initial allocation. Derivation checks ordering
+     against the previous index in that snapshot. (`Sign`, `Verify` and `DeriveProof` on the raw provider
      still have no message-count limit of their own; `CapableInMemoryKeyStore` has one for signing.
      `VerifyProof` bounds the messages a proof covers, after these reads — change 9.)
    - **What a proof that reveals nothing shows — and the docs must say exactly this.** `true`
@@ -223,9 +226,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - `DeriveProof` also requires strictly ascending `revealedIndices` (draft-10 §3.5.3, #49).
      The provider range-checks each index before comparing it with its predecessor and throws
      `ArgumentException` naming `revealedIndices` on the first descent or repeat. A range
-     fault remains `ArgumentOutOfRangeException` naming the same parameter. Callers migrating
-     from the earlier behavior must sort the indices before derivation while preserving the
-     order of the full signed message list.
+     fault remains `ArgumentOutOfRangeException` naming the same parameter. This changes
+     documented valid behavior. Earlier versions accepted descending indices and derived a
+     proof for the sorted set. The [release policy](#8-phases-and-gates) classifies the change
+     as breaking. Callers migrating from the earlier behavior must sort the indices before
+     derivation while preserving the order of the full signed message list.
    - Every pinned BBS output is unchanged by the upgrade: keygen, sk→pk and signatures are
      byte-identical, and proofs from either version verify under the other.
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
@@ -313,9 +318,12 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   without allocating a message list of that size.
 - [ ] **Order is consistent across proof operations (#49).** A descending pair and an unsorted
   triple throw `ArgumentException(revealedIndices)` during derivation and return `false` during
-  verification. Their ascending forms round-trip. `tools/bbs-cross-check` confirms that Digital
-  Bazaar 3.1.0 rejects an unsorted presentation of a valid proof, and a proof it generates with
-  unsorted indices fails verification for either supplied or ascending order.
+  verification. The derivation diagnostic names the first invalid index, its position, and its
+  predecessor. Ascending inputs round-trip. The .NET test suite checks NetCrypto's behavior.
+  The development-only `tools/bbs-cross-check` run checks the same input shapes with Digital
+  Bazaar 3.1.0. It rejects an unsorted presentation of a valid proof and returns a proof from
+  unsorted derivation that fails verification in either order. The comparison between the two
+  implementations is recorded from those separate runs.
 - [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
 - [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.

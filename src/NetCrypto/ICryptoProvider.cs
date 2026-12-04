@@ -236,11 +236,24 @@ public interface IBbsCryptoProvider
     /// committed by the derived proof, so <see cref="VerifyProof"/> fails unless the same value is
     /// supplied there. Defaults to empty.
     /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="signature"/>, <paramref name="messages"/>, or
+    /// <paramref name="revealedIndices"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentException">
-    /// An index in <paramref name="revealedIndices"/> repeats or follows a greater index.
+    /// <paramref name="publicKey"/> or <paramref name="signature"/> has the wrong length.
+    /// <paramref name="messages"/> contains a <see langword="null"/> element. Either list reports
+    /// a negative count, or an index in <paramref name="revealedIndices"/> repeats or follows
+    /// a greater index.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// An index in <paramref name="revealedIndices"/> falls outside <paramref name="messages"/>.
+    /// </exception>
+    /// <exception cref="BbsUnavailableException">
+    /// The native BBS library failed to load.
+    /// </exception>
+    /// <exception cref="CryptographicException">
+    /// Native proof generation failed, for example because the key or signature could not be decoded.
     /// </exception>
     byte[] DeriveProof(
         ReadOnlySpan<byte> publicKey,

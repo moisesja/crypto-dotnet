@@ -309,6 +309,10 @@ produced a proof for the sorted set. Sort the indices before deriving, keep the
 full signed message list in its original order, and supply the revealed messages
 for verification in the order of their matching indices. (#49)
 
+Through 1.7.1, `VerifyProof` sorted the indices independently of the message
+order, so a holder could present a disclosed message under another message's
+index and still get `true`.
+
 **Proof length is checked strictly.** A BLS12-381-SHA-256 proof is 272 bytes plus a whole number
 of 32-byte scalars (draft-10 §4.2.4.5), one for each undisclosed message (§3.7.3), and
 `VerifyProof` returns `false` for any other length, including a valid proof with bytes appended.

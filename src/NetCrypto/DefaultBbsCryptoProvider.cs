@@ -155,8 +155,9 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     //    list that is invalid at its first element is rejected after one read, as it was before
     //    lists were snapshotted; it does not cost a read and a slot for every element. In
     //    both proof operations, an index not above the previous one ends the read.
-    // 3. Count is a claim, so it bounds the loop. The snapshot starts small and doubles as
-    //    elements arrive, up to exactly Count. A list that claims two billion elements and
+    // 3. Count is a claim, so it bounds the loop but does not size any allocation without an
+    //    independent bound. The initial snapshot has at most sixteen slots and doubles only
+    //    as elements arrive, up to Count. A list that claims two billion elements and
     //    delivers none costs sixteen slots.
     // 4. An exception the list's own Count or indexer throws is the caller's code failing, and
     //    propagates unchanged.
@@ -204,6 +205,11 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// Draft-10 ProofGen (§3.5.3) requires ascending indices. Each index must be in range
     /// for <paramref name="signedMessageCount"/> and strictly greater than its predecessor.
     /// </summary>
+    /// <remarks>
+    /// Check the range before encoding indices for the native call. A negative index would
+    /// otherwise be cast to a large unsigned value at the FFI boundary and surface as a
+    /// <see cref="CryptographicException"/> instead of a parameter-named range error (NFR-3).
+    /// </remarks>
     private static int[] ReadDerivationIndices(IReadOnlyList<int> revealedIndices, int count, int signedMessageCount)
     {
         if (count == 0)
@@ -236,9 +242,10 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// challenge hashes each index with its message in the order given, so a proof only verifies
     /// for that order. zkryptium 0.9.0 sorts the index/message pairs itself, which would accept a
     /// valid proof presented in any order; 0.6.1 sorted the indices but not the messages. Both
-    /// differ from the draft and from the second implementation NetCrypto is checked against.
-    /// As in derivation, a list out of order at its first pair is rejected after two reads.
-    /// An index the proof does not carry results in failed verification.
+    /// differ from the draft and from the second implementation NetCrypto is checked against,
+    /// so the managed check rejects anything other than strictly ascending indices. A list
+    /// out of order at its first pair is rejected after two reads. The native verifier handles
+    /// index range and returns failed verification for an index outside the proof.
     /// </remarks>
     private static int[]? ReadAscendingIndices(IReadOnlyList<int> revealedIndices, int count)
     {

@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- BBS `DeriveProof` now requires strictly ascending `revealedIndices` and throws
-  `ArgumentException` naming `revealedIndices` for descending or repeated indices.
+- **Breaking change.** BBS `DeriveProof` now requires strictly ascending
+  `revealedIndices` and throws `ArgumentException` naming that parameter for
+  descending or repeated indices. Earlier versions accepted descending indices
+  and derived a proof for the sorted set.
   Sort the disclosure indices before derivation, keep the original signed-message
   order, and supply each revealed message next to its matching index to
   `VerifyProof`. (#49)

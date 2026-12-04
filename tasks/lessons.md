@@ -775,3 +775,17 @@ singleton registered by implementation type to a transient or factory. Checking 
 the same rows makes both parts of the registration contract observable.
 
 → See the [verification gate](../AGENTS.md) and [FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration).
+
+## L37 — Spec alignment can break a documented caller
+
+The #49 change followed the draft’s disclosed-index order. Existing NetCrypto
+documentation and tests promised that derivation accepted unsorted indices and
+produced a proof for the sorted set. Checking only the draft missed that
+compatibility contract. The external review confirmed that the stricter input
+validation breaks a working call. The same review caught the removal of a
+historical verification warning and allocation rationale that still applied.
+Record the breaking impact and preserve unchanged contracts when updating the
+affected documentation.
+
+→ See the [per-release policy](../netcrypto-prd.md#8-phases-and-gates) and
+[issue #49](https://github.com/moisesja/crypto-dotnet/issues/49).

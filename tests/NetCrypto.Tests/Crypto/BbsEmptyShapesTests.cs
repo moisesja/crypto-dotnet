@@ -981,7 +981,12 @@ public class BbsEmptyShapesTests
         Action derive = () => Bbs.DeriveProof(
             key.PublicKey, signature, observedMessages, observedIndices, PresentationHeader, Header);
 
-        derive.Should().ThrowExactly<ArgumentException>().WithParameterName("revealedIndices");
+        var exception = derive.Should().ThrowExactly<ArgumentException>().Which;
+        exception.ParamName.Should().Be("revealedIndices");
+        var position = reads - 1;
+        var expectedMessage = "Revealed indices must be strictly ascending. " +
+            $"Index {indices[position]} at position {position} is not greater than {indices[position - 1]}.";
+        exception.Message.Should().Be(new ArgumentException(expectedMessage, "revealedIndices").Message);
         observedIndices.CountReads.Should().Be(1);
         observedIndices.ElementReads.Should().Be(reads);
         observedIndices.Enumerations.Should().Be(0);
