@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - secp256k1 key generation, restoration and signing now dispose the temporary backend
   private key on exit, clearing its copy of the private scalar. (#38)
 
+### Internal
+
+- Cover consumer registration precedence for every `AddNetCrypto()` provider interface (#40).
+
+### Fixed
+
+- BBS `VerifyProof` now reports a null element in the disclosed messages as
+  `ArgumentException` naming `revealedMessages`. (#43)
+
+### Fixed
+
+- `CapableInMemoryKeyStore` now reports injected provider failures naming the stored private
+  key, as well as provider-thrown `KeyStoreException` instances, as `Unavailable` during
+  request-based signing, BBS signing and key agreement. The original exception remains
+  available for diagnosis. (#46)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

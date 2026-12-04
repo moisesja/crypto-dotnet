@@ -128,7 +128,9 @@ If you are writing a backend adapter, these fourteen rules are the contract — 
     `IdempotencyConflict`, `AccessDenied`, `Throttled`, `Unavailable`, `OutcomeUnknown`) plus
     `RetryAfter` where the backend gives one, and let no vendor SDK exception type escape. Keep
     argument faults as parameter-named `ArgumentException` — a caller's own mistake must not be
-    retried as a backend condition.
+    retried as a backend condition. For request-based signing, BBS signing and key agreement,
+    `CapableInMemoryKeyStore` wraps an injected provider's `KeyStoreException` and its stored
+    private-key argument faults as `Unavailable`, preserving the original as the inner exception.
 
 The last four are integrity obligations rather than shape rules. Each was found by an
 adversarial pass against an implementation that already looked correct, so none of them is

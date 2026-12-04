@@ -66,9 +66,14 @@ public enum KeyStoreError
 /// <see cref="ICapableKeyStore"/> changes no existing behavior.
 /// </para>
 /// <para>
-/// No backend exception type escapes a capable-store member. A failure originating inside a
-/// provider is re-surfaced here with the original preserved as
-/// <see cref="Exception.InnerException"/>, so diagnosis is not lost.
+/// A failure originating inside a provider retains the original as
+/// <see cref="Exception.InnerException"/>. The reference <see cref="CapableInMemoryKeyStore"/>
+/// reports an injected provider's own <see cref="KeyStoreException"/> as
+/// <see cref="KeyStoreError.Unavailable"/> for request-based signing, BBS signing, and key
+/// agreement. Provider error codes and retry hints remain on the inner exception. A provider
+/// argument fault is attributed to the request when it identifies the operation's caller input
+/// parameter for signing data or the peer public key. BBS message and header shape are checked
+/// by the store before delegation.
 /// </para>
 /// </remarks>
 public sealed class KeyStoreException : Exception
