@@ -24,30 +24,102 @@ public class ZeroizationTests
         return (byte[])field!.GetValue(pair)!;
     }
 
-    // Check the compiled lifetime in production without instrumenting private key creation.
-    [Theory]
-    [InlineData(typeof(DefaultKeyGenerator), nameof(DefaultKeyGenerator.CreateSecp256k1FromCandidates), "TryCreate")]
-    [InlineData(typeof(DefaultKeyGenerator), "RestoreSecp256k1", "CreatePubKey")]
-    [InlineData(typeof(DefaultCryptoProvider), "SignSecp256k1", "HashData")]
-    public void Secp256k1PrivateKey_IsDisposedInFinally(Type owner, string name, string firstProtectedCall)
+    [Fact]
+    public void Secp256k1PrivateKeyAcquisitions_DisposeTheOwnedKeyInFinally()
     {
-        var method = owner.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
-        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
-        var dispose = instructions.Should().ContainSingle(i =>
-            i.Member != null && i.Member.Name == nameof(IDisposable.Dispose) &&
-            (i.Member.DeclaringType == typeof(ECPrivKey) || i.Member.DeclaringType == typeof(IDisposable)),
-            "the temporary ECPrivKey needs deterministic disposal").Subject;
-        var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(c =>
-            c.Flags == ExceptionHandlingClauseOptions.Finally &&
-            dispose.Offset >= c.HandlerOffset && dispose.Offset < c.HandlerOffset + c.HandlerLength,
-            "the key must be disposed even if using it throws").Subject;
+        var callers = RandomSourceWiringTests.Calls
+            .Where(call => AcquiresSecp256k1PrivateKey(call.Callee))
+            .Select(call => call.Caller)
+            .Distinct()
+            .ToArray();
 
-        var firstCall = instructions.Single(i => i.Member?.Name == firstProtectedCall);
-        var lastCall = instructions.Single(i => owner == typeof(DefaultKeyGenerator)
-            ? i.Member is ConstructorInfo && i.Member.DeclaringType == typeof(KeyPair)
-            : i.Member?.Name == nameof(Span<byte>.ToArray));
-        firstCall.Offset.Should().BeGreaterThanOrEqualTo(cleanup.TryOffset);
-        lastCall.Offset.Should().BeLessThan(cleanup.TryOffset + cleanup.TryLength);
+        callers.Should().Contain(method => method.DeclaringType == typeof(Secp256k1Recoverable)
+            && method.Name == nameof(Secp256k1Recoverable.Sign),
+            "the inventory must find the known recoverable signing path");
+
+        foreach (var method in callers)
+        {
+            var caller = $"{method.DeclaringType!.FullName}.{method.Name}";
+            var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+            var acquire = instructions.Should().ContainSingle(i => AcquiresSecp256k1PrivateKey(i.Member),
+                $"{caller} needs one direct acquisition for this scope check").Subject;
+            var acquisitionIndex = instructions.IndexOf(acquire);
+            var acquisitionReturnsKey = acquire.Member is ConstructorInfo ||
+                acquire.Member is MethodInfo info && info.ReturnType == typeof(ECPrivKey);
+            var localInstruction = instructions[acquisitionReturnsKey ? acquisitionIndex + 1 : acquisitionIndex - 1];
+            localInstruction.OpCode.Name.Should().StartWith(acquisitionReturnsKey ? "stloc" : "ldloca",
+                $"{caller} must store the acquired key in a local");
+            var keyLocal = localInstruction.LocalIndex
+                ?? throw new InvalidOperationException($"{method} must store the acquired key in a local");
+
+            var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(clause =>
+                clause.Flags == ExceptionHandlingClauseOptions.Finally &&
+                DisposesSecp256k1PrivateKey(instructions, clause, keyLocal),
+                $"{caller} must dispose the acquired key instance or its using alias in finally").Subject;
+
+            instructions.Skip(acquisitionIndex + 1).Where(i => RequiresSecp256k1CleanupScope(i.Member)
+                    && (i.Offset < cleanup.TryOffset || i.Offset >= cleanup.TryOffset + cleanup.TryLength))
+                .Should().BeEmpty($"{caller} must protect key use and result construction with the cleanup scope");
+        }
+    }
+
+    private static bool AcquiresSecp256k1PrivateKey(MemberInfo? member)
+    {
+        var keyType = typeof(ECPrivKey);
+        return member is ConstructorInfo ctor && ctor.DeclaringType == keyType ||
+            member is MethodInfo method && method.DeclaringType?.Assembly == keyType.Assembly
+                && (method.ReturnType == keyType || method.GetParameters().Any(
+                    p => p.IsOut && p.ParameterType == keyType.MakeByRefType()));
+    }
+
+    private static bool RequiresSecp256k1CleanupScope(MemberInfo? member)
+    {
+        // Match typed operations by identity so additional same-name calls can be checked too.
+        return member?.DeclaringType == typeof(ECPrivKey) && member.Name != nameof(IDisposable.Dispose)
+            || member is ConstructorInfo && member.DeclaringType == typeof(KeyPair)
+            || member?.DeclaringType == typeof(System.Security.Cryptography.SHA256)
+                && member.Name == nameof(System.Security.Cryptography.SHA256.HashData)
+            || member?.DeclaringType == typeof(Span<byte>) && member.Name == nameof(Span<byte>.ToArray);
+    }
+
+    private static bool DisposesSecp256k1PrivateKey(
+        List<RandomSourceWiringTests.Instruction> instructions, ExceptionHandlingClause clause, int keyLocal)
+    {
+        // A using statement may copy the acquired local immediately before entering its try.
+        var tryStart = instructions.FindIndex(i => i.Offset == clause.TryOffset);
+        var usingAlias = tryStart >= 2 && instructions[tryStart - 2].LocalIndex == keyLocal
+            && instructions[tryStart - 2].OpCode.Name!.StartsWith("ldloc", StringComparison.Ordinal)
+            && instructions[tryStart - 1].OpCode.Name!.StartsWith("stloc", StringComparison.Ordinal)
+                ? instructions[tryStart - 1].LocalIndex : null;
+
+        var handler = instructions.Where(i => i.Offset >= clause.HandlerOffset
+            && i.Offset < clause.HandlerOffset + clause.HandlerLength).ToList();
+        var dispose = handler.FindIndex(i => i.Member?.Name == nameof(IDisposable.Dispose)
+            && (i.Member.DeclaringType == typeof(ECPrivKey) || i.Member.DeclaringType == typeof(IDisposable)));
+        if (dispose < 1 || handler[dispose - 1].LocalIndex is not int disposedLocal
+            || disposedLocal != keyLocal && disposedLocal != usingAlias)
+            return false;
+
+        // C# may branch past Dispose on null, or branch to it on non-null and otherwise skip it.
+        var branches = handler.Take(dispose).Select((instruction, index) => (instruction, index))
+            .Where(entry => entry.instruction.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch)
+            .ToArray();
+        if (branches.Length == 0)
+            return true;
+
+        var (guard, guardIndex) = branches[0];
+        if (guardIndex == 0 || handler[guardIndex - 1].LocalIndex != disposedLocal)
+            return false;
+
+        var disposeOffset = handler[dispose].Offset;
+        var skipsDisposeOnNull = branches.Length == 1 && guard.BranchTarget > disposeOffset
+            && (guard.OpCode == OpCodes.Brfalse || guard.OpCode == OpCodes.Brfalse_S);
+        var branchesToDisposeOnNonNull = branches.Length == 2
+            && guard.BranchTarget == handler[dispose - 1].Offset
+            && (guard.OpCode == OpCodes.Brtrue || guard.OpCode == OpCodes.Brtrue_S)
+            && branches[1].instruction.OpCode.FlowControl == FlowControl.Branch
+            && branches[1].instruction.BranchTarget > disposeOffset;
+        return skipsDisposeOnNull || branchesToDisposeOnNonNull;
     }
 
     [Fact]

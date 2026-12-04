@@ -935,9 +935,12 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
    sign/ECDH and generator restore paths), secp256k1 stack buffers, the BLS IKM and `ToBendian()`
    scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. secp256k1 generation,
-   restoration and signing dispose the temporary NBitcoin `ECPrivKey` on exit to wipe its
-   scalar copy. BLS generation, restoration and signing also wipe the caller-backed,
-   stack-allocated storage of the Nethermind `SecretKey`.
+   restoration, and both signing paths dispose the temporary NBitcoin `ECPrivKey` on exit
+   to wipe its scalar copy. During ordinary and recoverable signing, NBitcoin.Secp256k1
+   4.0.0 can leave private key bytes in managed hash buffers whose cleanup belongs to the
+   backend. The temporary key object's disposal clears its own scalar copy. BLS generation,
+   restoration and signing also wipe the caller-backed, stack-allocated storage of the
+   Nethermind `SecretKey`.
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.
@@ -963,6 +966,10 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   stability test).
 - [ ] Every `Generate`/`FromPrivateKey` key type round-trips and its backing store zeroes on
   dispose (all 8 key types).
+- [ ] Every direct acquisition of an NBitcoin `ECPrivKey` in the production assembly
+  has a compiled cleanup scope that disposes the acquired key. A test fixture verifies
+  that the pinned backend clears its key object's scalar on disposal. Backend-owned
+  signing hash buffers require separate verification.
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).
 
 ### FR-19 — Public EC point decompression (1.3.0, issue #19)

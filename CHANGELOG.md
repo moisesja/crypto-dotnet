@@ -22,8 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
-- secp256k1 key generation, restoration and signing now dispose the temporary backend
-  private key on exit, clearing its copy of the private scalar. (#38)
+- secp256k1 key generation, restoration and ordinary signing now dispose the temporary
+  backend private key on exit, clearing its copy of the private scalar. Recoverable signing
+  already uses the same cleanup. NBitcoin.Secp256k1 4.0.0 can still leave private key bytes
+  in its own managed hash buffers after ordinary and recoverable signing. (#38, #101)
 
 ### Internal
 
