@@ -716,9 +716,8 @@ public class BbsEmptyShapesTests
             ("Sign", () => Bbs.Sign(key.PrivateKey, Messages(), Header)),
             ("Verify", () => Bbs.Verify(key.PublicKey, signature, Messages(), Header)),
             ("DeriveProof messages", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), NothingRevealed, PresentationHeader, Header)),
-            // The indices are read first and checked against the CLAIMED message count: whatever
-            // tracks repeats must not be sized from that claim.
-            ("DeriveProof messages, with indices", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), [5, 2_000_000_000, 7], PresentationHeader, Header)),
+            // Derivation checks these ascending indices against the claimed count before reading a message.
+            ("DeriveProof messages, with indices", () => Bbs.DeriveProof(key.PublicKey, signature, Messages(), [5, 7, 2_000_000_000], PresentationHeader, Header)),
             ("DeriveProof revealedIndices", () => Bbs.DeriveProof(key.PublicKey, signature, NoMessages, Indices(), PresentationHeader, Header)),
             ("VerifyProof revealedMessages", () => Bbs.VerifyProof(key.PublicKey, proof, Messages(), NothingRevealed, PresentationHeader, Header)),
             ("VerifyProof revealedIndices", () => Bbs.VerifyProof(key.PublicKey, proof, NoMessages, Indices(), PresentationHeader, Header)),
@@ -893,17 +892,14 @@ public class BbsEmptyShapesTests
         indices.ElementReads.Should().Be(badAt + 1, "nothing after the bad index is read");
         messages.ElementReads.Should().Be(0,
             "a bad index is reported before any message is read, so before the null first message");
-        // Once one index has passed, repeats are tracked with a flag per message (Many bytes, as
-        // DeriveProof always allocated); a first index that is bad allocates no flags at all.
-        var flags = badAt > 0 ? Many : 0;
-        allocated.Should().BeLessThan(flags + RejectionAllocationCeiling);
+        allocated.Should().BeLessThan(RejectionAllocationCeiling);
     }
 
     [Fact]
     public void DeriveProof_WithValidIndices_ThenReportsTheNullMessage_AtItsFirstRead()
     {
         using var key = KeyGen.Generate(KeyType.Bls12381G2);
-        int[] indexValues = [2, 0, 1];
+        int[] indexValues = [0, 1, 2];
         var messageValues = ManyMessagesWithANullAt(0);
         var placeholder = new byte[80];
         Rejection(() => Bbs.DeriveProof(
@@ -917,22 +913,18 @@ public class BbsEmptyShapesTests
         thrown.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("messages");
         indices.ElementReads.Should().Be(3);
         messages.ElementReads.Should().Be(1);
-        allocated.Should().BeLessThan(Many + RejectionAllocationCeiling, "a flag per message, and no snapshot of them");
+        allocated.Should().BeLessThan(RejectionAllocationCeiling);
     }
 
-    // Repeats are tracked with one flag per message up to 1,048,576 messages and with a sorted
-    // set above that (so nothing large is sized from a message count that is still only a
-    // claim). Neither detection nor acceptance may depend on which. The message lists here claim
-    // their Count and refuse to deliver: the indices are read and checked first, so a repeat is
-    // reported without a message being read, and accepted indices show as the list's own refusal.
-    private const int FlagThreshold = 1024 * 1024;
+    // Exercise both sides of the old flag-array threshold and the largest list count.
+    private const int FormerFlagThreshold = 1024 * 1024;
 
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
-    [InlineData(FlagThreshold - 1)]
-    [InlineData(FlagThreshold)]
-    [InlineData(FlagThreshold + 1)]
+    [InlineData(FormerFlagThreshold - 1)]
+    [InlineData(FormerFlagThreshold)]
+    [InlineData(FormerFlagThreshold + 1)]
     [InlineData(2_000_000_000)]
     [InlineData(int.MaxValue)]
     public void DeriveProof_DetectsARepeatedIndex_AtEveryMessageCount(int messageCount)
@@ -941,7 +933,7 @@ public class BbsEmptyShapesTests
         ScriptedList<byte[]> Claiming() => new([messageCount], _ => throw new InvalidOperationException("not read"), []);
         var last = messageCount - 1;
         var placeholder = new byte[80];
-        int[] repeating = [last, 0, last];
+        int[] repeating = [last, last];
         Rejection(() => Bbs.DeriveProof(key.PublicKey, placeholder, Claiming(), repeating, PresentationHeader, Header));
         var messages = Claiming();
 
@@ -949,50 +941,68 @@ public class BbsEmptyShapesTests
             () => Bbs.DeriveProof(key.PublicKey, placeholder, messages, repeating, PresentationHeader, Header));
 
         thrown.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("revealedIndices");
-        thrown!.Message.Should().Contain($"index {last} is duplicated");
         messages.ElementReads.Should().Be(0);
-        // One flag per claimed message up to the threshold; above it nothing is sized from the
-        // claim, only a set of the three indices delivered.
-        var flags = messageCount <= FlagThreshold ? messageCount : 0;
-        allocated.Should().BeLessThan(flags + RejectionAllocationCeiling);
+        allocated.Should().BeLessThan(RejectionAllocationCeiling);
     }
 
     [Theory]
     [InlineData(5)]
-    [InlineData(FlagThreshold - 1)]
-    [InlineData(FlagThreshold)]
-    [InlineData(FlagThreshold + 1)]
+    [InlineData(FormerFlagThreshold - 1)]
+    [InlineData(FormerFlagThreshold)]
+    [InlineData(FormerFlagThreshold + 1)]
     [InlineData(int.MaxValue)]
-    public void DeriveProof_AcceptsDistinctIndices_AtEveryMessageCount(int messageCount)
+    public void DeriveProof_AcceptsAscendingIndices_AtEveryMessageCount(int messageCount)
     {
         using var key = KeyGen.Generate(KeyType.Bls12381G2);
         var refusal = new InvalidOperationException("the messages are read only once the indices have passed");
         var messages = new ScriptedList<byte[]>([messageCount], _ => throw refusal, []);
-        var indices = new CountingList<int>([messageCount - 1, 0, messageCount / 2, 1, messageCount - 2]);
+        var indices = new CountingList<int>([0, 1, messageCount / 2, messageCount - 2, messageCount - 1]);
 
         var (thrown, _) = Rejection(
             () => Bbs.DeriveProof(key.PublicKey, new byte[80], messages, indices, PresentationHeader, Header));
 
-        thrown.Should().BeSameAs(refusal, "all five indices are distinct and in range");
+        thrown.Should().BeSameAs(refusal, "all five indices are ascending and in range");
         indices.ElementReads.Should().Be(5);
         messages.ElementReads.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(new[] { 2, 0 }, 2)]
+    [InlineData(new[] { 3, 0, 1 }, 2)]
+    [InlineData(new[] { 0, 3, 1 }, 3)]
+    public void DeriveProof_NonAscendingIndices_StopsAtTheFirstDescent(int[] indices, int reads)
+    {
+        using var key = KeyGen.Generate(KeyType.Bls12381G2);
+        var messages = MessagesOf(4).ToArray();
+        var signature = Bbs.Sign(key.PrivateKey, messages, Header);
+        var observedMessages = new ScriptedList<byte[]>([messages.Length], i => messages[i], messages);
+        var observedIndices = new ScriptedList<int>([indices.Length], i => indices[i], indices);
+
+        Action derive = () => Bbs.DeriveProof(
+            key.PublicKey, signature, observedMessages, observedIndices, PresentationHeader, Header);
+
+        derive.Should().ThrowExactly<ArgumentException>().WithParameterName("revealedIndices");
+        observedIndices.CountReads.Should().Be(1);
+        observedIndices.ElementReads.Should().Be(reads);
+        observedIndices.Enumerations.Should().Be(0);
+        observedMessages.CountReads.Should().Be(1);
+        observedMessages.ElementReads.Should().Be(0);
+        observedMessages.Enumerations.Should().Be(0);
+    }
+
     [Fact]
-    public void DeriveProof_AcceptsIndicesInAnyOrder_AndTheProofVerifies()
+    public void DeriveProof_AscendingIndices_ProducesAProofThatVerifies()
     {
         using var key = KeyGen.Generate(KeyType.Bls12381G2);
         var messages = MessagesOf(40);
         var signature = Bbs.Sign(key.PrivateKey, messages, Header);
-        int[] revealed = [39, 0, 20, 17, 16, 15, 1];
+        int[] revealed = [0, 1, 15, 16, 17, 20, 39];
 
         var proof = Bbs.DeriveProof(key.PublicKey, signature, messages, revealed, PresentationHeader, Header);
 
         proof.Should().HaveCount(ProofFloor + ScalarSize * (40 - revealed.Length));
-        // Proof verification wants the disclosed messages in index order.
-        var ascending = revealed.Order().ToArray();
         Bbs.VerifyProof(
-                key.PublicKey, proof, ascending.Select(i => messages[i]).ToList(), ascending, PresentationHeader, Header)
+                key.PublicKey, proof, revealed.Select(i => messages[i]).ToList(), revealed, PresentationHeader, Header)
             .Should().BeTrue();
     }
 

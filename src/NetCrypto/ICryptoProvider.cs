@@ -221,9 +221,9 @@ public interface IBbsCryptoProvider
     /// <param name="signature">The 80-byte BBS signature over <paramref name="messages"/>.</param>
     /// <param name="messages">The full ordered set of signed messages; empty if none were signed.</param>
     /// <param name="revealedIndices">
-    /// Indices of the messages to disclose; must be distinct and in range. May be empty, over
-    /// zero or more messages: the proof then discloses no message. See <see cref="VerifyProof"/>
-    /// for what such a proof does and does not show.
+    /// Indices of the messages to disclose, in strictly ascending order and in range
+    /// (draft-10 §3.5.3). May be empty over zero or more messages. See <see cref="VerifyProof"/>
+    /// for the guarantees of a proof that discloses no message.
     /// </param>
     /// <param name="presentationHeader">
     /// The BBS presentation header (<c>ph</c>) — chosen by the holder at derive time, typically the
@@ -236,6 +236,12 @@ public interface IBbsCryptoProvider
     /// committed by the derived proof, so <see cref="VerifyProof"/> fails unless the same value is
     /// supplied there. Defaults to empty.
     /// </param>
+    /// <exception cref="ArgumentException">
+    /// An index in <paramref name="revealedIndices"/> repeats or follows a greater index.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// An index in <paramref name="revealedIndices"/> falls outside <paramref name="messages"/>.
+    /// </exception>
     byte[] DeriveProof(
         ReadOnlySpan<byte> publicKey,
         byte[] signature,

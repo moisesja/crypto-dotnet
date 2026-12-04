@@ -38,6 +38,12 @@ implementation: [`@digitalbazaar/bbs-signatures`](https://github.com/digitalbaza
    alterations. A host without the native BBS library **fails** this step; it does not pass with
    nothing checked. `npm run check:vectors` skips this step.
 
+The check also exercises a descending disclosure pair and an unsorted triple
+(issue #49). The pinned second implementation accepts both inputs at generation.
+Those proofs fail verification with the supplied order and with the sorted order.
+Proofs derived with ascending indices verify when presented with the same
+ascending indices and matching messages.
+
 `generate` (`npm run generate`) runs step 1 and rewrites the vector file. Signatures are
 deterministic and come out the same; proofs are randomized, so every `proofRevealingNothing`
 value changes. Commit the regenerated file only together with a passing `npm test`.
