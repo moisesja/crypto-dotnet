@@ -221,12 +221,12 @@ public class BbsVerifyProofWorkBoundTests
     public void BesideAnOversizedProof_ANullRevealedMessage_IsStillAnArgumentFault()
     {
         // The bound is checked after the lists are read, so a null message is still reported, not
-        // folded into "does not verify". (The name is "messages" as before; #43.)
+        // folded into "does not verify".
         var p = Derive(3, [0, 2]);
         var act = () => Limited(1).VerifyProof(
             p.PublicKey, p.Proof, [p.RevealedMessages[0], null!], p.RevealedIndices, PresentationHeader, Header);
 
-        act.Should().Throw<ArgumentException>().WithParameterName("messages");
+        act.Should().Throw<ArgumentException>().WithParameterName("revealedMessages");
     }
 
     [Fact]

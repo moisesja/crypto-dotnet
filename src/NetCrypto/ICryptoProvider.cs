@@ -312,6 +312,9 @@ public interface IBbsCryptoProvider
     /// The BBS signature <c>header</c> bound at <see cref="Sign"/>/<see cref="DeriveProof"/> time.
     /// Verification fails if it differs from the header committed by the proof. Defaults to empty.
     /// </param>
+    /// <exception cref="ArgumentException">
+    /// An element of <paramref name="revealedMessages"/> is null.
+    /// </exception>
     bool VerifyProof(
         ReadOnlySpan<byte> publicKey,
         byte[] proof,

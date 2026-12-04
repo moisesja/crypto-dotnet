@@ -117,7 +117,7 @@ public class BbsVerifyProofIndexOrderTests
 
         var act = () => _bbs.VerifyProof(s.PublicKey, proof, [s.Messages[2], null!], [2, 0], PresentationHeader, Header);
 
-        act.Should().Throw<ArgumentException>().WithParameterName("messages");
+        act.Should().Throw<ArgumentException>().WithParameterName("revealedMessages");
     }
 
     private sealed class CountingList(int[] items) : IReadOnlyList<int>

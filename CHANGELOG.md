@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cover consumer registration precedence for every `AddNetCrypto()` provider interface (#40).
 
+### Fixed
+
+- BBS `VerifyProof` now reports a null element in the disclosed messages as
+  `ArgumentException` naming `revealedMessages`. (#43)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security
