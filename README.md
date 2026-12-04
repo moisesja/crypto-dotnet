@@ -19,6 +19,7 @@ dotnet add package NetCrypto
 > last release and is empty on a tagged release. Semantic versioning applies — additive changes
 > bump the minor version, breaking changes the major; any pre-GA `1.0.0-preview.*` packages are
 > superseded. See [CHANGELOG.md](CHANGELOG.md) for the release history and the current version.
+> See [SECURITY.md](SECURITY.md) for security updates and private vulnerability reporting.
 
 Target framework: **net10.0**. Depends on [`NetCid`](https://www.nuget.org/packages/NetCid)
 for multibase/multicodec encoding.
