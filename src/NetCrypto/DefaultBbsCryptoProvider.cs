@@ -189,12 +189,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// Reads <paramref name="count"/> messages, each once by index, rejecting a <c>null</c>
     /// message at the read that finds it.
     /// </summary>
-    /// <remarks>
-    /// The fault names <c>messages</c> for every caller, as the encoder's own check always has —
-    /// including <see cref="VerifyProof"/>, whose parameter is <c>revealedMessages</c>. That
-    /// naming is tracked separately (issue #43) and is deliberately left as it was here.
-    /// </remarks>
-    private static byte[][] ReadMessages(IReadOnlyList<byte[]> messages, int count)
+    private static byte[][] ReadMessages(IReadOnlyList<byte[]> messages, int count, string paramName)
     {
         if (count == 0)
             return [];
@@ -204,7 +199,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         {
             var message = messages[i];
             if (message is null)
-                throw new ArgumentException($"Message at index {i} is null.", nameof(messages));
+                throw new ArgumentException($"Message at index {i} is null.", paramName);
             Append(ref snapshot, i, count, message);
         }
 
@@ -345,7 +340,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
             throw new CryptographicException("Failed to derive BBS+ public key from secret key.");
 
         var encodedMessages = ZkryptiumNative.EncodeMessages(
-            ReadMessages(messages, ReadCount(messages, nameof(messages))));
+            ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages)));
         Span<byte> signature = stackalloc byte[SignatureSize];
 
         rc = ZkryptiumNative.bbs_sign(
@@ -373,7 +368,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
             return false;
 
         var encodedMessages = ZkryptiumNative.EncodeMessages(
-            ReadMessages(messages, ReadCount(messages, nameof(messages))));
+            ReadMessages(messages, ReadCount(messages, nameof(messages)), nameof(messages)));
 
         var rc = ZkryptiumNative.bbs_verify(
             publicKey,
@@ -417,7 +412,7 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         var messageCount = ReadCount(messages, nameof(messages));
         var disclosed = ReadIndices(
             revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)), messageCount);
-        var signedMessages = ReadMessages(messages, messageCount);
+        var signedMessages = ReadMessages(messages, messageCount, nameof(messages));
 
         var encodedMessages = ZkryptiumNative.EncodeMessages(signedMessages);
         var encodedIndices = ZkryptiumNative.EncodeIndices(disclosed);
@@ -465,7 +460,8 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
         // Messages first, then indices, as before: a null message is still reported whatever the
         // indices are. Indices that are not strictly ascending make the proof one that does not
         // verify (see ReadAscendingIndices); the native library is not called.
-        var messages = ReadMessages(revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)));
+        var messages = ReadMessages(
+            revealedMessages, ReadCount(revealedMessages, nameof(revealedMessages)), nameof(revealedMessages));
         var indices = ReadAscendingIndices(revealedIndices, ReadCount(revealedIndices, nameof(revealedIndices)));
         if (indices is null || messages.Length != indices.Length)
             return false;

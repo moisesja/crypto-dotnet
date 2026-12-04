@@ -859,9 +859,9 @@ public class BbsEmptyShapesTests
 
         var (thrown, allocated) = Rejection(() => call(messages));
 
-        // The type only: which parameter VerifyProof names for a null revealed message is #43.
-        thrown.Should().BeOfType<ArgumentException>();
-        thrown!.Message.Should().Contain($"index {nullAt}");
+        var exception = thrown.Should().BeOfType<ArgumentException>().Which;
+        exception.ParamName.Should().Be(operation == "VerifyProof" ? "revealedMessages" : "messages");
+        exception.Message.Should().Contain($"index {nullAt}");
         messages.ElementReads.Should().Be(nullAt + 1, "nothing after the null element is read");
         allocated.Should().BeLessThan(RejectionAllocationCeiling);
     }
