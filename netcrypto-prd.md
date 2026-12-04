@@ -1366,6 +1366,10 @@ Definition of done = every checkbox in this document checked, plus: README writt
 
 **Per-release hygiene.** Before describing a version as published, verify its remote tag and its exact package on NuGet. Every tagged release additionally: promotes `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` (an API published to NuGet is by definition shipped — leaving it "unshipped" erases the baseline's ability to distinguish frozen surface from surface added since the last release), bumps `NetCryptoVersion` in `Directory.Build.props`, and closes the CHANGELOG's `[Unreleased]` section into a dated version heading with its compare link. SemVer classification follows the documented contract: restoring promised behavior for inputs already outside that contract is a patch; adding backward-compatible functionality is minor; breaking documented valid callers is major.
 
+For `1.10.0`, the maintainer approved the breaking BBS derivation change as a
+one-release exception to align proof derivation with the strictly ascending
+disclosure indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
+
 ---
 
 ## Appendix — Concept-to-FR traceability
