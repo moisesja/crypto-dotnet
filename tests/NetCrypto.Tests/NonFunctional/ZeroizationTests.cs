@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using FluentAssertions;
+using NBitcoin.Secp256k1;
 
 namespace NetCrypto.Tests.NonFunctional;
 
@@ -21,6 +22,45 @@ public class ZeroizationTests
         var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance);
         field.Should().NotBeNull();
         return (byte[])field!.GetValue(pair)!;
+    }
+
+    // Check the compiled lifetime in production without instrumenting private key creation.
+    [Theory]
+    [InlineData(typeof(DefaultKeyGenerator), nameof(DefaultKeyGenerator.CreateSecp256k1FromCandidates), "TryCreate")]
+    [InlineData(typeof(DefaultKeyGenerator), "RestoreSecp256k1", "CreatePubKey")]
+    [InlineData(typeof(DefaultCryptoProvider), "SignSecp256k1", "HashData")]
+    public void Secp256k1PrivateKey_IsDisposedInFinally(Type owner, string name, string firstProtectedCall)
+    {
+        var method = owner.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var dispose = instructions.Should().ContainSingle(i =>
+            i.Member != null && i.Member.Name == nameof(IDisposable.Dispose) &&
+            (i.Member.DeclaringType == typeof(ECPrivKey) || i.Member.DeclaringType == typeof(IDisposable)),
+            "the temporary ECPrivKey needs deterministic disposal").Subject;
+        var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(c =>
+            c.Flags == ExceptionHandlingClauseOptions.Finally &&
+            dispose.Offset >= c.HandlerOffset && dispose.Offset < c.HandlerOffset + c.HandlerLength,
+            "the key must be disposed even if using it throws").Subject;
+
+        var firstCall = instructions.Single(i => i.Member?.Name == firstProtectedCall);
+        var lastCall = instructions.Single(i => owner == typeof(DefaultKeyGenerator)
+            ? i.Member is ConstructorInfo && i.Member.DeclaringType == typeof(KeyPair)
+            : i.Member?.Name == nameof(Span<byte>.ToArray));
+        firstCall.Offset.Should().BeGreaterThanOrEqualTo(cleanup.TryOffset);
+        lastCall.Offset.Should().BeLessThan(cleanup.TryOffset + cleanup.TryLength);
+    }
+
+    [Fact]
+    public void Secp256k1BackendDispose_ClearsItsScalar()
+    {
+        Span<byte> scalar = stackalloc byte[32];
+        scalar.Clear();
+        scalar[^1] = 1;
+        using var key = ECPrivKey.Create(scalar);
+        key.sec.IsZero.Should().BeFalse();
+        key.Dispose();
+        key.sec.IsZero.Should().BeTrue();
+        scalar[^1].Should().Be(1, "disposal only clears the copy in the backend key");
     }
 
     // The pinned backend's parameterless SecretKey constructor allocates its own byte[32].

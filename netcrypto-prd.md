@@ -907,8 +907,10 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
    sign/ECDH and generator restore paths), secp256k1 stack buffers, the BLS IKM and `ToBendian()`
-   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. BLS generation, restoration
-   and signing also wipe the caller-backed, stack-allocated storage of the Nethermind `SecretKey`.
+   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. secp256k1 generation,
+   restoration and signing dispose the temporary NBitcoin `ECPrivKey` on exit to wipe its
+   scalar copy. BLS generation, restoration and signing also wipe the caller-backed,
+   stack-allocated storage of the Nethermind `SecretKey`.
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.
