@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
+  schedule. Releases require the same Rust dependency audit and promote NuGet
+  audit warnings to errors during packaging. (#53)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security
