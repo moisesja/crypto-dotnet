@@ -46,7 +46,7 @@ follow-up on this issue. The review-only PR remains the external record.
 - The separate fixture observes the owned scalar becoming zero after
   disposal. The assembly test checks the emitted cleanup instructions and
   scope. The remaining backend-owned hash buffers need separate cleanup
-  evidence. A draft tracking issue is ready for the maintainer.
+  evidence. Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - All eight isolated Release controls failed at the intended assertions.
   These remove cleanup from each of the four paths, add an uncovered
   direct acquisition, dispose a clone, move hashing before the protected
@@ -85,8 +85,8 @@ follow-up on this issue. The review-only PR remains the external record.
   sites and check calls between acquisition and the cleanup scope.
 - [x] Record the complete-key cleanup gap in both signing paths and add an
   unchecked FR-18 criterion for backend buffer cleanup.
-- [ ] Link the pending tracking issue from FR-18, its unchecked criterion, the
-  changelog, and the pull request evidence when the issue is filed.
+- [x] Link the published tracking issue from FR-18, its unchecked criterion,
+  and the changelog. Prepare the same link for the pull request evidence.
 - [x] Verify the inventory and scope assertions with isolated controls in
   Release and Debug and rerun the applicable tests.
 
@@ -108,7 +108,7 @@ follow-up on this issue. The review-only PR remains the external record.
 - The current release pin is 4.0.0. The external review also reported the
   same retention with 4.0.1 and 4.0.5. The release notes and FR-18 refer to
   successful ordinary and recoverable operations. Backend buffer cleanup
-  remains an unchecked criterion pending the separately tracked fix.
+  remains an unchecked criterion and is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - Final macOS ARM64 Release builds completed with warnings as errors. The
   native-present run passed 2,082 managed and 21 external-store tests.
   The native-absent run passed 1,668 managed and 21 external-store tests.

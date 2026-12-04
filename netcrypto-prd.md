@@ -939,8 +939,9 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    to wipe the scalar it owns. The pinned NBitcoin.Secp256k1 4.0.0 leaves two complete
    copies of the private key in uncleared backend-owned managed hash buffers after every
    successful ordinary or recoverable signing operation. The external review also observed
-   this in 4.0.1 and 4.0.5. BLS generation, restoration and signing also wipe the
-   caller-backed, stack-allocated storage of the Nethermind `SecretKey`.
+   this in 4.0.1 and 4.0.5. Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
+   BLS generation, restoration and signing also wipe the caller-backed, stack-allocated
+   storage of the Nethermind `SecretKey`.
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.
@@ -970,7 +971,7 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   has a compiled cleanup scope that disposes the acquired key. A test fixture verifies
   that the pinned backend clears its key object's scalar on disposal.
 - [ ] Ordinary and recoverable secp256k1 signing wipe private key material from
-  backend-owned buffers on return and exception.
+  backend-owned buffers on return and exception. Tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).
 
 ### FR-19 — Public EC point decompression (1.3.0, issue #19)
