@@ -500,9 +500,15 @@ precisely so that it can — but must never reuse one of these for different obs
     raised over **caller-supplied key material** (an off-curve or low-order peer point) is a
     parameter fault, not `Unavailable`; on a path whose only caller input is opaque bytes the same
     exception really is a backend failure. A cancellation claim is honored only when the caller's
-    token was actually cancelled, and an argument fault from a provider is re-blamed on the caller
-    only when it names an input the store forwarded. The legacy `IKeyStore` members keep their
-    documented BCL exceptions unchanged.
+    token was actually cancelled. The reference store attributes a provider argument fault to
+    the request when it names `data` for `SignAsync` or `publicKey` for
+    `DeriveSharedSecretAsync`. For `SignBbsAsync`, the store validates message and header shape
+    before delegation, and provider argument faults are backend failures. All three operations
+    report provider faults naming `privateKey` and provider-thrown `KeyStoreException` as
+    `Unavailable`, preserving the exact exception (including its error code and retry hint)
+    as `InnerException`. The store's own pre-provider check of a malformed legacy pair still
+    reports `ArgumentException(request)`. The legacy `IKeyStore` members keep their documented
+    BCL exceptions unchanged.
 
 **Integrity obligations the FR-7b gates added** (each is NFR-6 applied to this surface; all four
 were found by the adversarial pass or the NFR-3 sweep against a first implementation that looked
