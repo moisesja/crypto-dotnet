@@ -24,8 +24,9 @@ implementation: [`@digitalbazaar/bbs-signatures`](https://github.com/digitalbaza
 
 1. **Qualifies the second implementation against the draft's published bytes.** It must derive
    the §8.4.1 public key, reproduce the §8.4.4.1 and §8.4.4.2 signature bytes, and verify the
-   published proofs of §8.4.5.1, §8.4.5.2 and §8.4.5.3. Otherwise it is not an implementation of
-   the same wire format and nothing after this step means anything.
+   published proofs of §8.4.5.1, §8.4.5.2 and §8.4.5.3. It uses the same
+   [published fixtures](../../tests/NetCrypto.Tests/Crypto/Vectors/bbs-draft10-sha256.json) as the
+   .NET tests. Qualification must pass before the interoperability checks run.
 2. **Checks the committed vector file**,
    `tests/NetCrypto.Tests/Crypto/Vectors/bbs-empty-shapes.json`: each pinned signature is what
    the second implementation signs for those inputs, each pinned proof verifies, and each is

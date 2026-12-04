@@ -290,6 +290,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
 - [ ] Keygen fixture test: deterministic IKM from draft-irtf-cfrg-bbs-signatures-10 BLS12-381-SHA-256 test fixtures produces the fixture's expected SK/PK through the FFI (proves the wrapped zkryptium build matches draft-10; cite the fixture used in the test).
+- [ ] **Published signing and proof fixtures (issue #44).** For BLS12-381-SHA-256, public `Sign` reproduces the exact draft-10 §8.4.4.1–2 signatures, `Verify` accepts those signatures, and `VerifyProof` accepts the draft-10 §8.4.5.1–3 proof bytes with their disclosed messages, indices and headers. Both verifiers reject each fixture after a one-byte change. The API tests and `tools/bbs-cross-check` share the published octets in `tests/NetCrypto.Tests/Crypto/Vectors/bbs-draft10-sha256.json`.
 - [ ] Size invariants asserted: SK 32, PK 96, signature 80 bytes.
 - [ ] **Proof buffer sizing.** `DeriveProof` sizes its managed output buffer from an **upper bound derived from the total message count**, not a hand-derived formula, and takes the true length from the FFI's written-back `proof_out_len`. A formula transcribed from a comment is not acceptable: the BLS12-381-SHA-256 proof is `272 + 32·undisclosed`, and an earlier `144 + 32·(undisclosed+1)` under a 512-byte floor stayed green for small reveals while throwing `CryptographicException` at ≥8 undisclosed messages. Sizing off an upper bound is also robust to spec and library drift.
 - [ ] **Large-end regression.** A test at the *large* end of the parameter space — ≥10 messages revealing 1 — proves the buffer holds. Happy-path small cases (3 messages, reveal 2) cannot detect a shortfall masked by a floor.
@@ -916,8 +917,10 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
    sign/ECDH and generator restore paths), secp256k1 stack buffers, the BLS IKM and `ToBendian()`
-   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. BLS generation, restoration
-   and signing also wipe the caller-backed, stack-allocated storage of the Nethermind `SecretKey`.
+   scalar copies, and `JwkConverter.ToPrivateJwk`'s transient clone. secp256k1 generation,
+   restoration and signing dispose the temporary NBitcoin `ECPrivKey` on exit to wipe its
+   scalar copy. BLS generation, restoration and signing also wipe the caller-backed,
+   stack-allocated storage of the Nethermind `SecretKey`.
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.

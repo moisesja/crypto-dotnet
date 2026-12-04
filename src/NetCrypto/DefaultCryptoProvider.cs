@@ -437,8 +437,10 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
         // and would otherwise throw IndexOutOfRangeException on bad input (NFR-3).
         if (privateKey.Length != 32)
             throw new ArgumentException("secp256k1 private key must be 32 bytes.", nameof(privateKey));
-        if (!ECPrivKey.TryCreate(privateKey, out var privKey) || privKey is null)
+        if (!ECPrivKey.TryCreate(privateKey, out var parsedKey) || parsedKey is null)
             throw new ArgumentException("Invalid secp256k1 private key.", nameof(privateKey));
+
+        using var privKey = parsedKey;
 
         // secp256k1 ECDSA expects a 32-byte message hash
         Span<byte> hash = stackalloc byte[32];

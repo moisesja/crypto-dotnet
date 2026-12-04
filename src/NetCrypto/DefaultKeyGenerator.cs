@@ -361,6 +361,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
     internal static KeyPair CreateSecp256k1FromCandidates(Span<byte> candidates)
     {
         Span<byte> privateKeyBytes = stackalloc byte[Secp256k1ScalarSize];
+        ECPrivKey? privKey = null;
         try
         {
             if (candidates.Length != Secp256k1ScalarCandidates * Secp256k1ScalarSize)
@@ -368,7 +369,6 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
                     $"Expected {Secp256k1ScalarCandidates} candidates of {Secp256k1ScalarSize} bytes, got {candidates.Length} bytes.",
                     nameof(candidates));
 
-            ECPrivKey? privKey = null;
             for (var offset = 0; privKey is null && offset < candidates.Length; offset += Secp256k1ScalarSize)
                 ECPrivKey.TryCreate(candidates.Slice(offset, Secp256k1ScalarSize), out privKey);
 
@@ -390,6 +390,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         {
             candidates.Clear();
             privateKeyBytes.Clear();
+            privKey?.Dispose();
         }
     }
 
@@ -399,8 +400,10 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         // and would otherwise throw IndexOutOfRangeException on bad input (NFR-3).
         if (privateKey.Length != 32)
             throw new ArgumentException("secp256k1 private key must be 32 bytes.", nameof(privateKey));
-        if (!ECPrivKey.TryCreate(privateKey, out var privKey) || privKey is null)
+        if (!ECPrivKey.TryCreate(privateKey, out var parsedKey) || parsedKey is null)
             throw new ArgumentException("Invalid secp256k1 private key.", nameof(privateKey));
+
+        using var privKey = parsedKey;
         var pubKey = privKey.CreatePubKey();
 
         var publicKeyBytes = new byte[33];
