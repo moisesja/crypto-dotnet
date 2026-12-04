@@ -1,0 +1,29 @@
+# FR-20 / FR-21 — audit the exact Cargo.lock used for native builds.
+name: Rust dependency audit
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/zkryptium-ffi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked --no-default-features
+
+      - name: Audit the native lockfile
+        run: cargo audit --file Cargo.lock --deny warnings

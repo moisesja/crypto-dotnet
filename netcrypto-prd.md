@@ -1275,7 +1275,15 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
 
 Matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`. Steps per leg: install Rust (pinned toolchain version, committed in `rust-toolchain.toml`); `cargo build --release` for the **host** target; copy the binary to the test output's native path; `dotnet build -warnaserror`; `dotnet test`.
 
+The separate `rust-audit.yml` workflow audits the committed
+`native/zkryptium-ffi/Cargo.lock` with a pinned `cargo-audit` on every push and
+pull request and weekly. Each run refreshes RustSec data and fails on every
+vulnerability or warning without a documented exception. Each ignored advisory,
+if one is needed, has a reachability note in the crate's `.cargo/audit.toml`.
+
 **Acceptance criteria:**
+- [ ] The Rust audit succeeds on the current lockfile and fails on the pre-#51
+  lockfile in branch workflow runs.
 - [ ] All three legs green, including BBS tests (proving the FFI works on all three OS families).
 - [ ] All eleven `samples/` projects are built and executed in each leg; each exits 0 (FR-17).
 - [ ] A fourth leg runs `dotnet test` **without** building the native library, filtered to exclude BBS-required tests but **including** the FR-5 unavailability tests — proving supported BBS-absent mode (concept decision 8). The same leg runs the BBS sample, which must exit 0 via its unavailable-mode path.
@@ -1283,6 +1291,10 @@ Matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`. Steps per leg: instal
 ### FR-21 — `release.yml` (on tag `v*`)
 
 Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog has an empty `[Unreleased]` section followed by dated release notes for the version, and `PublicAPI.Unshipped.txt` contains no API entries. Change lists and category headings belong inside release sections. HTML comments and link references do not count as notes.
+
+The release workflow calls the FR-20 Rust audit before building native artifacts.
+The package step runs `dotnet pack -warnaserror` so that NuGet audit warnings
+during the release restore fail the package step.
 
 Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross` or an arm64 runner); `osx-arm64` and `osx-x64` on a macOS runner (`x86_64-apple-darwin` target added); `win-x64` natively on windows. Artifacts are assembled into `src/NetCrypto/runtimes/{rid}/native/` with the exact filenames .NET probes for (`libzkryptium_ffi.dylib` / `libzkryptium_ffi.so` / `zkryptium_ffi.dll`); then `dotnet pack`; SHA-256 checksums of all five binaries and the `.nupkg` are published as release assets; push to NuGet gated on all prior jobs.
 
