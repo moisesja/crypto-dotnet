@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Tests
+### Internal
 
 - Cover consumer registration precedence for every `AddNetCrypto()` provider interface (#40).
 
