@@ -518,15 +518,9 @@ precisely so that it can — but must never reuse one of these for different obs
     raised over **caller-supplied key material** (an off-curve or low-order peer point) is a
     parameter fault, not `Unavailable`; on a path whose only caller input is opaque bytes the same
     exception really is a backend failure. A cancellation claim is honored only when the caller's
-    token was actually cancelled. The reference store attributes a provider argument fault to
-    the request when it names `data` for `SignAsync` or `publicKey` for
-    `DeriveSharedSecretAsync`. For `SignBbsAsync`, the store validates message and header shape
-    before delegation, and provider argument faults are backend failures. All three operations
-    report provider faults naming `privateKey` and provider-thrown `KeyStoreException` as
-    `Unavailable`, preserving the exact exception (including its error code and retry hint)
-    as `InnerException`. The store's own pre-provider check of a malformed legacy pair still
-    reports `ArgumentException(request)`. The legacy `IKeyStore` members keep their documented
-    BCL exceptions unchanged.
+    token was actually cancelled. `Unavailable` may describe a permanent failure. Apply retry
+    policy to the outer error code and retry hint. Treat the inner exception as diagnostic only.
+    The legacy `IKeyStore` members keep their documented BCL exceptions unchanged.
 
 **Integrity obligations the FR-7b gates added** (each is NFR-6 applied to this surface; all four
 were found by the adversarial pass or the NFR-3 sweep against a first implementation that looked
@@ -592,6 +586,17 @@ receipt durability testable at all — over separate dictionaries both claims ar
 taxonomy it produces `Unsupported`, `IdempotencyConflict`, and `Unavailable`; it never produces
 `AccessDenied`, `Throttled`, or `OutcomeUnknown`, because it has no remote call to be denied,
 throttled, or lost and its commit is a single locked write.
+
+For request-based signing, BBS signing, and key agreement, the reference store reports
+stored-key length failures, provider argument faults naming `privateKey`, and provider-thrown
+`KeyStoreException` instances as `KeyStoreException(Unavailable)` with the original as
+`InnerException` and a null outer `RetryAfter`. Signing data, BBS messages, and BBS headers
+are bounded by the store before delegation. Provider argument faults naming these inputs also
+surface as `Unavailable`. A provider argument fault naming the agreement peer (`publicKey`)
+surfaces as `ArgumentException(request)`. The reference store currently applies that same
+classification to any provider `CryptographicException` during agreement, since providers also
+use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
+internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
 
 **Boundary — what this deliberately does not add:** no export operation anywhere; no KDF and no
 protocol semantics (`DeriveSharedSecretAsync` still returns raw Z; BBS keeps its draft-pinned
@@ -1289,8 +1294,9 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    signing path. Each wrapper wipes the copy on return or exception. Providers are trusted with the secret's
    contents. Before copying or invoking a provider, all three wrappers require the raw private-key
    length for the declared type (P-384: 48 bytes, P-521: 66 bytes, every other supported type: 32).
-   For a supported operation, a length mismatch raises `ArgumentException(request)` on request-based overloads and
-   `ArgumentException(privateKey)` on alias-based operations and direct `KeyPairSigner.SignAsync`.
+   For a supported operation, a length mismatch raises `KeyStoreException(Unavailable)` on
+   request-based overloads and `ArgumentException(privateKey)` on alias-based operations
+   and direct `KeyPairSigner.SignAsync`.
    This applies to custom providers as well. On a malformed legacy pair, an unsupported signing
    or agreement algorithm keeps its operation-specific diagnostic. The temporary buffer has a fixed
    capacity of 66 bytes; the provider receives only the validated key length.

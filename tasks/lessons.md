@@ -810,3 +810,22 @@ the observed versions and buffer residue from tests of individual object
 disposal.
 
 See [the verification gate](../AGENTS.md) and [the external re-review](https://github.com/moisesja/crypto-dotnet/pull/101#pullrequestreview-6190931087).
+
+## L39 — A fix pushed to a review-only pull request does not reach `main`
+
+PR #99 closed #46 while its first criterion was unmet: a wrong-length stored key was still
+reported as the caller's invalid request. The external review on #104 found it, which is [[L34]] a
+second time. The follow-up commit fixed the code and was pushed to #104's own head branch. #104
+exists only to show a diff; its base is `review/external-issue-46-base`, so merging it would have
+updated that branch and left `main` unchanged. The hosted checks ran against the same stale base.
+
+The re-review then reported this as "`81fa1f4` is not on `main`, and this PR cannot put it there".
+The owner could not tell from that sentence what was wrong or what to do. A verdict has to say, in
+plain words, where the code is, where it needs to be, and the one action that gets it there.
+
+A fix for a review finding goes on a `fix/` branch cut from current `main` and into a pull request
+whose base is `main`, as #109 did for #103. Merging onto a moved `main` can also duplicate a
+changelog heading without a conflict, so read the merged `[Unreleased]` section before pushing.
+
+→ See [Task Management](../AGENTS.md) (Branch First) and
+[the re-review](https://github.com/moisesja/crypto-dotnet/pull/104#pullrequestreview-6204367455).
