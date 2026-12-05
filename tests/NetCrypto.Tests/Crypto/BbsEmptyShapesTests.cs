@@ -22,8 +22,9 @@ namespace NetCrypto.Tests.Crypto;
 /// <para>
 /// <b>What these tests can and cannot show about the vectors.</b> Signing is deterministic, so
 /// a pinned signature is checkable: the tool re-signs with the second implementation and
-/// compares bytes, and <see cref="Sign_ProducesThePinnedSignature"/> compares
-/// NetCrypto's. A proof is randomized, so nothing can show from its bytes who made it: the tests
+/// compares bytes. NetCrypto's signatures are checked here for zero messages and by
+/// <see cref="BbsDraft10VectorTests"/> for one and ten messages. A proof is randomized,
+/// so nothing can show from its bytes who made it: the tests
 /// show that NetCrypto verifies the pinned proofs, the tool shows that the second implementation
 /// verifies them too, and that it <em>produced</em> them rests on the file's provenance record.
 /// To see it again rather than trust it, run the tool's <c>generate</c> (which rewrites every
@@ -118,10 +119,20 @@ public class BbsEmptyShapesTests
     }
 
     [Theory]
+    [InlineData(OneMessage, "8.4.4.1")]
+    [InlineData(TenMessages, "8.4.4.2")]
+    public void TheSharedSignatures_MatchTheDraftBytesAndInputs(string caseName, string section)
+    {
+        var vectors = Vectors.Value;
+        var vector = vectors.Cases[caseName];
+
+        BbsDraft10VectorTests.AssertMatchesPublishedSignature(
+            section, vectors.SecretKey, vectors.PublicKey, vector.Messages, vector.Header, vector.Signature);
+    }
+
+    [Theory]
     [InlineData(ZeroMessagesWithHeaders)]
     [InlineData(ZeroMessagesNothingElse)]
-    [InlineData(OneMessage)]
-    [InlineData(TenMessages)]
     public void Sign_ProducesThePinnedSignature(string caseName)
     {
         var vectors = Vectors.Value;
@@ -136,9 +147,7 @@ public class BbsEmptyShapesTests
     [Theory]
     [InlineData(ZeroMessagesWithHeaders)]
     [InlineData(ZeroMessagesNothingElse)]
-    [InlineData(OneMessage)]
-    [InlineData(TenMessages)]
-    public void Verify_AcceptsThePinnedSignature_AndNothingNearIt(string caseName)
+    public void Verify_AcceptsThePinnedZeroMessageSignature_AndRejectsAlteredSignature(string caseName)
     {
         var vectors = Vectors.Value;
         var vector = vectors.Cases[caseName];
@@ -146,14 +155,26 @@ public class BbsEmptyShapesTests
         Bbs.Verify(vectors.PublicKey, vector.Signature, vector.Messages, vector.Header)
             .Should().BeTrue();
 
-        Bbs.Verify(vectors.PublicKey, vector.Signature, [.. vector.Messages, Array.Empty<byte>()], vector.Header)
-            .Should().BeFalse("one more message, even an empty one, is a different signed list");
-        Bbs.Verify(vectors.PublicKey, vector.Signature, vector.Messages, [.. vector.Header, (byte)0x01])
-            .Should().BeFalse("the header is bound into the signature");
         var altered = (byte[])vector.Signature.Clone();
         altered[^1] ^= 0x01;
         Bbs.Verify(vectors.PublicKey, altered, vector.Messages, vector.Header)
             .Should().BeFalse("an altered signature does not verify");
+    }
+
+    [Theory]
+    [InlineData(ZeroMessagesWithHeaders)]
+    [InlineData(ZeroMessagesNothingElse)]
+    [InlineData(OneMessage)]
+    [InlineData(TenMessages)]
+    public void Verify_RejectsAnExtraEmptyMessageOrADifferentHeader(string caseName)
+    {
+        var vectors = Vectors.Value;
+        var vector = vectors.Cases[caseName];
+
+        Bbs.Verify(vectors.PublicKey, vector.Signature, [.. vector.Messages, Array.Empty<byte>()], vector.Header)
+            .Should().BeFalse("one more message, even an empty one, is a different signed list");
+        Bbs.Verify(vectors.PublicKey, vector.Signature, vector.Messages, [.. vector.Header, (byte)0x01])
+            .Should().BeFalse("the header is bound into the signature");
     }
 
     [Theory]
