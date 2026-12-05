@@ -24,12 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BBS `VerifyProof` now reports a null element in the disclosed messages as
   `ArgumentException` naming `revealedMessages`. (#43)
 
-### Fixed
+### Changed
 
-- `CapableInMemoryKeyStore` now reports injected provider failures naming the stored private
-  key, as well as provider-thrown `KeyStoreException` instances, as `Unavailable` during
-  request-based signing, BBS signing and key agreement. The original exception remains
-  available for diagnosis. (#46)
+- `CapableInMemoryKeyStore` reports an unusable stored private key as
+  `KeyStoreException(Unavailable)` during request-based signing, BBS signing, and key
+  agreement. This replaces `ArgumentException` naming `request` when the store rejects
+  the key's length or a provider, including the default cryptographic provider, reports
+  an argument fault naming `privateKey`. Provider argument faults naming signing `data`
+  receive the same treatment. A provider-thrown `KeyStoreException` is wrapped in a new
+  `Unavailable` exception whose `RetryAfter` is null. The original exception is retained
+  for diagnosis. An unusable stored key requires repair or replacement. (#46, #104)
 
 ## [1.9.1] - 2026-12-03
 

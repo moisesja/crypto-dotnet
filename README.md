@@ -128,9 +128,8 @@ If you are writing a backend adapter, these fourteen rules are the contract — 
     `IdempotencyConflict`, `AccessDenied`, `Throttled`, `Unavailable`, `OutcomeUnknown`) plus
     `RetryAfter` where the backend gives one, and let no vendor SDK exception type escape. Keep
     argument faults as parameter-named `ArgumentException` — a caller's own mistake must not be
-    retried as a backend condition. For request-based signing, BBS signing and key agreement,
-    `CapableInMemoryKeyStore` wraps an injected provider's `KeyStoreException` and its stored
-    private-key argument faults as `Unavailable`, preserving the original as the inner exception.
+    retried as a backend condition. Use the outer `Error` and `RetryAfter` for retry policy.
+    `Unavailable` can represent a permanent condition, such as an unusable stored key.
 
 The last four are integrity obligations rather than shape rules. Each was found by an
 adversarial pass against an implementation that already looked correct, so none of them is
@@ -152,6 +151,11 @@ optional (PRD FR-7b, obligations 11-14):
     callback would otherwise walk straight through your backend lock. Refuse same-thread
     re-entry. The same applies to your `KeyMaterialReader<T>`: do not call back into the material
     you are reading (NetCrypto refuses a nested `Consume` for you).
+
+For request-based signing, BBS signing, and key agreement, `CapableInMemoryKeyStore`
+reports stored-key length failures, provider argument faults naming `privateKey`, and
+provider-thrown `KeyStoreException` instances as `Unavailable`. The outer exception
+has no retry hint. Its inner exception is for diagnosis.
 
 ### Algorithm identifiers
 

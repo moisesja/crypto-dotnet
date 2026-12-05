@@ -35,8 +35,9 @@ public enum KeyStoreError
     Throttled,
 
     /// <summary>
-    /// The backend is temporarily unreachable or failed internally. Retryable; consider
-    /// failover. A read operation is always safe to retry.
+    /// The backend could not complete the operation, for example during an outage or when
+    /// stored key material is unusable. Consider bounded retry or failover for known transient
+    /// failures. An unusable stored key requires repair or replacement.
     /// </summary>
     Unavailable,
 
@@ -66,14 +67,9 @@ public enum KeyStoreError
 /// <see cref="ICapableKeyStore"/> changes no existing behavior.
 /// </para>
 /// <para>
-/// A failure originating inside a provider retains the original as
-/// <see cref="Exception.InnerException"/>. The reference <see cref="CapableInMemoryKeyStore"/>
-/// reports an injected provider's own <see cref="KeyStoreException"/> as
-/// <see cref="KeyStoreError.Unavailable"/> for request-based signing, BBS signing, and key
-/// agreement. Provider error codes and retry hints remain on the inner exception. A provider
-/// argument fault is attributed to the request when it identifies the operation's caller input
-/// parameter for signing data or the peer public key. BBS message and header shape are checked
-/// by the store before delegation.
+/// No backend exception type escapes a capable-store member. A wrapped exception is retained
+/// as <see cref="Exception.InnerException"/> for diagnosis. Use the outer
+/// <see cref="Error"/> and <see cref="RetryAfter"/> for error handling and retry policy.
 /// </para>
 /// </remarks>
 public sealed class KeyStoreException : Exception
@@ -127,8 +123,8 @@ public sealed class KeyStoreException : Exception
     /// <summary>
     /// How long the backend asked the caller to wait before retrying, when it communicated a
     /// delay; otherwise <c>null</c>. Populated for <see cref="KeyStoreError.Throttled"/> and
-    /// sometimes <see cref="KeyStoreError.Unavailable"/>. A <c>null</c> value means the backend
-    /// said nothing, not that retrying is immediately safe.
+    /// sometimes <see cref="KeyStoreError.Unavailable"/>. A <c>null</c> value indicates that the
+    /// store supplied no retry delay.
     /// </summary>
     public TimeSpan? RetryAfter { get; }
 }
