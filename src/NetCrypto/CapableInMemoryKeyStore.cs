@@ -39,9 +39,17 @@ namespace NetCrypto;
 /// For signing and key agreement, each injected provider receives a temporary copy of the private key. The
 /// store wipes that copy on success or failure and keeps the stored key isolated from writes.
 /// Provider-backed signing (including BBS) and agreement require the raw key length: 48 bytes
-/// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different length raises
-/// <see cref="ArgumentException"/> before the provider is invoked. The exception names <c>request</c>
-/// on request-based overloads and <c>privateKey</c> on the alias-based overloads.
+/// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different
+/// length is rejected before provider invocation. The request-based overloads report
+/// <see cref="KeyStoreError.Unavailable"/>. The alias-based overloads throw
+/// <see cref="ArgumentException"/> naming <c>privateKey</c>.
+/// </para>
+/// <para>
+/// Request-based signing, BBS signing, and agreement report provider argument faults naming
+/// <c>privateKey</c> and provider-thrown <see cref="KeyStoreException"/> instances as
+/// <see cref="KeyStoreError.Unavailable"/> with no outer retry hint. The original exception is
+/// retained for diagnosis. For agreement, a provider argument fault naming <c>publicKey</c>
+/// is reported as an argument fault on the request.
 /// </para>
 /// <para>
 /// <b>Threading.</b> Every operation takes the backend's single lock, so operations against one
@@ -424,11 +432,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
-                    privateKey => _cryptoProvider.Sign(spec.KeyType, privateKey, data, spec.Format)),
+                entry.KeyPair, KeyStoreOperation.Sign,
+                privateKey => _cryptoProvider.Sign(spec.KeyType, privateKey, data, spec.Format),
                 nameof(request),
                 "signing",
-                ct);
+                ct,
+                callerInputParameterName: null);
 
             var checkedSignature = CheckedResult(signature, ExpectedSignatureLength(spec), "signature");
             RequireSpeaksForTheAdvertisedKey(entry, spec, data, checkedSignature);
@@ -535,11 +544,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             RequireKeyMatchesAlgorithm(entry, spec);
 
             var signature = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.BbsSign,
-                    privateKey => bbs.Sign(privateKey, providerMessages, providerHeader)),
+                entry.KeyPair, KeyStoreOperation.BbsSign,
+                privateKey => bbs.Sign(privateKey, providerMessages, providerHeader),
                 nameof(request),
                 "BBS signing",
-                ct);
+                ct,
+                // The store validates the shape of the messages and header before forwarding them.
+                callerInputParameterName: null);
 
             var checkedSignature = CheckedResult(signature, BbsSignatureLength, "BBS signature");
 
@@ -597,11 +608,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             // The stored private scalar is read here but never returned: only the raw shared
             // secret Z leaves the store, mirroring SignAsync.
             var z = RouteToProvider(
-                () => entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
-                    privateKey => _cryptoProvider.DeriveSharedSecret(spec.KeyType, privateKey, peerPublicKey)),
+                entry.KeyPair, KeyStoreOperation.KeyAgreement,
+                privateKey => _cryptoProvider.DeriveSharedSecret(spec.KeyType, privateKey, peerPublicKey),
                 nameof(request),
                 "key agreement",
                 ct,
+                callerInputParameterName: "publicKey",
                 callerSuppliedKeyMaterial: true);
 
             return Task.FromResult(CheckedResult(z, ExpectedSharedSecretLength(spec), "shared secret"));
@@ -1089,33 +1101,33 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <summary>
-    /// Runs a provider call and converts anything it can throw into this surface's contract.
-    /// The injected <see cref="ICryptoProvider"/> / <see cref="IBbsCryptoProvider"/> is a trust
-    /// boundary (the Posture-1 swap seam), so no backend or platform exception type is allowed
-    /// through — the original is preserved as the inner exception for diagnosis.
+    /// Borrows an isolated private-key copy and translates failures around the injected provider
+    /// call. Translated exceptions retain the original as their inner exception.
     /// </summary>
-    /// <param name="operation">The provider call.</param>
+    /// <param name="keyPair">The key pair owned by the store.</param>
+    /// <param name="operation">The operation the provider performs using the key.</param>
+    /// <param name="use">Invokes the provider with the isolated private key.</param>
     /// <param name="paramName">The calling member's own parameter, for caller-attributable faults.</param>
     /// <param name="what">What was being attempted, for the message.</param>
     /// <param name="ct">The caller's token, so a cancellation claim can be checked against it.</param>
+    /// <param name="callerInputParameterName">
+    /// The provider parameter for a caller input whose rejection can be attributed to the request.
+    /// Use <see langword="null"/> when the store handles all caller argument checks.
+    /// </param>
     /// <param name="callerSuppliedKeyMaterial">
     /// Whether the operation forwards caller-supplied <em>key</em> material (a peer public key).
-    /// When it does, a <see cref="CryptographicException"/> from the provider means the caller's
-    /// bytes were bad — an off-curve point, a low-order point — and must surface as a
-    /// parameter-named <see cref="ArgumentException"/>, not as a retryable backend outage. When
-    /// it does not, the only caller input is opaque bytes that cannot be "invalid", so the same
-    /// exception really is a backend failure.
+    /// Agreement historically maps a provider <see cref="CryptographicException"/> to
+    /// <see cref="ArgumentException"/> to cover off-curve and low-order peer points.
+    /// Signing operations report this exception as a backend failure.
     /// </param>
     private byte[] RouteToProvider(
-        Func<byte[]> operation, string paramName, string what, CancellationToken ct, bool callerSuppliedKeyMaterial = false)
+        KeyPair keyPair, KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use,
+        string paramName, string what, CancellationToken ct, string? callerInputParameterName,
+        bool callerSuppliedKeyMaterial = false)
     {
         try
         {
-            return operation();
-        }
-        catch (KeyStoreException)
-        {
-            throw;
+            return keyPair.WithProviderKey(operation, use);
         }
         // Only honor a cancellation claim the caller actually made: a provider inventing one
         // would otherwise report a rollback that never happened ("cancellation never lies").
@@ -1127,27 +1139,22 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         {
             throw;
         }
-        catch (ArgumentException ex) when (ex.ParamName is "publicKey" or "data" or "privateKey")
+        catch (ArgumentException ex) when (callerInputParameterName is not null
+            && ex.ParamName == callerInputParameterName)
         {
-            // The provider named one of the inputs this store forwarded, so the fault is the
-            // caller's — report it against the caller's own parameter. An argument fault naming
-            // anything else is a provider-internal bug and falls through to Unavailable, rather
-            // than pointing the operator at the wrong side of the boundary.
             throw new ArgumentException(
                 $"The request is invalid for the stored key's algorithm ({what}).", paramName, ex);
         }
         catch (CryptographicException ex) when (callerSuppliedKeyMaterial)
         {
-            // NFR-3: CryptographicException must not double as the catch-all for malformed
-            // input. Here it is worse than a leak — Unavailable tells the caller to retry bytes
-            // that will never work, and shows up as a backend outage in monitoring.
+            // Agreement providers may use this exception for an unusable peer point.
             throw new ArgumentException(
                 $"The supplied key material is invalid for the stored key's algorithm ({what}).", paramName, ex);
         }
         catch (Exception ex)
         {
             throw new KeyStoreException(
-                KeyStoreError.Unavailable, $"The cryptographic provider failed during {what}.", ex);
+                KeyStoreError.Unavailable, $"The key store could not complete {what}.", ex);
         }
     }
 
