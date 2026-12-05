@@ -73,7 +73,7 @@ public class CapableKeyStoreHardeningTests
     [InlineData(31)]
     [InlineData(33)]
     [Trait("Category", "NativeFFI")]
-    public async Task InvalidLegacyBbsKey_IsRejectedBeforeCallingProvider(int length)
+    public async Task WrongLengthStoredBbsKey_IsUnavailableBeforeCallingProvider(int length)
     {
         using var backend = new InMemoryKeyStoreBackend();
         var provider = new HostileBbsProvider();
@@ -87,7 +87,9 @@ public class CapableKeyStoreHardeningTests
             KeyStoreAlgorithms.BbsBls12381Sha256, [], ReadOnlyMemory<byte>.Empty);
 
         var act = () => store.SignBbsAsync(request);
-        (await act.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
+        var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("privateKey");
         provider.SignCalls.Should().Be(0);
     }
 
@@ -137,7 +139,12 @@ public class CapableKeyStoreHardeningTests
             KeyStoreAlgorithms.Ed25519, Payload));
 
         (await direct.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("privateKey");
-        (await byRequest.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
+        var thrown = (await byRequest.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("privateKey");
+
+        var legacy = () => store.SignAsync("k", Payload);
+        await legacy.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
         provider.SignCalls.Should().Be(0);
     }
 
