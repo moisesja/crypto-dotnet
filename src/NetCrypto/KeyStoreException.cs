@@ -37,7 +37,8 @@ public enum KeyStoreError
     /// <summary>
     /// The backend could not complete the operation, for example during an outage or when
     /// stored key material is unusable. Consider bounded retry or failover for known transient
-    /// failures. An unusable stored key requires repair or replacement.
+    /// failures. An unusable stored key requires repair or replacement. A read operation is
+    /// always safe to retry.
     /// </summary>
     Unavailable,
 
@@ -123,8 +124,8 @@ public sealed class KeyStoreException : Exception
     /// <summary>
     /// How long the backend asked the caller to wait before retrying, when it communicated a
     /// delay; otherwise <c>null</c>. Populated for <see cref="KeyStoreError.Throttled"/> and
-    /// sometimes <see cref="KeyStoreError.Unavailable"/>. A <c>null</c> value indicates that the
-    /// store supplied no retry delay.
+    /// sometimes <see cref="KeyStoreError.Unavailable"/>. A <c>null</c> value means the
+    /// store supplied no retry delay, not that retrying is immediately safe.
     /// </summary>
     public TimeSpan? RetryAfter { get; }
 }

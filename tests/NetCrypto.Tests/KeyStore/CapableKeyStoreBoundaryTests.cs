@@ -154,7 +154,7 @@ public class CapableKeyStoreBoundaryTests
     {
         Bls, MissingLibrary, IndexOutOfRange, NullReference, Format, Overflow, InvalidOperation,
         UnnamedArgument, PrivateKey, AccessDenied, Throttled, IdempotencyConflict, Unavailable,
-        Unsupported, OutcomeUnknown, Data, PublicKey, Messages, Header, Cryptographic,
+        Unsupported, OutcomeUnknown, ObjectDisposed, Data, PublicKey, Messages, Header, Cryptographic,
     }
 
     public static TheoryData<ProviderFailure> BackendFailures() => new()
@@ -174,6 +174,8 @@ public class CapableKeyStoreBoundaryTests
         ProviderFailure.Unavailable,
         ProviderFailure.Unsupported,
         ProviderFailure.OutcomeUnknown,
+        // The store is alive in these tests, so a disposal claim is the provider's own failure.
+        ProviderFailure.ObjectDisposed,
     };
 
     private static Exception CreateProviderException(ProviderFailure failure) => failure switch
@@ -194,6 +196,7 @@ public class CapableKeyStoreBoundaryTests
         ProviderFailure.Unavailable => new KeyStoreException(KeyStoreError.Unavailable, "provider unavailable"),
         ProviderFailure.Unsupported => new KeyStoreException(KeyStoreError.Unsupported, "provider unsupported"),
         ProviderFailure.OutcomeUnknown => new KeyStoreException(KeyStoreError.OutcomeUnknown, "provider outcome unknown"),
+        ProviderFailure.ObjectDisposed => new ObjectDisposedException("provider resource"),
         ProviderFailure.Data => new ArgumentException("provider rejected signing data", "data"),
         ProviderFailure.PublicKey => new ArgumentException("provider rejected public key", "publicKey"),
         ProviderFailure.Messages => new ArgumentException("provider rejected messages", "messages"),
@@ -375,17 +378,22 @@ public class CapableKeyStoreBoundaryTests
     }
 
     [Theory]
-    [InlineData(KeyType.P256, "es256-p1363", 32)]
-    [InlineData(KeyType.P384, "es384-p1363", 48)]
-    [InlineData(KeyType.Secp256k1, "es256k", 32)]
-    [InlineData(KeyType.Bls12381G1, "bls12381g1-basic", 32)]
-    public async Task OutOfRangeStoredSigningKey_IsUnavailable(KeyType keyType, string algorithm, int privateKeyLength)
+    [InlineData(KeyType.P256, "es256-p1363", 32, byte.MaxValue)]
+    [InlineData(KeyType.P384, "es384-p1363", 48, byte.MaxValue)]
+    [InlineData(KeyType.Secp256k1, "es256k", 32, byte.MaxValue)]
+    [InlineData(KeyType.Bls12381G1, "bls12381g1-basic", 32, byte.MaxValue)]
+    [InlineData(KeyType.P256, "es256-p1363", 32, byte.MinValue)]
+    [InlineData(KeyType.P384, "es384-p1363", 48, byte.MinValue)]
+    [InlineData(KeyType.Secp256k1, "es256k", 32, byte.MinValue)]
+    [InlineData(KeyType.Bls12381G1, "bls12381g1-basic", 32, byte.MinValue)]
+    public async Task OutOfRangeStoredSigningKey_IsUnavailable(
+        KeyType keyType, string algorithm, int privateKeyLength, byte fill)
     {
         using var store = CapableStoreTestSupport.NewStore();
         using var valid = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
         var info = await store.ImportAsync("k", new KeyPair
         {
-            KeyType = keyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength),
+            KeyType = keyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength, fill),
         });
 
         var act = () => store.SignAsync(new KeySignRequest(
@@ -397,15 +405,18 @@ public class CapableKeyStoreBoundaryTests
     }
 
     [Theory]
-    [InlineData(KeyType.P256, "ecdh-p256", 32)]
-    [InlineData(KeyType.P521, "ecdh-p521", 66)]
-    public async Task OutOfRangeStoredAgreementKey_IsUnavailable(KeyType keyType, string algorithm, int privateKeyLength)
+    [InlineData(KeyType.P256, "ecdh-p256", 32, byte.MaxValue)]
+    [InlineData(KeyType.P521, "ecdh-p521", 66, byte.MaxValue)]
+    [InlineData(KeyType.P256, "ecdh-p256", 32, byte.MinValue)]
+    [InlineData(KeyType.P521, "ecdh-p521", 66, byte.MinValue)]
+    public async Task OutOfRangeStoredAgreementKey_IsUnavailable(
+        KeyType keyType, string algorithm, int privateKeyLength, byte fill)
     {
         using var store = CapableStoreTestSupport.NewStore();
         using var peer = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
         var info = await store.ImportAsync("k", new KeyPair
         {
-            KeyType = keyType, PublicKey = peer.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength),
+            KeyType = keyType, PublicKey = peer.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength, fill),
         });
 
         var act = () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(
@@ -416,15 +427,17 @@ public class CapableKeyStoreBoundaryTests
         thrown.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("privateKey");
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "NativeFFI")]
-    public async Task OutOfRangeStoredBbsKey_IsUnavailable()
+    [InlineData(byte.MaxValue)]
+    [InlineData(byte.MinValue)]
+    public async Task OutOfRangeStoredBbsKey_IsUnavailable(byte fill)
     {
         using var store = CapableStoreTestSupport.NewBbsStore();
         using var valid = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
         var info = await store.ImportAsync("k", new KeyPair
         {
-            KeyType = valid.KeyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(32),
+            KeyType = valid.KeyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(32, fill),
         });
 
         var act = () => store.SignBbsAsync(new KeyBbsSignRequest(
@@ -432,13 +445,15 @@ public class CapableKeyStoreBoundaryTests
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
-        thrown.InnerException.Should().BeOfType<CryptographicException>();
+        // The provider's own rejection is kept for diagnosis. Its type is not asserted: #47 changes it.
+        thrown.InnerException.Should().NotBeNull();
     }
 
-    private static byte[] OutOfRangeScalar(int length)
+    // All-zero is below every valid scalar range; all-0xFF is above every supported group order.
+    private static byte[] OutOfRangeScalar(int length, byte fill)
     {
         var scalar = new byte[length];
-        Array.Fill(scalar, byte.MaxValue);
+        Array.Fill(scalar, fill);
         return scalar;
     }
 
