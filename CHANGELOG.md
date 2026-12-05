@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 
 - Cover consumer registration precedence for every `AddNetCrypto()` provider interface (#40).
+- Pin published BBS draft-10 SHA-256 signatures and proofs through the public API. Coverage
+  includes the Appendix D.2 empty-header cases and six published verification failures. (#44, #103)
 
 ### Fixed
 

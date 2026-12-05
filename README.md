@@ -177,7 +177,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | Signatures | ECDSA secp256k1 (SHA-256 prehash, 64-byte compact; low-S signing, low/high-S verification) | NBitcoin.Secp256k1 | SEC 2 / RFC 8812 ES256K | round-trip + high-S interop |
 | Signatures | Recoverable secp256k1 over a caller-supplied digest | NBitcoin.Secp256k1 | SEC 2; raw recovery id (no EVM `v`-encoding) | EIP-155 example vector |
 | Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs; public-key import per draft-10 §4.2.4.6 / `KeyValidate` | round-trip + parity; import accepts the draft-10 §8.4.1 public key, BP1, BP2 and §7.2.2 P1, and refuses the identity, off-curve, outside-the-subgroup and non-canonical encodings |
-| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.9 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | BLS12-381-SHA-256 KeyGen (§8.4.1), signatures (§8.4.4.1–2), and proof verification (§8.4.5.1–3) against [published bytes](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-10.html#section-8.4); zero-message and nothing-revealed shapes against a second implementation (the draft has no fixture for them — see [BBS shapes](#bbs-shapes)); forged proofs with identity points, built by a test forger pinned to §8.4.2, §8.4.3 and §8.4.5.3 (see [BBS verification](#bbs-verification)) |
+| Signatures | **BBS** (multi-message, selective disclosure) | zkryptium 0.9 via Rust FFI | **draft-irtf-cfrg-bbs-signatures-10 (pinned)** | BLS12-381-SHA-256 KeyGen (§8.4.1), signatures (§8.4.4.1–2) and proof verification (§8.4.5.1–3) against [published bytes](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-10.html#section-8.4). [Appendix D.2](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-10.html#appendix-D.2) adds empty-header cases and six signature verification failures. A second implementation covers zero-message and nothing-revealed cases ([BBS shapes](#bbs-shapes)). Identity-point proof rejection is tested with a forger pinned to §8.4.2, §8.4.3 and §8.4.5.3 ([BBS verification](#bbs-verification)). |
 | Key agreement | X25519 (+ HKDF-SHA256 convenience) | NSec | RFC 7748 / RFC 5869 | two-party equality |
 | Key agreement | Raw ECDH Z: X25519, P-256, P-384, P-521 | BCL | RFC 7518 §4.6 usage | two-party equality |
 | KDF | Concat KDF | managed | NIST SP 800-56A §5.8.1 | parity tests |
@@ -230,7 +230,7 @@ none.
 
 | Signed messages | Revealed | `Sign` / `Verify` | `DeriveProof` / `VerifyProof` | Checked against |
 |---|---|---|---|---|
-| one or more | one or more (or all) | ✅ 80-byte signature | ✅ proof of `272 + 32·hidden` bytes | round-trip and tamper tests |
+| one or more | one or more (or all) | ✅ 80-byte signature | ✅ proof of `272 + 32·hidden` bytes | published BLS12-381-SHA-256 bytes for signing and verification (§8.4.4, §8.4.5, Appendix D.2), plus proof derivation round-trips |
 | one or more | **none** | ✅ | ✅ proof of `272 + 32·L` bytes for `L` messages — the largest proof for that count | a second implementation, both directions |
 | **none** (header only) | none — there is nothing to reveal, and any index is out of range | ✅ 80-byte signature | ✅ 272-byte proof | a second implementation, both directions; signature bytes equal |
 
