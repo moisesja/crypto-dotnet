@@ -1277,9 +1277,30 @@ pull request and weekly. Each run refreshes RustSec data and fails on every
 vulnerability or warning without a documented exception. Each ignored advisory,
 if one is needed, has a reachability note in the crate's `.cargo/audit.toml`.
 
+The scanner's exit status is not the verdict. `cargo-audit` 0.23.0 exits 0 when
+its only finding is a RustSec notice, because `--deny warnings` does not cover
+notices. It also exits 0 when it cannot determine whether a dependency was
+yanked, and under `--json` it gives no sign of this when the crates.io index is
+unavailable. The gate, `.github/rust-audit-gate.py`, therefore runs the pinned
+scanner binary itself, not through cargo, whose aliases and configuration could
+replace or weaken it. It runs it from a directory the gate owns, with
+a configuration the gate writes. The only exception honored is an advisory ID
+under `[advisories] ignore` in the crate's `.cargo/audit.toml`. Any other
+setting in that file fails the audit. The gate fails on a scanner of another
+version, a non-zero exit status, or any scanner output on stderr. It also fails
+unless the JSON report shows the gate's settings and a loaded advisory database,
+with no vulnerability and no warning of any kind. It then checks every crates.io
+package against the crates.io index itself. It passes only when the index
+confirms that each package is not yanked. An unreachable or slow index, a
+missing crate or version, or a source other than crates.io fails the audit.
+
 **Acceptance criteria:**
 - [ ] The Rust audit succeeds on the current lockfile and fails on the pre-#51
   lockfile in branch workflow runs.
+- [ ] Each audit run first proves, with the pinned scanner and live RustSec data,
+  that the gate fails on a lockfile whose only finding is a notice, and on the
+  current lockfile when RustSec data is available but crates.io index data is not
+  (`.github/test_rust_audit_gate.py`).
 - [ ] All three legs green, including BBS tests (proving the FFI works on all three OS families).
 - [ ] All eleven `samples/` projects are built and executed in each leg; each exits 0 (FR-17).
 - [ ] A fourth leg runs `dotnet test` **without** building the native library, filtered to exclude BBS-required tests but **including** the FR-5 unavailability tests — proving supported BBS-absent mode (concept decision 8). The same leg runs the BBS sample, which must exit 0 via its unavailable-mode path.

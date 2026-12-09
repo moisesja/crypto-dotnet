@@ -759,3 +759,32 @@ The follow-up review found a separate gap in the allocation check. Rejecting a s
 key before the provider callback does not establish how much stack the caller allocated. The
 regression now checks the constant operand of the actual allocation, which can be verified without
 constructing a large key or crashing a test process.
+
+## L40 — A scanner's exit status is not the audit's verdict
+
+(Numbered after `main`'s L36–L39, which this review branch predates.)
+
+#53 put `cargo audit --deny warnings` in CI and the release and proved it with a passing current
+lockfile and a failing historical one. The external review on #105 found two ways the pinned
+scanner exits 0 on a result that is not clean: `--deny warnings` covers unmaintained, unsound and
+yanked warnings but not notices, and a failed yanked lookup is printed and skipped. Checking the
+fix turned up a third: under `--json`, an index that cannot be opened skips the whole yanked check
+with no output at all, even when the lockfile contains yanked crates.
+
+The #53 controls could not find any of this. The historical lockfile failed on a vulnerability
+and an unsound warning, which the scanner does deny, so the negative control was red for a reason
+that never touched the gaps. A flag called "deny warnings" read as covering every warning; the
+scanner's source said otherwise in four lines ([[L20]]).
+
+The first fix that comes to mind — switch to JSON and grep stderr for the lookup error — would have
+left the silent route open. A gate that looks for known failure messages fails open on the
+failures nobody wrote a message for. Requiring a definite answer for every package closes the
+whole class, and a negative control has to fail for the reason under test ([[L36]]).
+
+The owner decided this follow-up lands on #105's head branch, not on `main`, although the reviewer
+asked for `main` and [[L39]] explains why a review PR's head does not reach it. L39 says where the
+code must end up; the owner decides the route and when. State the landing gap in the report and
+do not re-litigate the target.
+
+→ Rule: [FR-20](../netcrypto-prd.md) (the scanner's exit status is not the verdict; every warning
+kind fails; yanked status needs positive confirmation).

@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
+- The Rust dependency audit now fails on RustSec notices and when it cannot
+  confirm that every crates.io dependency is not yanked. `cargo-audit` 0.23.0
+  exits 0 in both cases. The pinned scanner is tested against both cases on every
+  run. (#53)
+- The native lockfile moves `serde`, `serde_core` and `serde_derive` from
+  1.0.229, which crates.io yanked, to 1.0.230. (#53)
 
 ## [1.9.1] - 2026-12-03
 

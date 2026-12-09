@@ -1,4 +1,10 @@
 # FR-20 / FR-21 — audit the exact Cargo.lock used for native builds.
+#
+# cargo-audit alone exits 0 on a RustSec notice and on an incomplete yanked
+# check, so .github/rust-audit-gate.py reads its JSON report and checks yanked
+# status itself. The gate's own tests run first, including two against the
+# pinned scanner and live RustSec data, so a release is never gated by a check
+# that cannot fail.
 name: Rust dependency audit
 
 on:
@@ -14,16 +20,25 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: native/zkryptium-ffi
+    # The gate bounds each request, but a stalled step must not hold a release for hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Test the audit gate
+        run: python3 .github/test_rust_audit_gate.py
+
       - name: Install pinned cargo-audit
+        # The crate's rust-toolchain.toml selects the compiler.
+        working-directory: native/zkryptium-ffi
         run: cargo install cargo-audit --version 0.23.0 --locked --no-default-features
 
+      - name: Prove the gate fails on a notice and on missing registry data
+        env:
+          RUST_AUDIT_GATE_LIVE: '1'
+        run: python3 .github/test_rust_audit_gate.py -v LiveScannerTests
+
       - name: Audit the native lockfile
-        run: cargo audit --file Cargo.lock --deny warnings
+        run: python3 .github/rust-audit-gate.py native/zkryptium-ffi/Cargo.lock

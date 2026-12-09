@@ -125,20 +125,28 @@ The [Rust dependency audit](../../.github/workflows/rust-audit.yml) scans the
 committed `Cargo.lock` on every push and pull request and every Monday at
 06:23 UTC. The release workflow calls the same audit before building native
 artifacts. Each run refreshes the RustSec advisory database and fails on
-vulnerabilities or warnings. The project has no advisory exceptions. Any
-future exception belongs in this crate's `.cargo/audit.toml` with a comment
-explaining why the affected code is unreachable.
+vulnerabilities and on warnings of every kind, including notices. It also
+fails unless the crates.io index confirms that no dependency is yanked. The
+gate script, [`rust-audit-gate.py`](../../.github/rust-audit-gate.py), reads
+the scanner's JSON report and checks the index itself. `cargo-audit` alone
+exits 0 on a notice and when it cannot complete its yanked check. The project
+has no advisory exceptions. Any future exception belongs in this crate's
+`.cargo/audit.toml` under `[advisories] ignore`, with a comment explaining why
+the affected code is unreachable. The gate fails on any other setting in that
+file, such as a severity threshold or target filter.
 
-To run the same audit from this directory:
+To run the same audit from the repository root:
 
 ```bash
 cargo install cargo-audit --version 0.23.0 --locked --no-default-features   # once
-cargo audit --file Cargo.lock --deny warnings
+python3 .github/rust-audit-gate.py native/zkryptium-ffi/Cargo.lock
 ```
 
 The 2026-11-28 audit of the original 0.9.0 lock reported no advisories or
 warnings. On 2026-11-30 crates.io yanked its `sha2` 0.11.2 dependency.
-The 1.9.0 lock uses `sha2` 0.11.3. The older 0.6.1 lock carried RUSTSEC-2026-0387
+The 1.9.0 lock uses `sha2` 0.11.3. On 2026-12-08 the lock moved from
+`serde`, `serde_core` and `serde_derive` 1.0.229, which crates.io had yanked,
+to 1.0.230. The older 0.6.1 lock carried RUSTSEC-2026-0387
 (`crypto-bigint 0.5.5`, timing variability) and RUSTSEC-2026-0097
 (`rand 0.8.5`, unsound with a custom logger); neither crate version is in the
 tree any more.
