@@ -17,15 +17,12 @@ gate then checks each crates.io package's yanked status itself and passes it
 only on a definite "not yanked" answer from the index.
 """
 import argparse
-import http.client
 import json
 import re
 import shlex
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import tomllib
 import urllib.error
@@ -155,56 +152,47 @@ def index_path(name):
     return f"{name[:2]}/{name[2:4]}/{name}"
 
 
+# One index request, run in a child process so the deadline can end it wherever it waits:
+# name lookup, connect, TLS handshake, headers or body. Prints the status line, then the body.
+FETCH = r"""
+import http.client, sys, urllib.parse
+url, limit = sys.argv[1], int(sys.argv[2])
+parts = urllib.parse.urlsplit(url)
+kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+connection = kind(parts.hostname, parts.port)
+connection.request("GET", parts.path or "/", headers={"User-Agent": "rust-audit-gate"})
+response = connection.getresponse()
+body = response.read(limit + 1)
+if response.length and len(body) <= limit:  # stopped short of the declared length, not at the cap
+    raise http.client.IncompleteRead(body, response.length)
+sys.stdout.buffer.write(b"%d\n" % response.status + body)
+"""
+
+
 def fetch(url, timeout):
     """Return the body of a 200 response, or raise TimeoutError once `timeout` seconds have passed.
 
-    The deadline covers the whole request: connect, TLS handshake, status line, headers and body.
-    A socket timeout alone bounds only each read. At the deadline a watchdog shuts the request's
-    socket down, so the blocked call returns at once. The connection is closed before this
-    returns, so no request outlives its call and a retry never overlaps it. Redirects are not
-    followed, and HTTPS_PROXY is not consulted.
+    Each attempt runs in its own process, which is killed and reaped at the deadline. The deadline
+    therefore holds from the name lookup to the last body byte, and the attempt's connection is
+    gone before any retry. Redirects are not followed. HTTPS_PROXY is not consulted, so the index
+    must be reachable directly.
     """
-    parts = urllib.parse.urlsplit(url)
-    kind = {"https": http.client.HTTPSConnection, "http": http.client.HTTPConnection}.get(parts.scheme)
-    if kind is None:
-        raise Malformed(f"unsupported index URL scheme {parts.scheme!r}")
-    connection = kind(parts.hostname, parts.port, timeout=timeout)
-    expired = threading.Event()
-
-    def expire():
-        expired.set()
-        if connection.sock is not None:  # None until connected; the check after connect() covers that
-            try:
-                connection.sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-    watchdog = threading.Timer(timeout, expire)
-    watchdog.start()
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise Malformed(f"unsupported index URL scheme in {url}")
     try:
-        connection.connect()
-        if expired.is_set():
-            raise TimeoutError
-        connection.request("GET", parts.path or "/", headers={"User-Agent": "rust-audit-gate"})
-        response = connection.getresponse()
-        if response.status != 200:
-            raise urllib.error.HTTPError(url, response.status, "not 200", response.headers, None)
-        body = response.read(MAX_INDEX_BYTES + 1)
-        if len(body) > MAX_INDEX_BYTES:
-            raise Malformed(f"index file over {MAX_INDEX_BYTES} bytes")
-        if response.length:
-            raise http.client.IncompleteRead(body, response.length)
-        if expired.is_set():
-            raise TimeoutError  # the shutdown may have cut a body whose length was not declared
-        return body
-    except Exception:
-        if expired.is_set():
-            raise TimeoutError(f"no complete response within {timeout:g} s") from None
-        raise
-    finally:
-        watchdog.cancel()
-        watchdog.join()
-        connection.close()
+        result = subprocess.run([sys.executable, "-I", "-c", FETCH, url, str(MAX_INDEX_BYTES)],
+                                capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"no complete response within {timeout:g} s") from None
+    if result.returncode:
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        raise ConnectionError(lines[-1] if lines else f"request exited {result.returncode}")
+    status, _, body = result.stdout.partition(b"\n")
+    if status != b"200":
+        raise urllib.error.HTTPError(url, int(status) if status.isdigit() else 0, "not 200", None, None)
+    if len(body) > MAX_INDEX_BYTES:
+        raise Malformed(f"index file over {MAX_INDEX_BYTES} bytes")
+    return body
 
 
 def yank_status(index_url, name, version, timeout):
@@ -222,7 +210,7 @@ def yank_status(index_url, name, version, timeout):
                 return "unknown", f"{failure} from {url}"
         except Malformed as error:
             return "unknown", f"{error} from {url}"
-        except (OSError, http.client.HTTPException) as error:
+        except OSError as error:
             failure = str(getattr(error, "reason", error)) or type(error).__name__
     else:
         return "unknown", f"{failure} from {url} after {ATTEMPTS} attempts"

@@ -7,6 +7,7 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import gzip
+import importlib.util
 import json
 import os
 import shlex
@@ -420,13 +421,19 @@ class GateTests(unittest.TestCase):
         _, failures = self.gate(crate("serde", "1.0.230"))
         self.assertEqual(failures, [])
 
-    def test_slow_index_times_out(self):
-        self.index.serve("/se/rd/serde", (200, entries("serde", {"1.0.230": False}), {}, 0.05))
+    def test_slow_closing_body_times_out(self):
+        # A closing response hands its socket to the body read; the deadline must still end it.
+        # Reading the whole body takes about 20 s per attempt. The budget is 3 x 0.5 s plus 1.5 s backoff.
+        body = entries("serde", {"1.0.230": False}) + "\n" * 350
+        self.index.serve("/se/rd/serde", (200, body, {"Connection": "close"}, 0.05))
         started = time.monotonic()
         _, failures = self.gate(crate("serde", "1.0.230"), options=["--index-timeout", "0.5"])
+        elapsed = time.monotonic() - started
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("no complete response within 0.5 s", failures[0])
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertTrue(failures[0].endswith("after 3 attempts"), failures)
+        self.assertEqual((self.index.hits["/se/rd/serde"], self.index.peak["/se/rd/serde"]), (3, 1))
+        self.assertLess(elapsed, 8)
 
     def test_slow_headers_time_out(self):
         # Header bytes keep arriving, so no single read times out; the request as a whole must.
@@ -519,6 +526,29 @@ class GateTests(unittest.TestCase):
             "yanked serde 1.0.229",
             "yank-unknown personnummer 0.1.0: HTTP 404 from " + self.index.url + "pe/rs/personnummer",
         ])
+
+
+def load_gate():
+    spec = importlib.util.spec_from_file_location("rust_audit_gate", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
+class FetchTests(unittest.TestCase):
+    def test_deadline_holds_during_name_lookup(self):
+        # The lookup runs before any socket exists, so only ending the attempt's process can stop it.
+        gate = load_gate()
+        with tempfile.TemporaryDirectory() as temp:
+            pid_file = Path(temp) / "pid"
+            gate.FETCH = (f"import os, socket, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+                          "socket.getaddrinfo = lambda *args, **kwargs: time.sleep(60)\n" + gate.FETCH)
+            started = time.monotonic()
+            with self.assertRaisesRegex(TimeoutError, r"no complete response within 0\.5 s"):
+                gate.fetch("https://index.crates.io/se/rd/serde", 0.5)
+            self.assertLess(time.monotonic() - started, 3)
+            with self.assertRaises(ProcessLookupError):  # killed and reaped before fetch returned
+                os.kill(int(pid_file.read_text()), 0)
 
 
 @unittest.skipUnless(os.environ.get("RUST_AUDIT_GATE_LIVE") == "1",
