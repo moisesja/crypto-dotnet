@@ -23,22 +23,38 @@ against a budget of about 3 s, and its 30 s bound hid this.
 
 ## Plan
 
-- [ ] `fetch` runs `FETCH` in a child process with the deadline; remove the watchdog.
-- [ ] Tests:
+- [x] `fetch` runs `FETCH` in a child process with the deadline; remove the watchdog.
+- [x] Tests:
   - the slow-body test uses a `Connection: close` response long enough that reading all of it takes
     about 20 s per attempt. The bound becomes the 3-attempt budget plus slack, and at most 1
     request per package may be in flight;
   - a delayed-lookup test requires the deadline to hold, and the attempt's process to be gone
     when `fetch` returns;
   - the no-overlap regression stays.
-- [ ] README: the index must be reachable directly; `HTTPS_PROXY` is not used.
-- [ ] Verify:
+- [x] README: the index must be reachable directly; `HTTPS_PROXY` is not used.
+- [x] Verify:
   - the new and tightened tests fail against `9043cef`;
   - full unit and live suites;
   - the real index over HTTPS;
   - the historical lockfile control.
-- [ ] Lessons, hosted checks, commit, push, reply on #105.
+- [x] Lessons (L42).
+- [ ] Hosted checks, commit, push, reply on #105.
 
 ## Review
 
-(filled in at the end)
+- **Local suites:** 31 unit tests and 3 live tests pass. unittest reports "Ran 34", including 3 skips
+  without the live flag.
+- **Against `9043cef`:** the closing-body test takes 66.8 s against its 8 s bound. The old `fetch`
+  with a 5 s name lookup and a 0.5 s deadline returned after 5.1 s. In the new code the
+  delayed-lookup test ends within 3 s, and the attempt's process has been reaped.
+- **A bug found by the existing oversize test:** the child process reported a body over the cap as a
+  truncated read, which is retried, instead of "too large", which is not. It is fixed: the
+  truncation check applies only below the cap.
+- **Mutants, each killed:**
+  - removing the request timeout is killed by 4 tests, including the lookup and closing-body tests;
+  - reporting the cap as truncation, and removing the size check, are killed by the oversize test;
+  - removing the truncation check is killed by the truncated-body case.
+- **Real index over HTTPS:** PASS, 69 of 69. The historical `8e02808` control passes.
+- **Commit slip:** a syntax error in my edit script left the README note, the lesson and this file's
+  checkboxes out of `8e6bd0d`. The commit message said the README was updated. The follow-up commit
+  adds them. The gate and tests in `8e6bd0d` are complete.

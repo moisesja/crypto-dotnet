@@ -529,6 +529,7 @@ class GateTests(unittest.TestCase):
 
 
 def load_gate():
+    sys.dont_write_bytecode = True  # keep .github/ free of __pycache__
     spec = importlib.util.spec_from_file_location("rust_audit_gate", GATE)
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)

@@ -142,6 +142,10 @@ cargo install cargo-audit --version 0.23.0 --locked --no-default-features   # on
 python3 .github/rust-audit-gate.py native/zkryptium-ffi/Cargo.lock
 ```
 
+The gate needs direct HTTPS access to `https://index.crates.io/`. It does not use
+`HTTPS_PROXY` or other proxy settings. On a network that allows only proxied
+access, every package fails with "yanked status unknown" and the audit fails.
+
 The 2026-11-28 audit of the original 0.9.0 lock reported no advisories or
 warnings. On 2026-11-30 crates.io yanked its `sha2` 0.11.2 dependency.
 The 1.9.0 lock uses `sha2` 0.11.3. On 2026-12-08 the lock moved from

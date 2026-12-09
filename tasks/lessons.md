@@ -819,4 +819,11 @@ The same review found that my L41 fix to the outage control assumed every findin
 `scanner exited 1`. A notice comes with exit 0, and that exit 0 is why the gate exists. The control
 now expects exit 1 exactly for the kinds the scanner denies.
 
+The socket-shutdown fix itself had two gaps, which the fourth review found: there is no socket to
+shut down during name lookup and connect, and `http.client` clears `connection.sock` when a closing
+response takes the socket for its body. My slow-body test took 10 s against a 3 s budget, and passed
+because I had given it a 30 s bound. Cancel at the boundary that owns every resource, here a child
+process killed and reaped at the deadline. Set a timing bound close to the budget, so that the
+behavior being tested cannot pass within the slack.
+
 → See [[L40]], [[L41]].
