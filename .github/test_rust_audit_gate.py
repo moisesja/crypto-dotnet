@@ -80,7 +80,7 @@ def finding(advisory_id, name, version, kind=None):
 class SparseIndex(ThreadingHTTPServer):
     """Serves path -> [reply, ...]; the last reply repeats. Other paths get `default`.
 
-    A reply is (status, body) or (status, body, headers, seconds between body bytes)."""
+    A reply is (status, body[, headers[, seconds per body byte[, seconds per head byte]]])."""
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), IndexHandler)
@@ -100,18 +100,17 @@ class IndexHandler(BaseHTTPRequestHandler):
         self.server.hits[self.path] += 1
         replies = self.server.routes.get(self.path, [self.server.default])
         reply = replies[min(self.server.hits[self.path], len(replies)) - 1]
-        status, body, headers, trickle = (*reply, {}, 0)[:4] if len(reply) == 2 else (*reply, 0)[:4]
+        status, body, headers, body_delay, head_delay = (*reply, *({}, 0, 0)[len(reply) - 2:])
         data = body if isinstance(body, bytes) else body.encode()
-        self.send_response(status)
-        headers = {"Content-Length": str(len(data)), **headers}
-        for key, value in headers.items():
-            self.send_header(key, value)
-        self.end_headers()
+        head = "".join([f"HTTP/1.0 {status} Stand-in\r\n",
+                        *(f"{key}: {value}\r\n" for key, value in {"Content-Length": len(data), **headers}.items()),
+                        "\r\n"]).encode()
         try:
-            for start in range(0, len(data), 1 if trickle else len(data) or 1):
-                self.wfile.write(data[start:start + (1 if trickle else len(data))])
-                self.wfile.flush()
-                time.sleep(trickle)
+            for part, delay in ((head, head_delay), (data, body_delay)):
+                for piece in [part[i:i + 1] for i in range(len(part))] if delay else [part]:
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                    time.sleep(delay)
         except OSError:
             pass
 
@@ -413,6 +412,15 @@ class GateTests(unittest.TestCase):
         self.assertIn("no complete response within 0.5 s", failures[0])
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_slow_headers_time_out(self):
+        # Header bytes keep arriving, so no single read times out; the request as a whole must.
+        self.index.serve("/se/rd/serde", (200, entries("serde", {"1.0.230": False}), {"X-Pad": "a" * 1000}, 0, 0.02))
+        started = time.monotonic()
+        _, failures = self.gate(crate("serde", "1.0.230"), options=["--index-timeout", "0.5"])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("no complete response within 0.5 s", failures[0])
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_oversized_index_file_fails(self):
         self.index.serve("/se/rd/serde", (200, b" " * ((16 << 20) + 1) + entries("serde", {"1.0.230": False}).encode()))
         _, failures = self.gate(crate("serde", "1.0.230"))
@@ -504,12 +512,16 @@ class LiveScannerTests(unittest.TestCase):
 
     def test_registry_unavailable_fails_with_rustsec_data_present(self):
         # cargo-audit 0.23.0 prints each failed yanked lookup and exits 0 (PR #105 review).
+        # This control is about the registry: an advisory in the real lockfile, and the scanner's
+        # exit 1 that comes with it, belong to the production audit and must not fail it.
         self.index.default = (503, "")
         result, failures = run_gate(NATIVE_LOCKFILE, self.index.url)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         self.assertRegex(result.stdout, r"Advisory scan: [1-9]\d* advisories at [0-9a-f]{12};", output)
-        self.assertFalse([f for f in failures if f.startswith(("scanner ", "lockfile ", "audit.toml "))], output)
+        setup = ("scanner ", "lockfile ", "audit.toml ")
+        findings = [f for f in failures if not f.startswith(("yank-unknown ", *setup))]
+        self.assertEqual([f for f in failures if f.startswith(setup)], ["scanner exited 1"] if findings else [], output)
         packages = tomllib.loads(NATIVE_LOCKFILE.read_text())["package"]
         published = sorted(f"{p['name']} {p['version']}" for p in packages if p.get("source") == CRATES_IO)
         unknown = sorted(f.removeprefix("yank-unknown ").split(":")[0] for f in failures

@@ -788,3 +788,18 @@ do not re-litigate the target.
 
 → Rule: [FR-20](../netcrypto-prd.md) (the scanner's exit status is not the verdict; every warning
 kind fails; yanked status needs positive confirmation).
+
+## L41 — A control that reads the production input inherits the production result
+
+The #105 re-review found that the registry-outage control ran on the real lockfile and rejected
+`scanner exited 1`, the scanner's normal answer to a vulnerability. Fed the historical lockfile,
+the control failed although the registry check it exists to test worked. And because it ran as
+a step before the real audit, its failure skipped the audit: the run would have lost the
+real-index report on the day an advisory appeared. Assert only the claim the control is about,
+and run controls and the production check as independent jobs that the release needs together.
+
+The same review corrected my test count. unittest's "Ran 30 tests ... OK (skipped=2)" counts
+the skipped tests, and I reported 30 unit tests plus 2 live tests. Report the number that ran
+and passed, separately from the number skipped.
+
+→ [FR-20](../netcrypto-prd.md) acceptance criteria; see [[L40]].

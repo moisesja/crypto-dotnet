@@ -2,9 +2,10 @@
 #
 # cargo-audit alone exits 0 on a RustSec notice and on an incomplete yanked
 # check, so .github/rust-audit-gate.py reads its JSON report and checks yanked
-# status itself. The gate's own tests run first, including two against the
-# pinned scanner and live RustSec data, so a release is never gated by a check
-# that cannot fail.
+# status itself. Two independent jobs: `audit` gates the real lockfile, and
+# `gate-tests` proves the gate can fail, partly with the pinned scanner and
+# live RustSec data. A release needs both, and a failing control never hides
+# the real audit's report.
 name: Rust dependency audit
 
 on:
@@ -27,11 +28,26 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install pinned cargo-audit
+        # The crate's rust-toolchain.toml selects the compiler.
+        working-directory: native/zkryptium-ffi
+        run: cargo install cargo-audit --version 0.23.0 --locked --no-default-features
+
+      - name: Audit the native lockfile
+        run: python3 .github/rust-audit-gate.py native/zkryptium-ffi/Cargo.lock
+
+  gate-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Test the audit gate
         run: python3 .github/test_rust_audit_gate.py
 
       - name: Install pinned cargo-audit
-        # The crate's rust-toolchain.toml selects the compiler.
         working-directory: native/zkryptium-ffi
         run: cargo install cargo-audit --version 0.23.0 --locked --no-default-features
 
@@ -39,6 +55,3 @@ jobs:
         env:
           RUST_AUDIT_GATE_LIVE: '1'
         run: python3 .github/test_rust_audit_gate.py -v LiveScannerTests
-
-      - name: Audit the native lockfile
-        run: python3 .github/rust-audit-gate.py native/zkryptium-ffi/Cargo.lock

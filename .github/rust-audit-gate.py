@@ -24,6 +24,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -162,22 +163,40 @@ OPENER = urllib.request.build_opener(NoRedirects)
 
 
 def fetch(url, timeout):
-    """Return the body of a 200 response, failing once `timeout` seconds pass without all of it."""
-    deadline = time.monotonic() + timeout
+    """Return the body of a 200 response, or raise TimeoutError once `timeout` seconds have passed.
+
+    The deadline covers the whole request: connect, status line, headers and body. A socket
+    timeout alone bounds only each read. A request still running at the deadline is left on a
+    daemon thread, which cannot delay the gate's exit."""
+    outcome = {}
+
+    def request():
+        try:
+            outcome["body"] = get(url, timeout)
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"no complete response within {timeout:g} s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["body"]
+
+
+def get(url, timeout):
     request = urllib.request.Request(url, headers={"User-Agent": "rust-audit-gate"})
     with OPENER.open(request, timeout=timeout) as response:
         if response.status != 200:
             raise urllib.error.HTTPError(url, response.status, "not 200", response.headers, None)
-        body = bytearray()
-        while chunk := response.read1(65536):
-            body += chunk
-            if len(body) > MAX_INDEX_BYTES:
-                raise Malformed(f"index file over {MAX_INDEX_BYTES} bytes")
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"no complete response within {timeout:g} s")
+        body = response.read(MAX_INDEX_BYTES + 1)
+        if len(body) > MAX_INDEX_BYTES:
+            raise Malformed(f"index file over {MAX_INDEX_BYTES} bytes")
         if response.length:
-            raise http.client.IncompleteRead(bytes(body), response.length)
-    return bytes(body)
+            raise http.client.IncompleteRead(body, response.length)
+    return body
 
 
 def yank_status(index_url, name, version, timeout):

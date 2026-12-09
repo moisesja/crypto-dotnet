@@ -1297,10 +1297,11 @@ missing crate or version, or a source other than crates.io fails the audit.
 **Acceptance criteria:**
 - [ ] The Rust audit succeeds on the current lockfile and fails on the pre-#51
   lockfile in branch workflow runs.
-- [ ] Each audit run first proves, with the pinned scanner and live RustSec data,
+- [ ] Each audit run also proves, with the pinned scanner and live RustSec data,
   that the gate fails on a lockfile whose only finding is a notice, and on the
   current lockfile when RustSec data is available but crates.io index data is not
-  (`.github/test_rust_audit_gate.py`).
+  (`.github/test_rust_audit_gate.py`). These controls run in a job independent of
+  the audit itself, so neither result can hide the other; a release needs both.
 - [ ] All three legs green, including BBS tests (proving the FFI works on all three OS families).
 - [ ] All eleven `samples/` projects are built and executed in each leg; each exits 0 (FR-17).
 - [ ] A fourth leg runs `dotnet test` **without** building the native library, filtered to exclude BBS-required tests but **including** the FR-5 unavailability tests — proving supported BBS-absent mode (concept decision 8). The same leg runs the BBS sample, which must exit 0 via its unavailable-mode path.

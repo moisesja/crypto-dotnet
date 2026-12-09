@@ -96,7 +96,8 @@ sets `registry_index = None` when the index cannot be opened, and that warning i
   - `cargo build --release --locked` and `cargo test --release --locked`: 3 passed.
   - macOS arm64 Release build with warnings as errors: 0 warnings.
   - `--filter "Category!=BbsAbsent"`: 2,037 + 21 passed. The test output's dylib is byte-identical to the rebuilt one.
-- **Gate tests:** 30 unit tests and 2 live tests pass. The live tests run the real 0.23.0 binary with
+- **Gate tests:** 28 unit tests and 2 live tests pass. (First recorded as 30 unit tests: unittest's "Ran 30" included
+  the 2 live tests, which skip without `RUST_AUDIT_GATE_LIVE`.) The live tests run the real 0.23.0 binary with
   live RustSec data: the notice-only lockfile and the registry-unavailable case.
 - **Adversarial pass:** an independent agent wrote and ran exploits. It found four fail-open routes in the
   first version, each reproduced independently before fixing:
@@ -133,7 +134,7 @@ sets `registry_index = None` when the index cannot be opened, and that warning i
 - **actionlint:** clean on `rust-audit.yml`. The two `release.yml` ShellCheck notes predate #53.
 - **Not run locally:** Linux and Windows legs and the BBS-absent leg; the hosted checks cover them.
 - **Hosted, on `7c063fd`:**
-  - The [PR audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48297655040) ran 30 unit
+  - The [PR audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48297655040) ran 28 unit
     tests, then both live tests (ran, not skipped), then the audit, which reported `PASS`: 69 of 69, DB at 1,630.
   - The [push audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48297647254) passed.
   - The [build](https://github.com/moisesja/crypto-dotnet/actions/runs/48297655104) passed on macOS,
