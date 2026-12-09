@@ -23,7 +23,7 @@ address its follow-ups on this PR's head; the work stays within the approved pla
 
 - [x] `fetch` with a watchdog on the calling thread; remove the daemon thread and the redirect handler.
 - [x] Stand-in index tracks requests in flight, per path and overall. Add a regression with slow
-  headers on more packages than workers. Across all retries, it requires at most one request per
+  headers on one package per worker (8). Across all retries, it requires at most one request per
   package at a time, at most 8 overall, three attempts each, and the elapsed-time bound.
 - [x] Shared outage assertion. Keep the real-lockfile test and add the notice-plus-outage
   `personnummer 0.1.0` fixture as a live regression.
@@ -34,7 +34,7 @@ address its follow-ups on this PR's head; the work stays within the approved pla
   - full unit and live suites;
   - mutants on the watchdog.
 - [x] `tasks/lessons.md` (L42).
-- [ ] Hosted checks; commit, push, reply on #105.
+- [x] Hosted checks; commit, push, reply on #105.
 
 ## Review
 
@@ -51,3 +51,11 @@ address its follow-ups on this PR's head; the work stays within the approved pla
   passes the control.
 - **Real index over HTTPS:** PASS, 69 of 69. Certificate and hostname verification are on, and a
   bad-hostname certificate is refused.
+- **Hosted on `9043cef`:** everything passed.
+  - [PR audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48320423532): `audit` reported PASS,
+    69 of 69, and `gate-tests` ran 30 unit tests and all 3 live tests.
+  - [Push audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48320407481).
+  - [Build](https://github.com/moisesja/crypto-dotnet/actions/runs/48320423654): macOS, Ubuntu,
+    Windows and BBS-absent.
+- [Reply on #105](https://github.com/moisesja/crypto-dotnet/pull/105#issuecomment-7553858548).
+  The gate and lockfile still need to land on `main` before the next release tag.
