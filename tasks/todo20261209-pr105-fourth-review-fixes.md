@@ -38,7 +38,7 @@ against a budget of about 3 s, and its 30 s bound hid this.
   - the real index over HTTPS;
   - the historical lockfile control.
 - [x] Lessons (L42).
-- [ ] Hosted checks, commit, push, reply on #105.
+- [x] Hosted checks, commit, push, reply on #105.
 
 ## Review
 
@@ -58,3 +58,11 @@ against a budget of about 3 s, and its 30 s bound hid this.
 - **Commit slip:** a syntax error in my edit script left the README note, the lesson and this file's
   checkboxes out of `8e6bd0d`. The commit message said the README was updated. The follow-up commit
   adds them. The gate and tests in `8e6bd0d` are complete.
+- **Hosted on `b81cdc2`:** everything passed.
+  - [PR audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48405686340): `audit` reported PASS,
+    69 of 69, and `gate-tests` ran 31 unit tests and 3 live tests.
+  - [Push audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48405675359).
+  - [Build](https://github.com/moisesja/crypto-dotnet/actions/runs/48405686210): macOS, Ubuntu,
+    Windows and BBS-absent.
+- [Reply on #105](https://github.com/moisesja/crypto-dotnet/pull/105#issuecomment-7566005976).
+  The gate and lockfile still need to land on `main` before the next release tag.
