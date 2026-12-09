@@ -72,7 +72,7 @@ sets `registry_index = None` when the index cannot be opened, and that warning i
   `input-validation-sweep`: not applicable (no .NET public surface changes); record why.
 - [x] `tasks/lessons.md` L40 (a scanner flag's name is not its contract; exit 0 is not completeness).
 - [x] Landing target: #105's head branch (owner, 2026-12-08), not `main`.
-- [ ] Commit, push to `review/external-issue-53-landed`, wait for the hosted checks on #105, then
+- [x] Commit, push to `review/external-issue-53-landed`, wait for the hosted checks on #105, then
   reply on #105 point by point with the commit and evidence.
 
 ## Acceptance evidence
@@ -132,3 +132,11 @@ sets `registry_index = None` when the index cannot be opened, and that warning i
 - **Input-validation sweep:** not applicable. No .NET public surface changed.
 - **actionlint:** clean on `rust-audit.yml`. The two `release.yml` ShellCheck notes predate #53.
 - **Not run locally:** Linux and Windows legs and the BBS-absent leg; the hosted checks cover them.
+- **Hosted, on `7c063fd`:**
+  - The [PR audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48297655040) ran 30 unit
+    tests, then both live tests (ran, not skipped), then the audit, which reported `PASS`: 69 of 69, DB at 1,630.
+  - The [push audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48297647254) passed.
+  - The [build](https://github.com/moisesja/crypto-dotnet/actions/runs/48297655104) passed on macOS,
+    Ubuntu, Windows and BBS-absent.
+- [Reply on #105](https://github.com/moisesja/crypto-dotnet/pull/105#issuecomment-7550479668).
+  The fix is on #105's head, not on `main`. Landing on `main` is the owner's next call ([[L39]]).
