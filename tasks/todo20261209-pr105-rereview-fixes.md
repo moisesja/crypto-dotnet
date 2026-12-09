@@ -21,20 +21,43 @@ its follow-ups on this PR's head; this work stays within the plan already approv
 
 ## Plan
 
-- [ ] Workflow: two independent jobs, each with `timeout-minutes: 30`.
-- [ ] Live outage test: allow advisory findings and `scanner exited 1` only together; nothing else.
-- [ ] `fetch`: whole-request deadline; add a delayed-header test next to the slow-body test.
-- [ ] Correct the test counts: 28 unit tests plus 2 live tests ("Ran 30" included the 2 skipped live tests).
-- [ ] Verify locally:
+- [x] Workflow: two independent jobs, each with `timeout-minutes: 30`.
+- [x] Live outage test: allow advisory findings and `scanner exited 1` only together; nothing else.
+- [x] `fetch`: whole-request deadline; add a delayed-header test next to the slow-body test.
+- [x] Correct the test counts: 28 unit tests plus 2 live tests ("Ran 30" included the 2 skipped live tests).
+- [x] Verify locally:
   - unit and live suites;
   - the outage test on the historical lockfile from `8e02808`, which the re-review used;
   - the delayed-header test fails against the old `fetch`.
-- [ ] Verify hosted:
+- [x] Verify hosted:
   - PR head green;
   - a throwaway branch with the historical lockfile turns `audit` red and still prints the
     real-index report, while `gate-tests` stays green.
-- [ ] `tasks/lessons.md`, commit, push, reply on #105.
+- [x] `tasks/lessons.md`, commit, push, reply on #105.
 
 ## Review
 
-(filled in at the end)
+- Local: 29 unit tests and 2 live tests pass (unittest reports "Ran 31", 2 skipped without the
+  live flag).
+- The delayed-header test fails against the `a1b30e6` `fetch` at its elapsed-time assertion
+  (77 s against a 10 s bound). Mutants are killed as follows:
+  - deadline removed: killed by both slow-response tests;
+  - size cap removed: killed by the oversize test;
+  - truncation check removed: killed by the truncated-body case.
+- Historical lockfile from `8e02808`:
+  - The `a1b30e6` outage control fails at line 512, which matches the re-review; the new control passes.
+  - The production gate fails on 4 vulnerabilities and RUSTSEC-2026-0097, with 50 of 50 packages
+    confirmed against the real index.
+- Hosted:
+  - `db271a3`: [Rust audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48305275913)
+    passed `audit` and `gate-tests`. The [push audit](https://github.com/moisesja/crypto-dotnet/actions/runs/48305262416)
+    and the [build](https://github.com/moisesja/crypto-dotnet/actions/runs/48305275851)
+    (macOS, Ubuntu, Windows, BBS-absent) passed.
+  - Control branch `chore/rust-audit-advisory-control-issue-53` (`6bb2e12`, head plus the historical
+    lockfile): [`audit` failed](https://github.com/moisesja/crypto-dotnet/actions/runs/48305265698),
+    and its log keeps the full real-index report. `gate-tests` passed in the same run. The branch is
+    kept as a control, like `chore/cargo-audit-negative-control-issue-53`.
+- actionlint: `rust-audit.yml` is clean.
+- [Reply on #105](https://github.com/moisesja/crypto-dotnet/pull/105#issuecomment-7551928101).
+  Still not on `main`: the re-review notes that the gate and lockfile must land there before the
+  next release tag.
