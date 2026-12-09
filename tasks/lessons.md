@@ -803,3 +803,20 @@ the skipped tests, and I reported 30 unit tests plus 2 live tests. Report the nu
 and passed, separately from the number skipped.
 
 → [FR-20](../netcrypto-prd.md) acceptance criteria; see [[L40]].
+
+## L42 — Bounding a wait is not cancelling the work
+
+My first whole-request deadline was `worker.join(timeout)` on a daemon thread. It bounded how long
+the gate waited, but the abandoned request kept reading, and the retry started a second one beside
+it. The third #105 review pointed out the result: when the registry was slow, the gate had more
+requests in flight than its 8 workers, and my elapsed-time test could not see it. The fix shuts the
+request's socket down at the deadline and closes it before returning. The regression counts the
+requests in flight on the server, not just the time taken. A related trap: after the shutdown,
+`http.client` can parse the cut response as complete, so anything read after the deadline is
+rejected outright.
+
+The same review found that my L41 fix to the outage control assumed every finding comes with
+`scanner exited 1`. A notice comes with exit 0, and that exit 0 is why the gate exists. The control
+now expects exit 1 exactly for the kinds the scanner denies.
+
+→ See [[L40]], [[L41]].

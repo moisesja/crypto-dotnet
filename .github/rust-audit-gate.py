@@ -21,6 +21,7 @@ import http.client
 import json
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ import threading
 import time
 import tomllib
 import urllib.error
-import urllib.request
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -154,41 +155,38 @@ def index_path(name):
     return f"{name[:2]}/{name[2:4]}/{name}"
 
 
-class NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None  # urllib then raises HTTPError for the 3xx
-
-
-OPENER = urllib.request.build_opener(NoRedirects)
-
-
 def fetch(url, timeout):
     """Return the body of a 200 response, or raise TimeoutError once `timeout` seconds have passed.
 
-    The deadline covers the whole request: connect, status line, headers and body. A socket
-    timeout alone bounds only each read. A request still running at the deadline is left on a
-    daemon thread, which cannot delay the gate's exit."""
-    outcome = {}
+    The deadline covers the whole request: connect, TLS handshake, status line, headers and body.
+    A socket timeout alone bounds only each read. At the deadline a watchdog shuts the request's
+    socket down, so the blocked call returns at once. The connection is closed before this
+    returns, so no request outlives its call and a retry never overlaps it. Redirects are not
+    followed, and HTTPS_PROXY is not consulted.
+    """
+    parts = urllib.parse.urlsplit(url)
+    kind = {"https": http.client.HTTPSConnection, "http": http.client.HTTPConnection}.get(parts.scheme)
+    if kind is None:
+        raise Malformed(f"unsupported index URL scheme {parts.scheme!r}")
+    connection = kind(parts.hostname, parts.port, timeout=timeout)
+    expired = threading.Event()
 
-    def request():
-        try:
-            outcome["body"] = get(url, timeout)
-        except BaseException as error:
-            outcome["error"] = error
+    def expire():
+        expired.set()
+        if connection.sock is not None:  # None until connected; the check after connect() covers that
+            try:
+                connection.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
-    worker = threading.Thread(target=request, daemon=True)
-    worker.start()
-    worker.join(timeout)
-    if worker.is_alive():
-        raise TimeoutError(f"no complete response within {timeout:g} s")
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["body"]
-
-
-def get(url, timeout):
-    request = urllib.request.Request(url, headers={"User-Agent": "rust-audit-gate"})
-    with OPENER.open(request, timeout=timeout) as response:
+    watchdog = threading.Timer(timeout, expire)
+    watchdog.start()
+    try:
+        connection.connect()
+        if expired.is_set():
+            raise TimeoutError
+        connection.request("GET", parts.path or "/", headers={"User-Agent": "rust-audit-gate"})
+        response = connection.getresponse()
         if response.status != 200:
             raise urllib.error.HTTPError(url, response.status, "not 200", response.headers, None)
         body = response.read(MAX_INDEX_BYTES + 1)
@@ -196,7 +194,17 @@ def get(url, timeout):
             raise Malformed(f"index file over {MAX_INDEX_BYTES} bytes")
         if response.length:
             raise http.client.IncompleteRead(body, response.length)
-    return body
+        if expired.is_set():
+            raise TimeoutError  # the shutdown may have cut a body whose length was not declared
+        return body
+    except Exception:
+        if expired.is_set():
+            raise TimeoutError(f"no complete response within {timeout:g} s") from None
+        raise
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+        connection.close()
 
 
 def yank_status(index_url, name, version, timeout):

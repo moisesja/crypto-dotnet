@@ -23,6 +23,7 @@ import unittest
 GATE = Path(__file__).with_name("rust-audit-gate.py").resolve()
 NATIVE_LOCKFILE = GATE.parents[1] / "native/zkryptium-ffi/Cargo.lock"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+SCANNER_DENIES = ("vulnerability", "unmaintained", "unsound", "yanked")  # what makes --deny warnings exit 1
 FAKE_SCANNER = """import json, os, signal, subprocess, sys, time
 from pathlib import Path
 fixture = Path(sys.argv[1])
@@ -80,11 +81,13 @@ def finding(advisory_id, name, version, kind=None):
 class SparseIndex(ThreadingHTTPServer):
     """Serves path -> [reply, ...]; the last reply repeats. Other paths get `default`.
 
-    A reply is (status, body[, headers[, seconds per body byte[, seconds per head byte]]])."""
+    A reply is (status, body[, headers[, seconds per body byte[, seconds per head byte]]]).
+    `active` and `peak` count requests in flight, per path and overall ("*")."""
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), IndexHandler)
         self.routes, self.hits, self.default = {}, Counter(), (404, "")
+        self.lock, self.active, self.peak = threading.Lock(), Counter(), Counter()
         self.url = f"http://127.0.0.1:{self.server_address[1]}/"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -97,9 +100,22 @@ class SparseIndex(ThreadingHTTPServer):
 
 class IndexHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.server.hits[self.path] += 1
+        with self.server.lock:
+            self.server.hits[self.path] += 1
+            hit = self.server.hits[self.path]
+            for key in (self.path, "*"):
+                self.server.active[key] += 1
+                self.server.peak[key] = max(self.server.peak[key], self.server.active[key])
+        try:
+            self.respond(hit)
+        finally:
+            with self.server.lock:
+                for key in (self.path, "*"):
+                    self.server.active[key] -= 1
+
+    def respond(self, hit):
         replies = self.server.routes.get(self.path, [self.server.default])
-        reply = replies[min(self.server.hits[self.path], len(replies)) - 1]
+        reply = replies[min(hit, len(replies)) - 1]
         status, body, headers, body_delay, head_delay = (*reply, *({}, 0, 0)[len(reply) - 2:])
         data = body if isinstance(body, bytes) else body.encode()
         head = "".join([f"HTTP/1.0 {status} Stand-in\r\n",
@@ -421,6 +437,24 @@ class GateTests(unittest.TestCase):
         self.assertIn("no complete response within 0.5 s", failures[0])
         self.assertLess(time.monotonic() - started, 10)
 
+    def test_timed_out_requests_end_before_their_retry(self):
+        # One package per gate worker, each answering so slowly that every attempt times out.
+        # A timed-out request must release its connection before the retry: never two requests
+        # for one package in flight, never more than the 8 workers overall.
+        self.index.default = (200, "", {"X-Pad": "a" * 1000}, 0, 0.02)
+        names = [f"crate-{number}" for number in range(8)]
+        started = time.monotonic()
+        _, failures = self.gate(*(crate(name, "1.0.0") for name in names), options=["--index-timeout", "0.5"])
+        elapsed = time.monotonic() - started
+        self.assertEqual(len(failures), 8, failures)
+        self.assertTrue(all("no complete response within 0.5 s from" in f and f.endswith("after 3 attempts")
+                            for f in failures), failures)
+        paths = [f"/cr/at/{name}" for name in names]
+        self.assertEqual({path: self.index.hits[path] for path in paths}, dict.fromkeys(paths, 3))
+        self.assertEqual({path: self.index.peak[path] for path in paths}, dict.fromkeys(paths, 1))
+        self.assertLessEqual(self.index.peak["*"], 8)
+        self.assertLess(elapsed, 15)
+
     def test_oversized_index_file_fails(self):
         self.index.serve("/se/rd/serde", (200, b" " * ((16 << 20) + 1) + entries("serde", {"1.0.230": False}).encode()))
         _, failures = self.gate(crate("serde", "1.0.230"))
@@ -510,26 +544,41 @@ class LiveScannerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(failures, ["notice RUSTSEC-2020-0166 personnummer 0.1.0"], result.stdout + result.stderr)
 
-    def test_registry_unavailable_fails_with_rustsec_data_present(self):
-        # cargo-audit 0.23.0 prints each failed yanked lookup and exits 0 (PR #105 review).
-        # This control is about the registry: an advisory in the real lockfile, and the scanner's
-        # exit 1 that comes with it, belong to the production audit and must not fail it.
+    def assert_registry_outage(self, lock):
+        """Gate `lock` with live RustSec data and an index that answers 503; return the failures.
+
+        This control is about the registry. Advisory findings belong to the production audit and
+        must not fail it: the scanner exits 1 exactly when it reports a kind it denies, and 0 for
+        a notice alone. Setup errors, and any package without the outage result, still fail it."""
         self.index.default = (503, "")
-        result, failures = run_gate(NATIVE_LOCKFILE, self.index.url)
+        result, failures = run_gate(lock, self.index.url)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         self.assertRegex(result.stdout, r"Advisory scan: [1-9]\d* advisories at [0-9a-f]{12};", output)
         setup = ("scanner ", "lockfile ", "audit.toml ")
-        findings = [f for f in failures if not f.startswith(("yank-unknown ", *setup))]
-        self.assertEqual([f for f in failures if f.startswith(setup)], ["scanner exited 1"] if findings else [], output)
-        packages = tomllib.loads(NATIVE_LOCKFILE.read_text())["package"]
+        denied = [f for f in failures if f.split()[0] in SCANNER_DENIES]
+        self.assertEqual([f for f in failures if f.startswith(setup)], ["scanner exited 1"] if denied else [], output)
+        packages = tomllib.loads(lock.read_text())["package"]
         published = sorted(f"{p['name']} {p['version']}" for p in packages if p.get("source") == CRATES_IO)
         unknown = sorted(f.removeprefix("yank-unknown ").split(":")[0] for f in failures
                          if f.startswith("yank-unknown ") and "HTTP 503" in f)
         self.assertGreater(len(published), 0)
         self.assertEqual(unknown, published, output)
         self.assertIn(f"Yanked check: 0 of {len(published)} crates.io packages confirmed", result.stdout)
+        return failures
 
+    def test_registry_unavailable_fails_with_rustsec_data_present(self):
+        # cargo-audit 0.23.0 prints each failed yanked lookup and exits 0 (PR #105 review).
+        self.assert_registry_outage(NATIVE_LOCKFILE)
+
+    def test_registry_unavailable_with_only_a_notice(self):
+        # The scanner exits 0 on a notice alone, so the control must not require exit 1 (third #105 review).
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "Cargo.lock"
+            lock.write_text(lockfile(crate("personnummer", "0.1.0")))
+            failures = self.assert_registry_outage(lock)
+        self.assertEqual([f.split(":")[0] for f in failures],
+                         ["notice RUSTSEC-2020-0166 personnummer 0.1.0", "yank-unknown personnummer 0.1.0"])
 
 if __name__ == "__main__":
     unittest.main()
