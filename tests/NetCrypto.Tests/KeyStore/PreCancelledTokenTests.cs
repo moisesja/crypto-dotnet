@@ -932,6 +932,104 @@ public class PreCancelledTokenTests
         crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
     }
 
+    // ------------------------------------------------------------ legacy generate: a key generated before the wait is wiped
+
+    public static TheoryData<string, bool> LegacyGenerateDisposalCases()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var disposed in Disposals)
+        {
+            data.Add(disposed, false);
+            data.Add(disposed, true);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(LegacyGenerateDisposalCases))]
+    public async Task LegacyGenerate_DisposedWhileWaitingForTheLock_WipesTheKeyItGenerated(string disposed, bool aliasExists)
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var alias = aliasExists ? seeded.Ed25519.Alias : "generated";
+        var generatedBefore = fixture.Generator.Returned.Count;
+
+        // Issue #39 (F7). The legacy overload generates the key before it takes the lock, so a
+        // store or backend disposed while it waits fails the call with a key already in hand.
+        // The key never reaches the backend, and the store must wipe it (FR-18). With an alias
+        // that already exists, the disposal check runs before the duplicate-alias check.
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            () => fixture.Store.GenerateAsync(alias, KeyType.Ed25519, CancellationToken.None),
+            onWaiterBlocked: () => { },
+            holderBeforeReturning: disposed == "store" ? fixture.DisposeStore : fixture.Backend.Dispose);
+
+        waiterFault.Should().BeOfType<ObjectDisposedException>($"the {disposed} was disposed while the call waited");
+        var generated = fixture.Generator.Returned.Skip(generatedBefore).ToList();
+        generated.Should().ContainSingle("the waiter generated exactly one key before it queued for the lock");
+        // Nothing else can have disposed this pair: the backend's Dispose wipes only the keys it
+        // holds, and this one never reached it.
+        CapableStoreTestSupport.ShouldBeWiped(generated[0], "a generated key the store did not keep is wiped");
+
+        if (disposed == "backend")
+        {
+            fixture.Backend.Keys.Should().BeEmpty("nothing is stored in a backend after its Dispose has run");
+        }
+        else
+        {
+            using var observer = new CapableInMemoryKeyStore(
+                fixture.Backend, new KeyStoreNamespaceId("ns"),
+                CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+            (await observer.ListAsync()).Should().BeEquivalentTo(
+                new[] { "ed", "k1", "x", "holder" }, "the refused call stored nothing");
+            (await observer.GetInfoAsync("generated")).Should().BeNull("the refused call stored nothing");
+            var existing = await observer.GetInfoAsync(seeded.Ed25519.Alias);
+            existing!.PublicKey.Should().Equal(seeded.Ed25519.PublicKey, "the existing alias still holds its original key");
+            existing.InstanceId.Should().Be(seeded.Ed25519.InstanceId);
+        }
+    }
+
+    [Fact]
+    public async Task LegacyGenerate_InterruptedWhileWaitingForTheLock_WipesTheKeyItGenerated()
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var generatedBefore = fixture.Generator.Returned.Count;
+        Thread? waiter = null;
+
+        // Issue #39 (F7). Thread.Interrupt on a thread blocked entering a contended lock makes
+        // Monitor.Enter throw ThreadInterruptedException without taking the lock. The legacy
+        // overload already holds a generated key there, and no code inside the lock runs, so only
+        // a finally around the lock statement itself can wipe it.
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            () =>
+            {
+                Volatile.Write(ref waiter, Thread.CurrentThread);
+                return fixture.Store.GenerateAsync("generated", KeyType.Ed25519, CancellationToken.None);
+            },
+            onWaiterBlocked: () =>
+            {
+                var blocked = Volatile.Read(ref waiter)!;
+                blocked.Interrupt();
+                // Joined while the holder still has the lock, so the waiter cannot have taken the
+                // lock and stored the key instead of being interrupted.
+                blocked.Join(TimeSpan.FromSeconds(10))
+                    .Should().BeTrue("an interrupted waiter leaves the lock queue while the lock is still held");
+            });
+
+        waiterFault.Should().BeOfType<ThreadInterruptedException>("the waiter was interrupted while blocked on the lock");
+        var generated = fixture.Generator.Returned.Skip(generatedBefore).ToList();
+        generated.Should().ContainSingle("the waiter generated exactly one key before it queued for the lock");
+        CapableStoreTestSupport.ShouldBeWiped(generated[0], "a generated key the store did not keep is wiped");
+        (await fixture.Store.GetInfoAsync("generated")).Should().BeNull("the interrupted call stored nothing");
+        (await fixture.Store.ListAsync()).Should().BeEquivalentTo(
+            new[] { "ed", "k1", "x", "holder" }, "the interrupted call stored nothing");
+    }
+
     /// <summary>The committed request's operation id, with a different alias: an idempotency conflict.</summary>
     private static Task CallConflicting(CapableInMemoryKeyStore store, string member, Seeded seeded, CancellationToken ct) => member switch
     {
@@ -1643,31 +1741,5 @@ public class PreCancelledTokenTests
             PublicKey = new byte[32],
             InstanceId = NewInstanceId(),
         };
-    }
-
-    /// <summary>Delegates to the real generator and counts <see cref="Generate"/> calls.</summary>
-    private sealed class CountingKeyGenerator : IKeyGenerator
-    {
-        private readonly IKeyGenerator _inner = CapableStoreTestSupport.KeyGenerator;
-
-        internal int GenerateCalls { get; private set; }
-
-        public KeyPair Generate(KeyType keyType)
-        {
-            GenerateCalls++;
-            return _inner.Generate(keyType);
-        }
-
-        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
-            => _inner.FromPrivateKey(keyType, privateKey);
-
-        public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
-            => _inner.FromPublicKey(keyType, publicKey);
-
-        public KeyPair DeriveX25519FromEd25519(KeyPair ed25519KeyPair)
-            => _inner.DeriveX25519FromEd25519(ed25519KeyPair);
-
-        public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> ed25519PublicKey)
-            => _inner.DeriveX25519PublicKeyFromEd25519(ed25519PublicKey);
     }
 }

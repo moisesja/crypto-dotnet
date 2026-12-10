@@ -371,14 +371,38 @@ public class CapableKeyStoreHardeningTests
         material.IsConsumed.Should().BeTrue("the store saw the secret, so the transfer is spent");
     }
 
-    [Fact]
-    public async Task GeneratorOriginatedExceptionTypes_AreUnavailableOnGenerate()
+    /// <summary>The two ways to generate a key in the capable store.</summary>
+    public enum GenerateOverload
     {
+        /// <summary><see cref="CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest, CancellationToken)"/>.</summary>
+        Request,
+
+        /// <summary>The inherited <see cref="IKeyStore.GenerateAsync(string, KeyType, CancellationToken)"/>.</summary>
+        Legacy,
+    }
+
+    public static TheoryData<GenerateOverload> BothGenerateOverloads() => new(Enum.GetValues<GenerateOverload>());
+
+    private static Task GenerateThrough(CapableInMemoryKeyStore store, GenerateOverload overload, string alias) =>
+        overload == GenerateOverload.Request
+            ? store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), alias, KeyType.Ed25519))
+            : store.GenerateAsync(alias, KeyType.Ed25519);
+
+    [Theory]
+    [MemberData(nameof(BothGenerateOverloads))]
+    public async Task GeneratorOriginatedExceptionTypes_AreUnavailableOnGenerate(GenerateOverload overload)
+    {
+        // Issue #39: the legacy overload let each of these escape raw. The generator receives a
+        // validated enum and no token, so none of them can be the caller's fault: not the
+        // disposal, not the cancellation, not the argument fault, and not a KeyStoreException the
+        // generator raised itself, whose retry hint must not pass through as the store's.
         Exception[] failures =
         [
+            new DllNotFoundException("the HSM driver is missing"),
             new ObjectDisposedException("vendorSession"),
             new OperationCanceledException("fabricated cancellation"),
             new ArgumentException("invalid vendor configuration", "configuration"),
+            new KeyStoreException(KeyStoreError.Throttled, "vendor rate limit", TimeSpan.FromHours(6), null),
         ];
 
         foreach (var failure in failures)
@@ -388,12 +412,12 @@ public class CapableKeyStoreHardeningTests
                 backend, new KeyStoreNamespaceId("ns"), new ConfigurableFailingGenerator(failure),
                 CapableStoreTestSupport.CryptoProvider);
 
-            var act = () => store.GenerateAsync(
-                new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
+            var act = () => GenerateThrough(store, overload, "k");
 
             var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
-            thrown.Error.Should().Be(KeyStoreError.Unavailable);
+            thrown.Error.Should().Be(KeyStoreError.Unavailable, $"a generator's {failure.GetType().Name} is a backend failure");
             thrown.InnerException.Should().BeSameAs(failure);
+            thrown.RetryAfter.Should().BeNull("the store adds no retry hint and does not pass the generator's on");
             (await store.ListAsync()).Should().BeEmpty();
         }
     }
@@ -447,25 +471,62 @@ public class CapableKeyStoreHardeningTests
         (await store.ListAsync()).Should().BeEmpty();
     }
 
-    [Theory]
-    [InlineData(InvalidGeneratorOutput.Null)]
-    [InlineData(InvalidGeneratorOutput.WrongKeyType)]
-    [InlineData(InvalidGeneratorOutput.Disposed)]
-    [InlineData(InvalidGeneratorOutput.MalformedSameType)]
-    public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output)
+    public static TheoryData<InvalidGeneratorOutput, GenerateOverload> InvalidOutputsOnBothOverloads()
     {
+        var data = new TheoryData<InvalidGeneratorOutput, GenerateOverload>();
+        foreach (var output in Enum.GetValues<InvalidGeneratorOutput>())
+        {
+            foreach (var overload in Enum.GetValues<GenerateOverload>())
+                data.Add(output, overload);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidOutputsOnBothOverloads))]
+    public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output, GenerateOverload overload)
+    {
+        // Issue #39: the legacy overload stored whatever the generator returned.
+        var generator = new InvalidOutputGenerator(output);
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new InvalidOutputGenerator(output),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
 
-        var act = () => store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
+        var act = () => GenerateThrough(store, overload, "k");
 
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
-        thrown.InnerException.Should().BeAssignableTo<Exception>();
+        switch (output)
+        {
+            case InvalidGeneratorOutput.Null:
+                // The store's own null check, not a NullReferenceException from validating null.
+                thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+                    .Which.Message.Should().Contain("returned null");
+                break;
+            case InvalidGeneratorOutput.WrongKeyType:
+                thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+                break;
+            case InvalidGeneratorOutput.Disposed:
+                thrown.InnerException.Should().BeOfType<ObjectDisposedException>();
+                break;
+            default:
+                thrown.InnerException.Should().NotBeNull();
+                break;
+        }
+
         (await store.ListAsync()).Should().BeEmpty();
+        (await store.GetInfoAsync("k")).Should().BeNull("a rejected pair is not stored");
+        if (output == InvalidGeneratorOutput.Null)
+        {
+            generator.Returned.Should().BeNull();
+        }
+        else
+        {
+            // For Disposed this is vacuous: the generator handed the pair over already disposed,
+            // so it shows nothing about the store. The other outputs are the evidence.
+            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store disposes a pair it rejects");
+        }
     }
 
     [Theory]
@@ -492,21 +553,23 @@ public class CapableKeyStoreHardeningTests
         (await store.ListAsync()).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task AGeneratedPairWithMismatchedPublicAndPrivateHalves_IsRejectedBeforeCommit()
+    [Theory]
+    [MemberData(nameof(BothGenerateOverloads))]
+    public async Task AGeneratedPairWithMismatchedPublicAndPrivateHalves_IsRejectedBeforeCommit(GenerateOverload overload)
     {
+        var generator = new MismatchedPairGenerator();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new MismatchedPairGenerator(),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
 
-        var act = () => store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
+        var act = () => GenerateThrough(store, overload, "k");
 
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
         (await store.ListAsync()).Should().BeEmpty();
+        (await store.GetInfoAsync("k")).Should().BeNull("a rejected pair is not stored");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store disposes a pair it rejects");
     }
 
     [Fact]
@@ -664,18 +727,157 @@ public class CapableKeyStoreHardeningTests
     {
         // PR #27 LGTM note 2: the legacy overload generated the key before entering the
         // operation scope, so a reentrant generator was caught on one path but not the other.
+        // Issue #39: the refusal is raised inside the generator, so it is a generator failure, and
+        // the legacy overload now reports it as the request overload does.
         using var backend = new InMemoryKeyStoreBackend();
+        using var nestedPair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var nestedReturned = false;
         CapableInMemoryKeyStore store = null!;
         using var _ = store = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"),
-            new ReentrantKeyGenerator(() => store.ListAsync().GetAwaiter().GetResult()),
+            new ReentrantKeyGenerator(() =>
+            {
+                // A mutation, so a nested call that got through would leave a trace.
+                store.ImportAsync("nested", nestedPair).GetAwaiter().GetResult();
+                nestedReturned = true;
+            }),
             CapableStoreTestSupport.CryptoProvider);
 
         var act = () => store.GenerateAsync("k", KeyType.Ed25519);
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
-            .Where(e => e.Message.Contains("re-entered"));
-        (await store.ListAsync()).Should().BeEmpty();
+        var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+            .Which.Message.Should().Contain("re-entered");
+        nestedReturned.Should().BeFalse("the nested call was refused");
+        (await store.ListAsync()).Should().BeEmpty("neither the generated key nor the nested import was stored");
+        nestedPair.Invoking(p => p.PublicKey).Should().NotThrow("a refused import leaves the caller's pair alone");
+    }
+
+    public static TheoryData<string> LegacyGenerateCallerFaults() => new(
+        "null alias", "empty alias", "control-character alias", "undefined key type", "disposed store", "cancelled token");
+
+    [Theory]
+    [MemberData(nameof(LegacyGenerateCallerFaults))]
+    public async Task LegacyGenerate_CallerFaults_AreReportedAheadOfAFailingGenerator(string fault)
+    {
+        // Issue #39: wrapping generator failures must not absorb the caller's own faults. Each is
+        // reported as before, and before the generator runs, so a generator that would fail is
+        // never reached.
+        var generator = new ConfigurableFailingGenerator(new DllNotFoundException("the HSM driver is missing"));
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
+        using var cts = new CancellationTokenSource();
+        if (fault == "disposed store")
+            store.Dispose();
+        if (fault == "cancelled token")
+            cts.Cancel();
+
+        (Func<Task> Act, Type Expected, string? ParamName) call = fault switch
+        {
+            "null alias" => (Generate(null!, KeyType.Ed25519), typeof(ArgumentNullException), "alias"),
+            "empty alias" => (Generate(string.Empty, KeyType.Ed25519), typeof(ArgumentException), "alias"),
+            "control-character alias" => (Generate("a\nb", KeyType.Ed25519), typeof(ArgumentException), "alias"),
+            "undefined key type" => (Generate("k", (KeyType)999), typeof(ArgumentException), "keyType"),
+            "disposed store" => (Generate("k", KeyType.Ed25519), typeof(ObjectDisposedException), (string?)null),
+            "cancelled token" => (Generate("k", KeyType.Ed25519), typeof(OperationCanceledException), (string?)null),
+            _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, "Not a caller fault this test makes."),
+        };
+
+        var thrown = (await call.Act.Should().ThrowAsync<Exception>()).Which;
+        thrown.Should().BeOfType(call.Expected).And.NotBeAssignableTo<KeyStoreException>();
+        if (call.ParamName is not null)
+            ((ArgumentException)thrown).ParamName.Should().Be(call.ParamName);
+        if (thrown is OperationCanceledException cancelled)
+            cancelled.CancellationToken.Should().Be(cts.Token);
+        generator.GenerateCalls.Should().Be(0, "the caller's fault is found before the generator runs");
+
+        Func<Task> Generate(string alias, KeyType keyType) => () => store.GenerateAsync(alias, keyType, cts.Token);
+    }
+
+    [Fact]
+    public async Task LegacyGenerate_DuplicateAlias_WipesTheKeyItGenerated_AndKeepsTheExistingKey()
+    {
+        var generator = new CountingKeyGenerator();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
+        var original = await store.GenerateAsync("k", KeyType.Ed25519);
+
+        var act = () => store.GenerateAsync("k", KeyType.Ed25519);
+
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>("a duplicate alias is the caller's fault");
+        generator.Returned.Should().HaveCount(2, "the key is generated before the duplicate alias is found");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[1], "a generated key the store did not keep is wiped");
+
+        var current = await store.GetInfoAsync("k");
+        current!.PublicKey.Should().Equal(original.PublicKey, "the alias still holds its original key");
+        current.InstanceId.Should().Be(original.InstanceId);
+        var signature = await store.SignAsync("k", Payload);
+        CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, original.PublicKey, Payload, signature)
+            .Should().BeTrue("the original key still signs");
+    }
+
+    [Fact]
+    public async Task RequestGenerate_WhenTheTimeProviderThrows_WipesTheKeyItGenerated_AndStoresNothing()
+    {
+        // Issue #39 (F7): the receipt timestamp is read after the pair is validated and before it
+        // is stored, so a failing clock used to orphan the pair unwiped.
+        var generator = new CountingKeyGenerator();
+        var clock = new ThrowingTimeProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
+            bbsProvider: null, timeProvider: clock);
+        var operationId = CapableStoreTestSupport.NewOperationId();
+
+        var act = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519));
+
+        // Only that it throws. Which exception a failing clock surfaces as is a separate
+        // follow-up, so the type is deliberately not pinned here.
+        await act.Should().ThrowAsync<Exception>();
+        clock.Calls.Should().Be(1, "the call got as far as reading the clock");
+        generator.Returned.Should().ContainSingle("the store generated exactly one key");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a generated key the store did not keep is wiped");
+
+        using var observer = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"),
+            CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        (await observer.ListAsync()).Should().BeEmpty("the failed call stored nothing");
+        (await observer.GetMutationOutcomeAsync(KeyMutationKind.Generate, operationId))
+            .Should().BeNull("the failed call left no receipt");
+    }
+
+    [Fact]
+    public async Task RequestImport_WhenTheTimeProviderThrows_WipesTheDerivedKey_AndStoresNothing()
+    {
+        // Issue #39 (F7): the same gap on import, for the pair derived from the material.
+        var generator = new CountingKeyGenerator();
+        var clock = new ThrowingTimeProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
+            bbsProvider: null, timeProvider: clock);
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = TransferableKeyMaterial.FromKeyPair(source);
+        var operationId = CapableStoreTestSupport.NewOperationId();
+
+        var act = () => store.ImportAsync(new KeyImportRequest(operationId, "k", material));
+
+        // As above: the exception type is not pinned.
+        await act.Should().ThrowAsync<Exception>();
+        clock.Calls.Should().Be(1, "the call got as far as reading the clock");
+        material.IsConsumed.Should().BeTrue("the store accepted and read the material before the clock failed");
+        generator.Returned.Should().ContainSingle("the store derived exactly one pair from the material");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a derived key the store did not keep is wiped");
+
+        using var observer = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"),
+            CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        (await observer.ListAsync()).Should().BeEmpty("the failed call stored nothing");
+        (await observer.GetMutationOutcomeAsync(KeyMutationKind.Import, operationId))
+            .Should().BeNull("the failed call left no receipt");
     }
 
     private sealed class BackendFailingGenerator : IKeyGenerator
@@ -697,7 +899,13 @@ public class CapableKeyStoreHardeningTests
 
     private sealed class ConfigurableFailingGenerator(Exception failure) : IKeyGenerator
     {
-        public KeyPair Generate(KeyType keyType) => throw failure;
+        internal int GenerateCalls { get; private set; }
+
+        public KeyPair Generate(KeyType keyType)
+        {
+            GenerateCalls++;
+            throw failure;
+        }
 
         public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => throw failure;
 
@@ -719,9 +927,12 @@ public class CapableKeyStoreHardeningTests
 
     private sealed class InvalidOutputGenerator(InvalidGeneratorOutput output) : IKeyGenerator
     {
-        public KeyPair Generate(KeyType keyType) => InvalidPair();
+        /// <summary>The last pair this generator returned, so a test can check it was wiped.</summary>
+        internal KeyPair? Returned { get; private set; }
 
-        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => InvalidPair();
+        public KeyPair Generate(KeyType keyType) => Returned = InvalidPair();
+
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => Returned = InvalidPair();
 
         public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
             => throw new NotSupportedException();
@@ -755,18 +966,21 @@ public class CapableKeyStoreHardeningTests
 
     private sealed class MismatchedPairGenerator : IKeyGenerator
     {
+        /// <summary>The last pair this generator returned, so a test can check it was wiped.</summary>
+        internal KeyPair? Returned { get; private set; }
+
         public KeyPair Generate(KeyType keyType)
         {
             using var publicSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
             using var privateSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-            return Combine(publicSource.PublicKey, privateSource);
+            return Returned = Combine(publicSource.PublicKey, privateSource);
         }
 
         public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
         {
             using var publicSource = CapableStoreTestSupport.KeyGenerator.FromPrivateKey(keyType, privateKey);
             using var privateSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-            return Combine(publicSource.PublicKey, privateSource);
+            return Returned = Combine(publicSource.PublicKey, privateSource);
         }
 
         public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
