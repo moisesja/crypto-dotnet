@@ -670,7 +670,12 @@ correct):
     material lock across the call would splice it into the application's lock order, and an
     ordinary two-lock cycle (a read under the store lock racing a `Dispose` under the store lock)
     would deadlock — stranding the secret un-wiped in the pinned buffer. The lock guards only the
-    state transitions and the wipe. Both hazards became reachable only when 1.7.0 published
+    state transitions and the wipe. Where it guards the latch and the wipe (the cleanup after a
+    read, `Dispose` and `Discard`), `Thread.Interrupt` cannot end the wait for it (FR-18 item 6,
+    2.0.0, issue #122). Before that, an interrupt in the cleanup left a finished read with
+    `_reading` set and the material neither latched nor wiped, so a retry was refused as re-entry
+    and `Dispose` deferred to a wipe that never came. The claim before the read stays interruptible, and an
+    interrupt there leaves the material unread. Both hazards became reachable only when 1.7.0 published
     `Consume`; while it was internal the sole caller was the reference store, whose reader neither
     re-enters nor takes a conflicting lock.
 
@@ -711,8 +716,7 @@ as `Unavailable` without a copy, so generator output cannot choose the size of t
 the store makes under its backend lock. Before the call returns, it disposes the generator's
 instance on every path, the successful one included (FR-18). It does so before it validates the
 copy, while the copy is still under cleanup: disposing waits for the instance's lock, which the
-generator can hold. If that wait is interrupted, the copy is wiped rather than lost, and the
-instance is left with the generator that is holding it. A generator may keep its instance and
+generator can hold, and an interrupt does not end that wait (FR-18 item 6). A generator may keep its instance and
 dispose it, write to it, or return it again, and none of that reaches a key these members
 stored. (The legacy `GenerateAsync(alias, keyType)`
 and `ImportAsync(alias, KeyPair)` still store the pair they are given. A pair a legacy member
@@ -720,17 +724,18 @@ stored can be wiped if a generator later returns that same instance to these mem
 [#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
 instance returned again after the store disposed it cannot be copied and is refused as
 `Unavailable`. Request calls on one backend run the generator under that backend's lock, so a
-second call can get the instance only after the first has disposed it, and is refused. The
-exception is a first call interrupted while retiring the instance: it leaves the instance
-undisposed but stores nothing, so a later call's copy is the only one. Two stores
+second call can get the instance only after the first has disposed it, and is refused. Two stores
 over different backends can each copy one instance before either disposes it, and each keep a copy
 of the same key. The store does not track instance identity across backends, and no store can
 detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
 not end up holding it, including:
 - a copy that fails validation, or an import whose transferred public key does not match;
-- a thread interrupted while the store retires the generator's instance, or, on import, while the
-  copy leaves the material's own cleanup in `TransferableKeyMaterial.Consume`;
 - the store or backend disposed by the generator before the commit.
+
+An interrupt while the store waits to retire the generator's instance, or, on import, while
+`TransferableKeyMaterial.Consume` waits to latch and wipe the material, does not end that wait, and
+the instance or the material is still wiped; the interrupt stays pending on the thread (FR-18
+item 6).
 
 The injected `TimeProvider` is read before the generator runs (#114, next paragraphs), so no copy
 exists yet when it throws or disposes the store.
@@ -902,8 +907,10 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     including a 1 MiB one) is refused as `Unavailable` before any store-owned copy is allocated,
     and the generator's instance is wiped. A copy that fails validation (mismatched halves) is
     wiped. When the thread is interrupted while it waits to retire the generator's instance,
-    whose lock the generator holds, the copy is still wiped. On import the same holds when the
-    thread is interrupted in the material's cleanup, whose lock another thread holds. A 1 MiB half
+    whose lock the generator holds, the wait continues: the instance is wiped once the generator
+    lets go, the call stores its copy, and the interrupt is still pending afterwards (#122). On
+    import the same holds when the thread is interrupted in the material's cleanup, whose lock
+    another thread holds, and the material is consumed and wiped. A 1 MiB half
     costs the refusing call's thread far less than 1 MiB of allocation.
   - After a successful generate or import, the generator's instance is wiped, and the stored key
     is the store's copy and still signs.
@@ -1365,6 +1372,34 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
    compares fixed-length big-endian bytes instead of materializing the scalar in an unwipeable
    `BigInteger`.
+6. **Interrupt-safe wipes (2.0.0, issue #122).** `Monitor.Enter` throws
+   `ThreadInterruptedException` before it takes the lock, so an interrupt used to skip a wipe
+   performed under a lock. `KeyPair.Dispose`, `TransferableKeyMaterial.Dispose` and `Discard`,
+   the cleanup in `TransferableKeyMaterial.Consume`, and `InMemoryKeyStoreBackend.Dispose` (and so
+   `CapableInMemoryKeyStore.Dispose` of a backend it owns) take their lock without letting an
+   interrupt end the wait. They then do what they would have done without the interrupt (a
+   `Dispose` during a live `Consume` read still latches at once and leaves the wipe to that read,
+   per FR-7b rule 14), and re-raise the interrupt on the thread, so it stays pending as if it had
+   arrived just after the call returned. The
+   delete paths of both reference stores, their cleanups, `InMemoryKeyStore.Dispose` and
+   `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`, so an interrupt cannot skip their wipe
+   either. `InMemoryKeyStore.Dispose` also wipes without taking any of its dictionary's internal
+   locks, since an interrupt could end a wait for one after the store was already marked disposed.
+   It detaches the dictionary with an atomic swap and then wipes each pair, so the disposed store
+   keeps no reference to the pairs it wiped, even while a signer it created keeps the store
+   reachable. (A legacy generate whose generator disposes the store, or that races `Dispose`, can
+   still store its pair unwiped after that; this predates #122, and #118 removes the legacy
+   surface.) Its
+   `GenerateAsync` wipes the generated pair whenever the call throws and the dictionary does not
+   hold that pair under the alias, an interrupted wait for those locks included. The cost: an
+   interrupt no longer frees a thread from these waits. A thread disposing a pair while another
+   thread holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's
+   call into its crypto provider), or disposing a backend while another thread holds the
+   backend's lock and does not release it (for example while it runs an injected generator,
+   provider or clock that does not return), waits for it even when interrupted. That includes a
+   store's generate or import retiring a pair its key generator returned and still holds. A
+   backend disposed on the thread that already holds its lock, by injected code a store runs under
+   it, does not wait for that lock.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
@@ -1390,6 +1425,24 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
 - [ ] Every direct acquisition of an NBitcoin `ECPrivKey` in the production assembly
   has a compiled cleanup scope that disposes the acquired key. A test fixture verifies
   that the pinned backend clears its key object's scalar on disposal.
+- [ ] With another thread holding the lock, a thread interrupted while it waits in
+  `KeyPair.Dispose`, `TransferableKeyMaterial.Dispose` or `Discard`, `Consume`'s cleanup,
+  `InMemoryKeyStoreBackend.Dispose`, or `CapableInMemoryKeyStore.Dispose` of an owned backend is
+  still waiting after the interrupt, and once the lock is free: the backing arrays are zero (or
+  the stored pairs are disposed), the terminal state holds, the call has not thrown, and the
+  interrupt is still pending on the thread. For `KeyPair.Dispose` and the material's `Dispose`
+  and `Discard`, the same holds for an interrupt already pending when the call starts, and for
+  a thread interrupted again each time it goes back to waiting. After an
+  interrupted `Consume` cleanup, the reader's result or exception
+  is what the call produced, and a later `Consume` throws exactly `ObjectDisposedException`. A
+  request-based delete interrupted while another thread holds the stored pair's lock wipes the
+  pair and records the delete. The legacy `InMemoryKeyStore.Dispose` finishes, with every key
+  wiped, while another thread holds every internal lock of its dictionary and an interrupt is
+  pending; afterwards none of its 64 pairs survives a full collection while a signer it created
+  is kept alive. Its `GenerateAsync`, interrupted while it waits for one of those locks before storing,
+  wipes the pair it generated; interrupted while it waits for one after storing (to grow the
+  table), it leaves the stored pair intact, and the key still signs. Each test fails with its fix
+  reverted (issue #122).
 - [ ] Ordinary and recoverable secp256k1 signing wipe private key material from
   backend-owned buffers on return and exception. Tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).
@@ -1820,9 +1873,9 @@ A replay of a request-based mutation is still answered. Cleanup code such as `De
 
 The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
 can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now check the
-shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns,
-unless the call is interrupted while the generator holds that instance's lock. They refuse the
-instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
+shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns.
+They refuse the instance as `Unavailable` if the generator returns it again after that.
+([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 
 The label rule makes #114 breaking too, because a caller whose valid `TimeProvider` can fail, such
 as one backed by a time service, observes it. The capable store's request-based mutations report
@@ -1830,6 +1883,13 @@ a failure of the injected `TimeProvider` as `KeyStoreException(Unavailable)`, wi
 exception inside, instead of letting it escape. They read the clock before they change anything,
 so a clock that throws without disposing anything leaves no effect: import material stays unread,
 and a delete leaves the key in place. ([#114](https://github.com/moisesja/crypto-dotnet/issues/114))
+
+The label rule makes #122 breaking as well, because a caller that interrupts a thread observes it.
+`Thread.Interrupt` no longer skips the wipe in `KeyPair.Dispose`, `TransferableKeyMaterial.Dispose`
+and `Discard`, the cleanup of `TransferableKeyMaterial.Consume`, or `InMemoryKeyStoreBackend.Dispose`
+(FR-18 item 6). An interrupted thread waiting in one of them keeps waiting, completes the call, and
+has the interrupt still pending afterwards, where it used to get `ThreadInterruptedException` with
+the material unwiped. ([#122](https://github.com/moisesja/crypto-dotnet/issues/122))
 
 ---
 

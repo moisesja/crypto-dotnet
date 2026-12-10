@@ -22,6 +22,12 @@ public class ConsumeConcurrencyTests
     private static readonly DefaultKeyGenerator Generator = new();
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
 
+    // How long a parked reader or a lock holder waits before giving up. Longer than every wait the
+    // test makes while it is parked, so a call that blocks behind it fails its bounded join first.
+    // One that does give up fails the test: once it has moved on by itself, a call that finishes
+    // proves nothing (the PR #124 review P2-2 pattern).
+    private static readonly TimeSpan HolderBound = TimeSpan.FromSeconds(60);
+
     private static Thread StartBackground(ConcurrentQueue<Exception> failures, Action body)
     {
         var thread = new Thread(() =>
@@ -47,12 +53,21 @@ public class ConsumeConcurrencyTests
         // B (a caller cleanup path): holds storeLock, then disposes — which wants the instance's
         // lock. A (the store): holds the instance's lock inside Consume, and its reader wants
         // storeLock. The exact A-holds-x-wants-y / B-holds-y-wants-x cycle.
+        var bGaveUp = false;
         var b = StartBackground(failures, () =>
         {
             lock (storeLock)
             {
                 bHasStoreLock.Set();
-                aInReader.Wait(Bound);
+                // A precondition, not a hold: B gives up well inside b's join below and fails the
+                // test explicitly, rather than disposing before A is in the reader and passing
+                // without the lock cycle ever forming.
+                if (!aInReader.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    bGaveUp = true;
+                    return;
+                }
+
                 Thread.Sleep(100);
                 material.Dispose();
             }
@@ -67,6 +82,7 @@ public class ConsumeConcurrencyTests
         }));
 
         b.Join(Bound).Should().BeTrue("Dispose must not wait on a lock the live reader depends on");
+        bGaveUp.Should().BeFalse("B must see A enter the reader before it disposes");
         a.Join(Bound).Should().BeTrue("the reader must complete once its own lock is free");
         failures.Should().BeEmpty();
         material.IsConsumed.Should().BeTrue("the read still spends and wipes the material");
@@ -80,18 +96,22 @@ public class ConsumeConcurrencyTests
         var material = TransferableKeyMaterial.FromKeyPair(pair);
         var readerParked = new ManualResetEventSlim();
         var releaseReader = new ManualResetEventSlim();
+        var readerGaveUp = false;
         var failures = new ConcurrentQueue<Exception>();
         byte[]? observed = null;
 
         var reader = StartBackground(failures, () => observed = material.Consume((_, _, priv) =>
         {
             readerParked.Set();
-            releaseReader.Wait(Bound);
+            readerGaveUp = !releaseReader.Wait(HolderBound);
             return priv.ToArray();
         }));
         readerParked.Wait(Bound).Should().BeTrue();
 
-        material.Dispose();
+        // On a background thread with a bounded join, so a Dispose that waits for the live read
+        // fails here instead of blocking the test thread until the reader gives up.
+        var disposer = StartBackground(failures, material.Dispose);
+        disposer.Join(Bound).Should().BeTrue("Dispose must not wait for the live read");
 
         // The review's exact probe: BEFORE the reader is released, the object must already be
         // in its documented disposed state — not a half-state that contradicts Dispose's docs.
@@ -103,6 +123,7 @@ public class ConsumeConcurrencyTests
 
         releaseReader.Set();
         reader.Join(Bound).Should().BeTrue();
+        readerGaveUp.Should().BeFalse("the reader must stay parked until the test releases it");
         failures.Should().BeEmpty();
         observed.Should().Equal(expectedPrivateKey,
             "only the physical wipe defers — the live read must never observe zeroed buffers");
@@ -115,12 +136,13 @@ public class ConsumeConcurrencyTests
         var material = TransferableKeyMaterial.FromKeyPair(pair);
         var readerParked = new ManualResetEventSlim();
         var releaseReader = new ManualResetEventSlim();
+        var readerGaveUp = false;
         var failures = new ConcurrentQueue<Exception>();
 
         var reader = StartBackground(failures, () => material.Consume((_, _, _) =>
         {
             readerParked.Set();
-            releaseReader.Wait(Bound);
+            readerGaveUp = !releaseReader.Wait(HolderBound);
             return 0;
         }));
         readerParked.Wait(Bound).Should().BeTrue();
@@ -135,6 +157,7 @@ public class ConsumeConcurrencyTests
 
         releaseReader.Set();
         reader.Join(Bound).Should().BeTrue();
+        readerGaveUp.Should().BeFalse("the reader must stay parked until the test releases it");
         failures.Should().BeEmpty();
         material.IsConsumed.Should().BeTrue();
     }
