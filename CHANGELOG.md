@@ -9,10 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking change.** A call that passes an already-cancelled token to `InMemoryKeyStore`,
-  `CapableInMemoryKeyStore` or `KeyPairSigner` now throws `OperationCanceledException` instead of
-  completing. This follows from honoring the documented token (see Fixed). Cleanup code is where
-  it bites. For example, `DeleteAsync(alias, HttpContext.RequestAborted)` in a `finally` block no
+- **Breaking change.** Members that used to ignore their cancellation token now throw
+  `OperationCanceledException` for a token that is already cancelled, instead of completing:
+  - every legacy `IKeyStore` member of `InMemoryKeyStore` and `CapableInMemoryKeyStore`;
+  - the signing, BBS, agreement and instance-checked `GetInfoAsync` members of
+    `CapableInMemoryKeyStore`;
+  - `KeyPairSigner`'s signing methods, and `KeyStoreSigner` through its store.
+
+  This follows from honoring the documented token (see Fixed). A replay of a request-based
+  mutation is still answered. Cleanup code is where it bites. For example, `DeleteAsync(alias, HttpContext.RequestAborted)` in a `finally` block no
   longer deletes and wipes the key once the request has been aborted. Pass
   `CancellationToken.None` in cleanup paths that must run. (#48)
 - **Breaking change.** BBS `DeriveProof` now requires strictly ascending

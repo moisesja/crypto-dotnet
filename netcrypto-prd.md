@@ -1491,10 +1491,15 @@ one-release exception to align proof derivation with the strictly ascending
 disclosure indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
 
 The maintainer also chose to label one consequence of honoring the documented cancellation
-token a breaking change in `1.10.0`. A call that passes an already-cancelled token to a
-reference key store or to `KeyPairSigner` now throws `OperationCanceledException` instead of
-completing. Cleanup code such as `DeleteAsync` in a `finally` block is where this shows.
-([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
+token a breaking change, shipped in `1.10.0` with the #49 exception rather than in a major
+version. Members that used to ignore their token now throw `OperationCanceledException` for a
+token that is already cancelled, instead of completing. These are:
+- the reference key stores' legacy `IKeyStore` members;
+- the capable store's signing, BBS, agreement and instance-checked `GetInfoAsync` members;
+- `KeyPairSigner`'s signing methods.
+
+A replay of a request-based mutation is still answered. Cleanup code such as `DeleteAsync` in a
+`finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
 ---
 
