@@ -173,13 +173,15 @@ public class GeneratorOwnershipTests
 
     [Theory]
     [MemberData(nameof(AllPaths))]
-    public async Task AnInterruptWhileRetiringTheGeneratorsInstance_StillWipesTheStoresCopy(Path path)
+    public async Task AnInterruptWhileRetiringTheGeneratorsInstance_DoesNotStopTheRetirement(Path path)
     {
-        // PR #121 review P2-1. The generator keeps its instance and, from another thread, holds
-        // that instance's lock once the store has copied it. Retiring the instance (Dispose) then
-        // has to wait for that lock, and the store's thread is interrupted while it waits. The
-        // copy must still be under cleanup ownership at that point and be wiped; a copy already
-        // handed out of the cleanup scope would be orphaned, never stored and never wiped.
+        // PR #121 review P2-1, then issue #122. The generator keeps its instance and, from another
+        // thread, holds that instance's lock once the store has copied it. Retiring the instance
+        // (Dispose) has to wait for that lock, and the store's thread is interrupted while it
+        // waits. Before #122 the interrupt ended the wait and skipped the instance's wipe, and
+        // #121 made sure the store's copy was wiped too. Now the interrupt does not end the wait:
+        // the instance is wiped once the generator lets go, the call commits its copy, and the
+        // interrupt is still pending on the store's thread afterwards.
         using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         var generator = new ScriptedKeyGenerator();
         var copies = new CopyRecorder();
@@ -219,16 +221,20 @@ public class GeneratorOwnershipTests
         };
 
         Exception? storeFault = null;
+        StoredKeyInfo? info = null;
+        var interruptPendingAfterwards = false;
         var storeThread = new Thread(() =>
         {
             try
             {
-                Through(store, path, "k", source).GetAwaiter().GetResult();
+                info = Through(store, path, "k", source).GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
                 storeFault = ex;
             }
+
+            interruptPendingAfterwards = InterruptPending();
         }) { IsBackground = true };
 
         try
@@ -237,31 +243,38 @@ public class GeneratorOwnershipTests
             hookDone.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the store must make its copy within 10 s");
             WaitUntilBlocked(storeThread).Should().BeTrue("the store must block retiring the generator's instance");
             storeThread.Interrupt();
-            storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the interrupted call must finish");
+            storeThread.Join(TimeSpan.FromMilliseconds(500)).Should().BeFalse(
+                "an interrupt must not end the wait to retire the instance: its wipe would be skipped");
         }
         finally
         {
             release.Set();
         }
 
+        storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the call must finish once the generator lets go");
         holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
         holderFault.Should().BeNull();
-        storeFault.Should().NotBeNull("the call was interrupted before it could commit");
-        storeFault!.ToString().Should().Contain(nameof(ThreadInterruptedException), "the interrupt is what stopped the call");
-        backend.Keys.Should().BeEmpty("the interrupted call stored nothing");
+        storeFault.Should().BeNull("an interrupt while retiring the instance does not stop the call");
+        interruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned.Single(), "the generator's instance is retired");
         copies.Copies.Should().ContainSingle();
-        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the interrupted call did not store is wiped");
-        generator.Returned.Single().Dispose();
+        backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(copies.Copies[0], "the call stored its copy");
+        var signature = await store.SignAsync(
+            new KeySignRequest("k", info!.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+        CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, info.PublicKey, Payload, signature)
+            .Should().BeTrue("the stored copy is the validated key");
     }
 
     [Fact]
-    public void RequestImport_InterruptedInConsumesCleanup_StillWipesTheStoresCopy()
+    public async Task RequestImport_AnInterruptInConsumesCleanup_DoesNotStopTheImport()
     {
-        // PR #121 review, adversarial round 5 F1. On import the store's copy, once validated, has
-        // to leave TransferableKeyMaterial.Consume, whose cleanup takes the material's lock. If
-        // another thread of the caller's holds that lock (reading the material's metadata, say)
-        // and the store's thread is interrupted while it waits, the copy must still be wiped.
-        // The lock is private, so the test reaches it by reflection.
+        // PR #121 review, adversarial round 5 F1, then issue #122. On import the store's copy,
+        // once validated, has to leave TransferableKeyMaterial.Consume, whose cleanup takes the
+        // material's lock. Another thread of the caller's holds that lock (reading the material's
+        // metadata, say) and the store's thread is interrupted while it waits. Before #122 the
+        // interrupt ended the wait and left the material unlatched and unwiped. Now the cleanup
+        // waits, latches and wipes, the import commits, and the interrupt is still pending on the
+        // store's thread afterwards. The lock is private, so the test reaches it by reflection.
         var gateField = typeof(TransferableKeyMaterial).GetField(
             "_gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         gateField.Should().NotBeNull("the test holds the material's own lock");
@@ -304,17 +317,21 @@ public class GeneratorOwnershipTests
         };
 
         Exception? storeFault = null;
+        KeyMutationResult? result = null;
+        var interruptPendingAfterwards = false;
         var storeThread = new Thread(() =>
         {
             try
             {
-                store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material))
+                result = store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material))
                     .GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
                 storeFault = ex;
             }
+
+            interruptPendingAfterwards = InterruptPending();
         }) { IsBackground = true };
 
         try
@@ -323,19 +340,27 @@ public class GeneratorOwnershipTests
             hookDone.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the store must make its copy within 10 s");
             WaitUntilBlocked(storeThread).Should().BeTrue("the store must block in Consume's cleanup");
             storeThread.Interrupt();
-            storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the interrupted call must finish");
+            storeThread.Join(TimeSpan.FromMilliseconds(500)).Should().BeFalse(
+                "an interrupt must not end the cleanup's wait: the latch and the wipe would be skipped");
         }
         finally
         {
             release.Set();
         }
 
+        storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the call must finish once the lock is free");
         holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
         holderFault.Should().BeNull();
-        storeFault.Should().BeOfType<ThreadInterruptedException>("the interrupt in Consume's cleanup stopped the call");
-        backend.Keys.Should().BeEmpty("the interrupted call stored nothing");
+        storeFault.Should().BeNull("an interrupt in Consume's cleanup does not stop the import");
+        interruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
+        material.IsConsumed.Should().BeTrue("the import spent the material");
+        material.ReadCount.Should().Be(1);
         copies.Copies.Should().ContainSingle();
-        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the interrupted call did not store is wiped");
+        backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(copies.Copies[0], "the import stored its copy");
+        var signature = await store.SignAsync(
+            new KeySignRequest("k", result!.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
+        CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, source.PublicKey, Payload, signature)
+            .Should().BeTrue("the stored copy is the imported key");
     }
 
     public static TheoryData<Path, bool> WrongShapeCases()
@@ -587,6 +612,24 @@ public class GeneratorOwnershipTests
     }
 
     // ---------------------------------------------------------- helpers
+
+    /// <summary>
+    /// Whether an interrupt is pending on the current thread, consuming it. <see cref="Thread.Sleep(int)"/>
+    /// with 0 throws for a pending interrupt and never blocks, so a swallowed interrupt fails a test
+    /// instead of hanging it.
+    /// </summary>
+    private static bool InterruptPending()
+    {
+        try
+        {
+            Thread.Sleep(0);
+            return false;
+        }
+        catch (ThreadInterruptedException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>Whether <paramref name="thread"/> is seen blocked for five polls in a row (about 50 ms).</summary>
     private static bool WaitUntilBlocked(Thread thread)
