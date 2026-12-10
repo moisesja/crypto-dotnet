@@ -690,21 +690,21 @@ The time provider runs under the same lock, before the generator; the next parag
 mutation that takes effect, and the receipt's `RecordedAt` comes from the injected
 `TimeProvider`. So each request-based mutation reads the clock before it changes anything. A call
 reads it at most once, under the backend lock, after its replay lookup, its token check and, on
-generate and import, its duplicate-alias check. A replay, a cancelled call and a duplicate alias
-do not read it.
+generate and import, its duplicate-alias check. A replay, an already-cancelled call and a
+duplicate alias do not read it.
 - generate reads it before the generator runs;
-- import reads it before acceptance, when the store reads the secret (the public metadata is read
-  earlier, before the lock);
+- import reads it before acceptance, that is before the store reads the secret (it reads the
+  public metadata earlier, before the lock);
 - delete reads it before it removes or wipes the key.
 
 Then it re-checks store and backend disposal, because the clock is injected code that can dispose
 either under the lock. Whatever the clock does, the mutation itself changes nothing and records
 nothing unless the clock returns a time and the store and backend are still live.
 
-A clock that throws without disposing anything leaves the mutation with no effect. No key is generated. Import
-material is unread and still the caller's, so the caller can retry with it (rule 7). The key a
-delete addressed is still stored and still signs. A retry under the same operation id is then a
-fresh attempt: it takes effect, records its outcome and reports `Replayed = false`.
+A clock that throws without disposing anything leaves the mutation with no effect. No key is
+generated. Import material is unread and still the caller's, so the caller can retry with it
+(rule 7). The key a delete addressed is still stored, unwiped and usable. A retry under the same
+operation id is then a fresh attempt, not a replay.
 
 A clock that disposes the store or its backend and then returns, or throws
 `ObjectDisposedException`, gets `ObjectDisposedException`. One that disposes and then throws
@@ -730,7 +730,10 @@ agreement paths classify a provider's (#46):
 | the re-entry refusal, for a clock that calls back into the store | `Unavailable` |
 | anything else | `Unavailable` |
 
-Every `Unavailable` keeps the original as `InnerException` and has a null `RetryAfter`. The clock
+The two pass-through conditions are judged as the exception leaves the clock, before the clock's
+own `finally` blocks run. A clock that cancels the token or disposes the store only in a `finally`
+therefore gets `Unavailable`, the conservative answer. Every `Unavailable` keeps the original as
+`InnerException` and has a null `RetryAfter`. The clock
 takes no caller input, so nothing it throws is an argument fault. The key-generator wrappers on
 the generate and import paths (#39) differ on the two pass-through rows: they report a
 generator's `OperationCanceledException` or `ObjectDisposedException` as `Unavailable` in every
@@ -842,7 +845,7 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     is the store's copy and still signs.
   - A generator that returns an instance again after the store has disposed it gets
     `Unavailable`, and cannot wipe or share the stored key.
-  - When the generator disposes the store or the backend during the call, the call gets
+  - When the generator disposes the store or the backend and returns, the call gets
     `ObjectDisposedException`, nothing is committed, and the copy is wiped.
   - A request-based generate of an existing alias never runs the generator.
   - Each test fails with its fix reverted or under an isolating mutant.
@@ -865,7 +868,8 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     not the caller's, or the caller's token while it is live), the clock's own disposal, a
     `KeyStoreException` from the clock and a clock that calls back into the store give
     `Unavailable`. So does any other exception the clock throws after it cancelled the caller's
-    token or disposed the store or backend. In none of these cases does the mutation itself change
+    token or disposed the store or backend, and a cancellation or disposal exception whose
+    condition the clock brings about only in its own `finally` block. In none of these cases does the mutation itself change
     anything or record a receipt. When the clock disposed the backend, the delete's target stays wiped and the backend
     holds no key.
   - A clock that cancels the caller's token and returns does not stop the mutation: it takes
@@ -1653,7 +1657,7 @@ The label rule makes #114 breaking too, because a caller whose valid `TimeProvid
 as one backed by a time service, observes it. The capable store's request-based mutations report
 a failure of the injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's
 exception inside, instead of letting it escape. They read the clock before they change anything,
-so a clock that throws without disposing the store leaves no effect: import material stays unread,
+so a clock that throws without disposing anything leaves no effect: import material stays unread,
 and a delete leaves the key in place. ([#114](https://github.com/moisesja/crypto-dotnet/issues/114))
 
 ---

@@ -54,11 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's exception as
   `InnerException` and a null `RetryAfter`. Earlier versions let it escape unchanged. Code that
   catches the clock's own exception type must catch `KeyStoreException` instead. Two exceptions
-  still pass through: `OperationCanceledException` when the caller's token is cancelled, and
-  `ObjectDisposedException` when the store or its backend is disposed. Each mutation now reads the
-  clock before it changes anything. A clock that throws without disposing the store or its backend
-  leaves the mutation with no effect and no receipt, and a retry under the same operation id is a
-  fresh attempt:
+  still pass through, judged as they leave the clock: `OperationCanceledException` when the
+  caller's token is cancelled, and `ObjectDisposedException` when the store or its backend is
+  disposed. Each mutation now reads the clock before it changes anything. A clock that throws
+  without disposing anything leaves the mutation with no effect and no receipt, and a retry under
+  the same operation id is a fresh attempt:
   - import leaves the material unread, so the caller can retry with it. Before, the material was
     spent on a call that stored nothing.
   - delete leaves the key stored. Before, it deleted and wiped the key, wrote no receipt, and a
@@ -106,8 +106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)`
   no longer leave a key pair unwiped when they do not store it. They left the generated or
   derived pair unwiped when an injected `TimeProvider` threw before the commit. When the
-  generator or the `TimeProvider` disposed the store or its backend during the call, the call
-  still committed the key and reported success. With the backend disposed, the key went into a backend whose
+  generator or the `TimeProvider` disposed the store or its backend during the call and returned,
+  the call still committed the key and reported success. With the backend disposed, the key went into a backend whose
   `Dispose` had already run, and nothing ever wiped it. They now throw `ObjectDisposedException`
   and commit nothing. An import refused because the generator disposed the store has already
   consumed its material. One refused because the clock disposed it has not, because the clock is
@@ -124,9 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` removes and records nothing when its
   `TimeProvider` disposes the store or its backend during the call. It reports
   `ObjectDisposedException` when the clock then returns or throws `ObjectDisposedException`, and
-  classifies any other exception the clock throws as in the breaking change above. Before, it went
-  ahead and returned a result from a disposed store. A disposed backend has still wiped every key
-  it held, as any backend disposal does. (#114)
+  classifies any other exception the clock throws as in the breaking change above. Before, a
+  matching key was already removed and wiped when the clock ran, and a clock that returned got a
+  result from the disposed store. A disposed backend has still wiped every key it held, as any backend
+  disposal does. (#114)
 
 - BBS operations reject message and disclosure-index lists whose encoding would exceed the
   managed byte array limit. They throw `ArgumentException` naming the public argument at the
