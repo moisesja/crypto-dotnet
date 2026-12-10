@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signing operation leaves two complete copies of the private key in uncleared backend-owned
   managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5.
   Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107). (#38, #101)
+- `CapableInMemoryKeyStore` now wipes a key pair it generated or derived and did not store.
+  The legacy `GenerateAsync(alias, keyType)` generates its key before it takes the backend lock.
+  It left that pair unwiped when the store or backend was disposed while the call waited for
+  the lock, a case the in-lock store check below (#48) also reaches, and when the waiting thread
+  was interrupted. `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` left
+  the pair unwiped when an injected `TimeProvider` threw before the commit. (#39)
 
 ### Internal
 
@@ -83,6 +89,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the replay lookup, so the refused call answers no replay and leaves no key, receipt or
   consumed import material behind. This applies to calls still waiting for the lock. A call that
   already holds the lock when `Dispose` runs still completes. (#48)
+- `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)`, the inherited `IKeyStore` overload,
+  now checks its key generator as `GenerateAsync(KeyGenerateRequest)` does. An exception from
+  the generator surfaces as `KeyStoreException(Unavailable)` with the original as
+  `InnerException`. Earlier versions let it escape unchanged, for example a native-library load
+  failure for a BLS key type. A `null` result, which used to throw `NullReferenceException`, is
+  rejected the same way. So is a pair that is disposed, malformed or of another key type, or
+  whose public half does not belong to its private half. Earlier versions stored such a pair and
+  returned its public key. A rejected pair is disposed. Argument faults, a duplicate alias,
+  disposal and cancellation keep their exceptions and are still reported first. Code that caught
+  a generator's own exception type from this overload must catch `KeyStoreException` and read
+  `InnerException`. A generator that calls back into the store is now reported the same way,
+  with the re-entry `InvalidOperationException` as `InnerException`. (#39)
 
 ## [1.9.1] - 2026-12-03
 
