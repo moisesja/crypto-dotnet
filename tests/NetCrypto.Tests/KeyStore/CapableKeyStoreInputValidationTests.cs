@@ -314,6 +314,77 @@ public class CapableKeyStoreInputValidationTests
             .Should().Throw<ArgumentException>();
     }
 
+    // PR #125 review finding 4: a SignDigest capability no store can honor — another key type, or
+    // a bound other than the digest's 32 bytes — was accepted, and Find returned it.
+
+    [Theory]
+    [InlineData(KeyType.Ed25519, 32)]
+    [InlineData(KeyType.P256, 32)]
+    [InlineData(KeyType.X25519, 32)]
+    [InlineData(KeyType.Ed25519, 7)]
+    [InlineData(KeyType.P256, 1)]
+    public void ASignDigestCapability_ForAKeyTypeOtherThanSecp256k1_IsRefused_NamingKeyType(KeyType keyType, int maxInputBytes)
+    {
+        // When the bound is wrong too, the key type is named: it is checked first.
+        FluentActions.Invoking(() => new KeyStoreCapability(keyType, KeyStoreOperation.SignDigest, null, maxInputBytes))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(31)]
+    [InlineData(33)]
+    [InlineData(int.MaxValue)]
+    public void ASignDigestCapability_WithABoundOtherThan32_IsRefused_NamingMaxInputBytes(int maxInputBytes)
+    {
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, maxInputBytes))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+    }
+
+    [Fact]
+    public async Task AWithExpression_CannotMakeASignDigestCapabilityUnsatisfiable_NamingThePropertySet()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var reference = (await store.GetCapabilitiesAsync()).Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 33 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256, MaxInputBytes = 1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        (reference with { MaxInputBytes = 32 }).Should().Be(reference, "the one valid bound is accepted");
+
+        var generate = new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 512);
+        FluentActions.Invoking(() => generate with { Operation = KeyStoreOperation.SignDigest })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+        (generate with { MaxInputBytes = 32, Operation = KeyStoreOperation.SignDigest })
+            .Should().Be(reference, "setting the bound first makes the same capability the store advertises");
+
+        var p256 = new KeyStoreCapability(KeyType.P256, KeyStoreOperation.Generate, null, 32);
+        FluentActions.Invoking(() => p256 with { Operation = KeyStoreOperation.SignDigest })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+    }
+
+    [Fact]
+    public async Task ACapabilitySet_CannotHoldASignDigestEntryForP256()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var capabilities = await store.GetCapabilitiesAsync();
+        var reference = capabilities.Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => new KeyStoreCapabilitySet("rev", [reference with { KeyType = KeyType.P256 }]))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => capabilities with
+            {
+                Capabilities = [.. capabilities.Capabilities, new KeyStoreCapability(KeyType.P256, KeyStoreOperation.SignDigest, null, 32)],
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        capabilities.Find(KeyType.P256, KeyStoreOperation.SignDigest).Should().BeNull();
+    }
+
     [Fact]
     public void ACapabilitySetRejectsMalformedContents()
     {

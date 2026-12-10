@@ -1,6 +1,65 @@
+using System.Globalization;
+using System.Numerics;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.KeyStore;
+
+/// <summary>
+/// The longest DER encoding a real ECDSA signature can have on P-256 or P-384: <c>r</c> and
+/// <c>s</c> both with their top bit set, so each <c>INTEGER</c> carries a leading zero. Built by
+/// hand from a verified IEEE P1363 signature, not by the library, so a test can show that a DER
+/// length bound admits it: 72 bytes for P-256 and 104 for P-384.
+/// </summary>
+internal static class LongestDerSignature
+{
+    internal static readonly BigInteger P256Order = BigInteger.Parse(
+        "0FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", NumberStyles.HexNumber);
+
+    internal static readonly BigInteger P384Order = BigInteger.Parse(
+        "0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973",
+        NumberStyles.HexNumber);
+
+    /// <summary>
+    /// Signs with <paramref name="signP1363"/> until <c>r</c> has its top bit set (about one try
+    /// in two: the curve's signing is randomized), replaces <c>s</c> with <c>n − s</c> when only
+    /// that one has its top bit set (both verify), and encodes the pair in DER.
+    /// </summary>
+    internal static async Task<byte[]> FromAsync(Func<Task<byte[]>> signP1363, int coordinateLength, BigInteger order)
+    {
+        var topBit = BigInteger.One << (8 * coordinateLength - 1);
+        for (var attempt = 0; attempt < 256; attempt++)
+        {
+            var p1363 = await signP1363();
+            var r = new BigInteger(p1363.AsSpan(0, coordinateLength), isUnsigned: true, isBigEndian: true);
+            var s = new BigInteger(p1363.AsSpan(coordinateLength, coordinateLength), isUnsigned: true, isBigEndian: true);
+            if (r < topBit)
+                continue;
+            if (s < topBit)
+                s = order - s;
+            if (s < topBit)
+                continue;
+
+            var integerLength = 2 + 1 + coordinateLength;
+            var der = new byte[2 + 2 * integerLength];
+            der[0] = 0x30;
+            der[1] = (byte)(2 * integerLength);
+            WriteInteger(der.AsSpan(2, integerLength), r, coordinateLength);
+            WriteInteger(der.AsSpan(2 + integerLength, integerLength), s, coordinateLength);
+            return der;
+        }
+
+        throw new InvalidOperationException("No signature with both top bits set in 256 attempts.");
+    }
+
+    private static void WriteInteger(Span<byte> target, BigInteger value, int coordinateLength)
+    {
+        target[0] = 0x02;
+        target[1] = (byte)(coordinateLength + 1);
+        target[2] = 0x00;
+        value.TryWriteBytes(target[3..], out var written, isUnsigned: true, isBigEndian: true).Should().BeTrue();
+        written.Should().Be(coordinateLength);
+    }
+}
 
 /// <summary>
 /// Shared fixtures and test doubles for the <see cref="ICapableKeyStore"/> suite (issue #26).

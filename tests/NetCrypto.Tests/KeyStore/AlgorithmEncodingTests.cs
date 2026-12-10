@@ -135,4 +135,52 @@ public class AlgorithmEncodingTests
         legacy[0].Should().Be(0x30);
         explicitDer[0].Should().Be(0x30);
     }
+
+    [Fact]
+    public void SignatureLengthOf_PinsTheLengthOfEverySignAlgorithm()
+    {
+        // The one table the store's output check and KeyInstanceSigner share (PR #125 review
+        // finding 3). Written out by hand, and compared as a whole, so an id cannot be added to
+        // the algorithm table without its length being pinned here.
+        var expected = new Dictionary<string, (int Bound, bool Exact)>
+        {
+            ["ed25519"] = (64, true),
+            ["es256-p1363"] = (64, true),
+            ["es384-p1363"] = (96, true),
+            ["es512-p1363"] = (132, true),
+            ["es256k"] = (64, true),
+            ["bls12381g1-basic"] = (96, true),
+            ["bls12381g2-basic"] = (48, true),
+            // SEQUENCE header + 2 × (INTEGER header + L + a leading zero): 2 + 2·(2 + 33) = 72,
+            // 2 + 2·(2 + 49) = 104, and 3 + 2·(2 + 67) = 141 (138 content bytes need a long length).
+            ["es256-der"] = (72, false),
+            ["es384-der"] = (104, false),
+            ["es512-der"] = (141, false),
+        };
+
+        var actual = KeyStoreAlgorithmTable.All
+            .Where(spec => spec.Operation == KeyStoreOperation.Sign)
+            .ToDictionary(spec => spec.Algorithm.Value, spec =>
+            {
+                var length = KeyStoreAlgorithmTable.SignatureLengthOf(spec);
+                return (length.Bound, length.Exact);
+            });
+
+        actual.Should().Equal(expected);
+        FluentActions.Invoking(() => KeyStoreAlgorithmTable.SignatureLengthOf(
+                KeyStoreAlgorithmTable.All.Single(spec => spec.Algorithm == KeyStoreAlgorithms.EcdhP256)))
+            .Should().Throw<ArgumentOutOfRangeException>("an agreement id has no signature length");
+    }
+
+    [Theory]
+    [InlineData(64, true, 64, true)]
+    [InlineData(64, true, 63, false)]
+    [InlineData(64, true, 65, false)]
+    [InlineData(72, false, 72, true)]
+    [InlineData(72, false, 8, true)]
+    [InlineData(72, false, 73, false)]
+    public void SignatureLength_AdmitsExactlyTheLengthOrUpToTheBound(int bound, bool exact, int length, bool admitted)
+    {
+        new SignatureLength(bound, exact).Admits(length).Should().Be(admitted);
+    }
 }
