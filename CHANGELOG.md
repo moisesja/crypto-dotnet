@@ -29,6 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- NetCrypto now depends directly on `Microsoft.Bcl.Cryptography` 10.0.16, so the package
+  requires `>= 10.0.16`. Advisory [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
+  (CVE-2026-128145, high, denial of service) covers 10.0.0 through 10.0.15.
+  `Microsoft.IdentityModel.Tokens` 8.19.1 asks only for `>= 10.0.2`, as does 8.25.0, the latest
+  release. NuGet therefore resolved 10.0.2 for NetCrypto and for its consumers, and NuGet
+  audit failed the warnings-as-errors build. On `net10.0` that package's assembly forwards
+  20 of its 21 public types, `AesGcm` among them, to the shared framework, which the same
+  advisory covers. The package floor does not patch the runtime: applications must also run
+  on .NET runtime 10.0.16 or later. (#119)
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
