@@ -9,10 +9,24 @@ namespace NetCrypto;
 /// (Ed25519 and BLS signatures have no recovery-id concept).
 /// </summary>
 /// <remarks>
+/// <para>
 /// <b>Boundary (PRD FR-12 ruling):</b> implementations return the <i>raw</i> recovery id
 /// (0–3) only. EVM <c>v</c>-encoding — legacy <c>27 + recid</c> or EIP-155
 /// <c>35 + recid + 2·chainId</c> — and the Keccak-256 digest computation itself are the
 /// wallet layer's responsibility and are deliberately absent from this library.
+/// </para>
+/// <para>
+/// <b>Validity, not identical bytes.</b> An implementation returns a <em>valid</em> recoverable
+/// signature: a 64-byte <c>R‖S</c> with <c>S ≤ n/2</c> and a raw recovery id 0–3 that recovers,
+/// over the given digest, to <see cref="PublicKey"/>. It does not promise the same bytes when
+/// the same digest is signed again: an implementation backed by an HSM or KMS may choose a
+/// random nonce on every call. A caller that needs to recognize a retry's result recovers the
+/// public key from it rather than comparing bytes. In this library <see cref="KeyPairSigner"/>
+/// is deterministic (RFC 6979 nonces, through <see cref="Secp256k1Recoverable.Sign"/>).
+/// <see cref="KeyInstanceSigner"/> and <see cref="KeyStoreSigner"/> return what their store
+/// produced, so they are deterministic exactly when the store is, as
+/// <see cref="CapableInMemoryKeyStore"/> and <see cref="InMemoryKeyStore"/> are.
+/// </para>
 /// </remarks>
 public interface IRecoverableDigestSigner
 {
@@ -31,8 +45,12 @@ public interface IRecoverableDigestSigner
     /// </summary>
     /// <param name="digest32">The 32-byte digest to sign (e.g. a Keccak-256 hash computed by the caller).</param>
     /// <param name="ct">A token to cancel the operation.</param>
-    /// <returns>The compact signature and raw recovery id. Signatures are deterministic
-    /// (RFC 6979) and low-S normalized, matching <see cref="Secp256k1Recoverable.Sign"/>.</returns>
+    /// <returns>
+    /// A valid recoverable signature: the 64-byte compact <c>R‖S</c>, low-S normalized
+    /// (<c>S ≤ n/2</c>), and the raw recovery id 0–3, which together recover to
+    /// <see cref="PublicKey"/> over <paramref name="digest32"/>. Signing the same digest again may
+    /// give different bytes; see the remarks on <see cref="IRecoverableDigestSigner"/>.
+    /// </returns>
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
     /// <exception cref="NotSupportedException">The backing key's type does not support
     /// recoverable ECDSA (non-secp256k1 in this library).</exception>

@@ -580,7 +580,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 ct,
                 callerInputParameterName: null);
 
-            var checkedSignature = CheckedResult(signature, ExpectedSignatureLength(spec), "signature");
+            var checkedSignature = CheckedSignature(signature, spec);
             RequireSpeaksForTheAdvertisedKey(entry, spec, data, checkedSignature);
             return Task.FromResult(checkedSignature);
         }
@@ -696,9 +696,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// and checked against this store's capabilities before the key is read, so an unadvertised
     /// algorithm is reported
     /// ahead of a cancelled token; that the key's type matches the algorithm is checked once the
-    /// key is read. A key whose stored public key has a length its type does not allow, which only
-    /// the legacy <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> can store, is
-    /// reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// key is read. The legacy <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> stores
+    /// a public key as given. An EC public key stored that way in uncompressed SEC1 form is valid,
+    /// and the signer keeps it in that form. One the signer cannot verify against (for an EC key
+    /// type, not a valid SEC1 point on the curve; for Ed25519 or BLS12-381, a length its type does
+    /// not allow) is reported as <see cref="KeyStoreError.Unavailable"/>.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid argument, a store disposed before the call, an unadvertised algorithm, or a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
@@ -730,9 +732,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             catch (ArgumentException ex)
             {
                 // Every argument was validated above, so this is the stored metadata: the legacy
-                // ImportAsync(alias, KeyPair) stores a pair as given, so its public key can have a
-                // length the key type does not allow. That is the store's state, not the caller's
-                // fault, and the signer could not verify anything against it.
+                // ImportAsync(alias, KeyPair) stores a pair as given, so its public key can be one
+                // the key type does not allow. That is the store's state, not the caller's fault,
+                // and the signer could not verify anything against it.
                 throw new KeyStoreException(
                     KeyStoreError.Unavailable,
                     $"The key stored under alias '{alias}' has public metadata a signer cannot verify against.", ex);
@@ -1188,6 +1190,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         if (_ownsBackend)
             _backend.Dispose();
     }
+
+    /// <summary>
+    /// Whether this store or its backend is disposed. <see cref="KeyInstanceSigner"/> lets an
+    /// <see cref="ObjectDisposedException"/> from this store through only when this is
+    /// <c>true</c>, as this store's own exception filters do for one from a provider.
+    /// </summary>
+    internal bool IsDisposed => _disposed || _backend.Disposed;
 
     // ---------------------------------------------------------------- internals
 
@@ -1744,9 +1753,14 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <summary>
     /// Validates and defensively copies a provider result before it reaches the caller (NFR-6):
     /// a provider may return a wrongly-sized buffer and may retain and later mutate the array it
-    /// returned. Only the verified private copy is handed out.
+    /// returned. The length is checked before the copy, so an oversized result costs none. Only
+    /// the verified private copy is handed out.
     /// </summary>
-    private static byte[] CheckedResult(byte[] result, int? expectedLength, string what)
+    /// <param name="result">What the provider returned.</param>
+    /// <param name="expectedLength">The exact length the algorithm fixes, if it fixes one.</param>
+    /// <param name="what">What the result is, for the message.</param>
+    /// <param name="maxLength">An upper bound, for an encoding whose length is not fixed.</param>
+    private static byte[] CheckedResult(byte[] result, int? expectedLength, string what, int? maxLength = null)
     {
         if (result is null || result.Length == 0)
             throw new KeyStoreException(
@@ -1758,24 +1772,27 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 $"The cryptographic provider returned a {result.Length}-byte {what}; " +
                 $"the requested algorithm produces {expected} bytes.");
 
+        if (maxLength is { } max && result.Length > max)
+            throw new KeyStoreException(
+                KeyStoreError.Unavailable,
+                $"The cryptographic provider returned a {result.Length}-byte {what}; " +
+                $"the requested algorithm produces at most {max} bytes.");
+
         return (byte[])result.Clone();
     }
 
-    // Lengths the algorithm identifier fixes. DER is deliberately absent: its encoding is
-    // variable-width, so there is nothing honest to assert beyond non-emptiness.
-    private static int? ExpectedSignatureLength(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
+    /// <summary>
+    /// <see cref="CheckedResult"/> for a signature under a <see cref="KeyStoreOperation.Sign"/>
+    /// identifier: the exact length the identifier fixes or, for DER, its upper bound, from the
+    /// table <see cref="KeyInstanceSigner"/> uses too.
+    /// </summary>
+    private static byte[] CheckedSignature(byte[] signature, KeyStoreAlgorithmSpec spec)
     {
-        "ed25519" => 64,
-        "es256-p1363" => 64,
-        "es384-p1363" => 96,
-        "es512-p1363" => 132,
-        "es256k" => 64,
-        // Signature and public key live in opposite groups: a G1 public key pairs with a
-        // 96-byte G2 signature, and a G2 public key with a 48-byte G1 signature.
-        "bls12381g1-basic" => 96,
-        "bls12381g2-basic" => 48,
-        _ => null,
-    };
+        var length = KeyStoreAlgorithmTable.SignatureLengthOf(spec);
+        return length.Exact
+            ? CheckedResult(signature, length.Bound, "signature")
+            : CheckedResult(signature, expectedLength: null, "signature", maxLength: length.Bound);
+    }
 
     private static int? ExpectedSharedSecretLength(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
     {
