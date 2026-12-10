@@ -58,9 +58,17 @@ public sealed class InMemoryKeyStoreBackend : IDisposable
     /// <see cref="ObjectDisposedException"/>. The mutation ledger holds only public metadata,
     /// so it needs no wiping.
     /// </summary>
+    /// <remarks>
+    /// Waits for an operation in progress on any store over this backend to finish first.
+    /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is
+    /// interrupted while it waits, this call still wipes every key and returns, and the interrupt
+    /// stays pending on the thread, as if it had arrived just after the call returned.
+    /// </remarks>
     public void Dispose()
     {
-        lock (Gate)
+        // Taken without letting an interrupt skip the wipe (#122). A store that owns this backend
+        // has already marked itself disposed, so a skipped wipe here would never be retried.
+        using (UninterruptibleLock.Enter(Gate))
         {
             if (Disposed)
                 return;

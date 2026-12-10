@@ -259,10 +259,16 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// completes with that read: zeroing mid-read would blank the buffers the reader is borrowing
     /// and hand the accepting store an all-zero key. <see cref="Dispose"/> and
     /// <see cref="Discard"/> remain idempotent and non-throwing.
+    /// <para>
+    /// <see cref="Thread.Interrupt"/> does not skip the latch or the wipe: if the thread is
+    /// interrupted while this call waits for the instance's lock, the call still completes, and the
+    /// interrupt stays pending on the thread, as if it had arrived just after the call returned.
+    /// </para>
     /// </remarks>
     public void Dispose()
     {
-        lock (_gate)
+        // Taken without letting an interrupt skip the latch or the wipe (#122).
+        using (UninterruptibleLock.Enter(_gate))
         {
             if (_consumed)
                 return;
@@ -322,6 +328,14 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// adds no wrapping and no translation. The consumption latch and the wipe happen
     /// regardless.
     /// </para>
+    /// <para>
+    /// <see cref="Thread.Interrupt"/> does not skip them either. If the thread is interrupted
+    /// while this call waits for the instance's lock after the read, the call still latches and
+    /// wipes, then returns the reader's result or propagates the reader's exception. The interrupt
+    /// stays pending on the thread, as if it had arrived just after the call returned. An
+    /// interrupt while the call waits to claim the read, before the reader runs, throws
+    /// <see cref="ThreadInterruptedException"/> and leaves the material unread.
+    /// </para>
     /// </remarks>
     /// <typeparam name="T">The reader's result type — in practice the store's own key handle.</typeparam>
     /// <param name="read">The store's acceptance path. Invoked at most once — exactly once when this method does not throw before the read.</param>
@@ -369,7 +383,9 @@ public sealed class TransferableKeyMaterial : IDisposable
         }
         finally
         {
-            lock (_gate)
+            // Taken without letting an interrupt skip it (#122): otherwise _reading would stay
+            // set, the latch would never close, and the secret would never be wiped.
+            using (UninterruptibleLock.Enter(_gate))
             {
                 _reading = false;
                 // Latch here, not before the read: material that has been exposed to a store is

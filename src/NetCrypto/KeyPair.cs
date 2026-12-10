@@ -225,11 +225,18 @@ public sealed class KeyPair : IDisposable
     /// disposed. Idempotent; subsequent key-material access throws
     /// <see cref="ObjectDisposedException"/>.
     /// </summary>
+    /// <remarks>
+    /// Waits for an in-flight <see cref="WithPrivateKey{T}"/> borrow to return before wiping.
+    /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is
+    /// interrupted while it waits, this call still wipes the material and returns, and the
+    /// interrupt stays pending on the thread, as if it had arrived just after the call returned.
+    /// </remarks>
     public void Dispose()
     {
         // Under _gate so the wipe cannot interleave with a concurrent read/borrow: a reader either
         // finishes before this runs, or sees _disposed and throws — never reads a half-wiped buffer.
-        lock (_gate)
+        // Taken without letting an interrupt skip the wipe (#122).
+        using (UninterruptibleLock.Enter(_gate))
         {
             if (_disposed)
                 return;
