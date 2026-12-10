@@ -1223,12 +1223,13 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`, so an interrupt cannot skip their wipe
    either. `InMemoryKeyStore.Dispose` also wipes without taking any of its dictionary's internal
    locks, since an interrupt could end a wait for one after the store was already marked disposed,
-   and its `GenerateAsync` wipes the generated pair on every failure before the dictionary holds
-   it, an interrupted wait for those locks included. The cost: an interrupt no longer frees a
-   thread from these waits. A thread disposing a pair while another call holds the pair's lock
-   and does not return (a `WithPrivateKey` callback, or a store's call into its crypto provider),
-   or a backend whose injected generator, provider or clock does not return, waits for it even
-   when interrupted.
+   and its `GenerateAsync` wipes the generated pair whenever the call throws and the dictionary
+   does not hold that pair, an interrupted wait for those locks included. The cost: an interrupt
+   no longer frees a thread from these waits. A thread disposing a pair while another thread
+   holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's call into
+   its crypto provider), or a backend whose injected generator, provider or clock does not return,
+   waits for it even when interrupted. That includes a store's generate or import retiring a
+   pair its key generator returned and still holds.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
@@ -1267,8 +1268,10 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   request-based delete interrupted while another thread holds the stored pair's lock wipes the
   pair and records the delete. The legacy `InMemoryKeyStore.Dispose` finishes, with every key
   wiped, while another thread holds every internal lock of its dictionary and an interrupt is
-  pending; its `GenerateAsync`, interrupted while it waits for one of those locks, wipes the
-  pair it generated. Each test fails with its fix reverted (issue #122).
+  pending. Its `GenerateAsync`, interrupted while it waits for one of those locks before storing,
+  wipes the pair it generated; interrupted while it waits for one after storing (to grow the
+  table), it leaves the stored pair intact, and the key still signs. Each test fails with its fix
+  reverted (issue #122).
 - [ ] Ordinary and recoverable secp256k1 signing wipe private key material from
   backend-owned buffers on return and exception. Tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).
