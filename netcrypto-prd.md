@@ -652,12 +652,15 @@ the store references, and validates the copy. What it validates is what it store
 call returns, it disposes the generator's instance on every path, the successful one included
 (FR-18). A generator may keep its instance and dispose it, write to it, or return it again, and
 none of that reaches a key these members stored. (The legacy `GenerateAsync(alias, keyType)`
-still stores the instance it gets, so a generator that hands one instance to both can see the
-legacy key wiped; [#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy
-surface.) An instance returned again after the store disposed it cannot be copied and is refused
-as `Unavailable`. Two calls that both copy one instance before either disposes it each store their
-own copy of the same key. No store can prevent that, just as it cannot tell when a generator
-returns equal bytes twice. The store's copy is disposed on every path on which the backend does
+and `ImportAsync(alias, KeyPair)` still store the pair they are given. A pair a legacy member
+stored can be wiped if a generator later returns that same instance to these members.
+[#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
+instance returned again after the store disposed it cannot be copied and is refused as
+`Unavailable`. Request calls on one backend run the generator under that backend's lock, so a
+second call can get the instance only after the first has disposed it, and is refused. Two stores
+over different backends can each copy one instance before either disposes it, and each keep a copy
+of the same key. The store does not track instance identity across backends, and no store can
+detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
 not end up holding it: a copy that fails validation, and an injected `TimeProvider` that throws
 before the commit.
 

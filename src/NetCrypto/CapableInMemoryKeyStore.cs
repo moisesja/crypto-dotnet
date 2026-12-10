@@ -133,10 +133,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     private volatile bool _disposed;
 
     /// <summary>
-    /// Test seam, observe only: called with each key pair this store creates as its own copy of
-    /// key-generator output, the moment the copy exists. The library never sets it. The copy is
-    /// what the store stores, so without this a test cannot see whether a copy the backend did
-    /// not end up holding was wiped.
+    /// Test hook: called with each key pair this store creates as its own copy of key-generator
+    /// output, the moment the copy exists and before it is validated. The library never sets it.
+    /// The copy is what the store stores, so without this a test cannot see whether a copy the
+    /// backend did not end up holding was wiped. Tests also use the moment to act as a hostile
+    /// generator could.
     /// </summary>
     internal Action<KeyPair>? OwnedCopyCreated { get; init; }
 
@@ -279,8 +280,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
                 // The generator and the time provider are injected code running under this lock,
                 // and either can dispose the store or its backend; Dispose is not refused by the
-                // operation scope. Committing now would hand the key to a backend whose Dispose
-                // has already run, and it would never be wiped.
+                // operation scope. Committing now would report success from a disposed store, or
+                // hand the key to a backend whose Dispose has already run, where nothing would
+                // ever wipe it.
                 ThrowIfDisposed();
 
                 var instanceId = NewInstanceId();
@@ -1131,13 +1133,16 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// a span it is lent. So the store copies first, in one borrow, and validates only the copy:
     /// what it validates is what it stores. The request paths never store the generator's
     /// instance, so disposing it cannot wipe a key they stored. The legacy
-    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> still stores the instance
-    /// it gets, so a generator that hands one instance to both can see the legacy key wiped
-    /// (issue #118 removes the legacy surface). An instance returned again after this disposed it
-    /// cannot be borrowed. Neither can a pair the generator disposed before the copy. The
-    /// <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
-    /// validation failure. A generator can still hand one key to two calls that copy it before
-    /// either disposes it, just as it can return equal bytes in two instances; no store can tell.
+    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> and
+    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> still store the pair they are
+    /// given, so a pair one of them stored can be wiped if a generator later returns that same
+    /// instance here (issue #118 removes the legacy surface). An instance returned again after this
+    /// disposed it cannot be borrowed. Neither can a pair the generator disposed before the copy.
+    /// The <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
+    /// validation failure. Request calls on one backend run the generator under its lock, so a
+    /// second call there gets the instance only after this disposed it. Two stores over different
+    /// backends can each copy one instance before either disposes it: the store does not track
+    /// instance identity across backends, and no store can detect equal bytes in two instances.
     /// </remarks>
     private KeyPair OwnValidatedCopy(KeyPair returned, KeyType expectedType, out byte[] publicKey)
     {

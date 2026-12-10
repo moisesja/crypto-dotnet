@@ -58,9 +58,10 @@ public class GeneratorOwnershipTests
     {
         // Round 1 F2: the store used to keep the generator's own instance. A generator that
         // returned it again, on a later call, made two aliases share one pair, and a second call
-        // the store refused wiped the key the first call had stored. (Two calls that copy one
-        // instance concurrently, before either wipes it, each keep a copy of the same key: no
-        // store can prevent that, as it cannot spot equal bytes in two instances.)
+        // the store refused wiped the key the first call had stored. (Over one backend the
+        // generator runs under the backend lock, so a second call always sees the wiped instance.
+        // Two stores over different backends can each copy one instance before either wipes it;
+        // the store does not track instance identity across backends.)
         var generator = new ScriptedKeyGenerator { ReuseInstance = true };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = NewStore(backend, generator);
@@ -98,7 +99,7 @@ public class GeneratorOwnershipTests
         // private half does not match the public key it advertises.
         using var keyA = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         using var keyB = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
-        var generator = new RewritingKeyGenerator(keyA, keyB);
+        var generator = new RewritingKeyGenerator(publicFrom: keyA, privateFrom: keyB, rewriteTo: keyA);
         var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
@@ -107,7 +108,7 @@ public class GeneratorOwnershipTests
             OwnedCopyCreated = copy =>
             {
                 copies.Record(copy);
-                generator.RewriteToKeyA();
+                generator.Rewrite();
             },
         };
 
@@ -121,6 +122,53 @@ public class GeneratorOwnershipTests
         backend.Keys.Should().BeEmpty("a pair whose copy fails validation is not stored");
         copies.Copies.Should().ContainSingle();
         CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
+    }
+
+    [Theory]
+    [MemberData(nameof(AllPaths))]
+    public async Task AGeneratorThatCorruptsItsInstanceAfterTheCopy_CannotChangeTheStoredKey(Path path)
+    {
+        // Round 4 R4-1, the reverse of the test above. The generator returns key A, consistent, and
+        // keeps it. Right after the store has copied it, the generator writes key B's private key
+        // into its own instance. The store validated and stores its copy, so it keeps exactly key
+        // A: the call succeeds and the stored key is A's private key under A's public key.
+        using var keyA = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var keyB = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var generator = new RewritingKeyGenerator(publicFrom: keyA, privateFrom: keyA, rewriteTo: keyB);
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy =>
+            {
+                copies.Record(copy);
+                generator.Rewrite();
+            },
+        };
+
+        var info = await Through(store, path, "k", keyA);
+
+        generator.Rewrote.Should().BeTrue("the generator rewrote its instance after the copy");
+        info.PublicKey.Should().Equal(keyA.PublicKey);
+        var stored = backend.Keys[("ns", "k")].KeyPair;
+        stored.Should().BeSameAs(copies.Copies.Single(), "the store keeps its own copy");
+        var storedPrivate = stored.WithPrivateKey(privateKey => privateKey.ToArray());
+        var expectedPrivate = keyA.WithPrivateKey(privateKey => privateKey.ToArray());
+        try
+        {
+            storedPrivate.Should().Equal(expectedPrivate, "the stored private key is the one that was validated");
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(storedPrivate);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(expectedPrivate);
+        }
+
+        var signature = await store.SignAsync(
+            new KeySignRequest("k", info.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+        CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, keyA.PublicKey, Payload, signature)
+            .Should().BeTrue("the stored key signs under the public key it advertises");
     }
 
     [Fact]
@@ -304,19 +352,19 @@ public class GeneratorOwnershipTests
     }
 
     /// <summary>
-    /// Returns key A's public half with key B's private half, keeps the instance, and on request
-    /// writes A's private key into it through the span <see cref="KeyPair.WithPrivateKey{T}"/>
-    /// lends, which needs no unsafe code.
+    /// Returns a pair with one key's public half and another's private half (possibly the same
+    /// key), keeps the instance, and on request writes a third private key into it through the
+    /// span <see cref="KeyPair.WithPrivateKey{T}"/> lends, which needs no unsafe code.
     /// </summary>
-    private sealed class RewritingKeyGenerator(KeyPair keyA, KeyPair keyB) : IKeyGenerator
+    private sealed class RewritingKeyGenerator(KeyPair publicFrom, KeyPair privateFrom, KeyPair rewriteTo) : IKeyGenerator
     {
         private KeyPair? _returned;
 
         internal bool Rewrote { get; private set; }
 
-        public KeyPair Generate(KeyType keyType) => _returned = Mismatched();
+        public KeyPair Generate(KeyType keyType) => _returned = Combined();
 
-        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => _returned = Mismatched();
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => _returned = Combined();
 
         public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
             => throw new NotSupportedException();
@@ -326,10 +374,10 @@ public class GeneratorOwnershipTests
         public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> ed25519PublicKey)
             => throw new NotSupportedException();
 
-        internal void RewriteToKeyA()
+        internal void Rewrite()
         {
             var target = _returned!;
-            var privateA = keyA.WithPrivateKey(source => source.ToArray());
+            var privateA = rewriteTo.WithPrivateKey(source => source.ToArray());
             try
             {
                 target.WithPrivateKey(lent =>
@@ -347,12 +395,12 @@ public class GeneratorOwnershipTests
             Rewrote = true;
         }
 
-        private KeyPair Mismatched() => keyB.WithPrivateKey(privateB =>
+        private KeyPair Combined() => privateFrom.WithPrivateKey(privateHalf =>
         {
-            var privateCopy = privateB.ToArray();
+            var privateCopy = privateHalf.ToArray();
             try
             {
-                return new KeyPair { KeyType = KeyType.Ed25519, PublicKey = keyA.PublicKey, PrivateKey = privateCopy };
+                return new KeyPair { KeyType = KeyType.Ed25519, PublicKey = publicFrom.PublicKey, PrivateKey = privateCopy };
             }
             finally
             {

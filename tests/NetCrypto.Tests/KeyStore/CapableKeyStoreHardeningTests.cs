@@ -507,6 +507,7 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.WrongKeyType)]
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
+    [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnImport(InvalidGeneratorOutput output)
     {
         using var backend = new InMemoryKeyStoreBackend();
@@ -522,6 +523,13 @@ public class CapableKeyStoreHardeningTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeAssignableTo<Exception>();
+        if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+        {
+            // Issue #39, round 4 R4-2: only the key-type check refuses a mislabelled pair.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+                .Which.Message.Should().Contain("returned X25519");
+        }
+
         material.IsConsumed.Should().BeTrue();
         (await store.ListAsync()).Should().BeEmpty();
     }
