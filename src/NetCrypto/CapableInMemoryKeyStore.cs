@@ -273,8 +273,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
             // Nothing has happened yet. An already-cancelled call stops here, before the clock is
             // read; ReadCommitTime checks the token again once the clock has returned. Past that
-            // second check the mutation is irreversible, so cancellation is never consulted again
-            // — a cancelled token must not be reported as a rollback that did not occur.
+            // second check the store invokes the generator, injected code whose effects outside
+            // the store it cannot undo, so that is where acceptance begins and cancellation is not
+            // consulted again.
             ct.ThrowIfCancellationRequested();
 
             if (_backend.Keys.ContainsKey(KeyKey(request.Alias)))

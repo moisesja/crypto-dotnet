@@ -726,7 +726,7 @@ agreement paths classify a provider's (#46):
 
 | What the clock throws | Reported as |
 |---|---|
-| `OperationCanceledException`, with the caller's token cancelled | passes through; nothing has changed, so the cancellation is honest |
+| `OperationCanceledException`, with the caller's token cancelled | passes through; the mutation has changed nothing, so the cancellation is honest |
 | `OperationCanceledException`, with the token not cancelled | `Unavailable` |
 | `ObjectDisposedException`, with the store or its backend disposed | passes through; the disposal re-check reports the same |
 | `ObjectDisposedException`, with both live | `Unavailable` |

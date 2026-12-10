@@ -471,6 +471,86 @@ public class MutationClockTests
     }
 
     [Theory]
+    [MemberData(nameof(AllMutationsAndDisposalWithCancellation))]
+    public async Task AClockThatDisposesAndCancelsAndThrowsTheCancellation_PassesItThrough(
+        Mutation mutation, string disposed)
+    {
+        // Post-fix adversarial pass, F1: the cancellation filter runs before the disposal one, so
+        // a clock that disposes, cancels and throws the caller's cancellation gets it back. The
+        // mutation itself changes nothing either way.
+        using var h = await Harness.CreateAsync(mutation);
+        using var cts = new CancellationTokenSource();
+        h.Clock.Fault = () =>
+        {
+            if (disposed == "store")
+                h.Store.Dispose();
+            else
+                h.Backend.Dispose();
+            cts.Cancel();
+            return new OperationCanceledException(cts.Token);
+        };
+
+        var act = () => h.RunAsync(h.Store, cts.Token);
+
+        (await act.Should().ThrowExactlyAsync<OperationCanceledException>(
+                "the caller's token is cancelled when the store's filters see the clock's cancellation"))
+            .Which.Should().BeSameAs(h.Clock.LastThrown);
+        await h.ShouldHaveHadNoEffectAsync();
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task AConflictingRequestWithACancelledToken_GetsTheConflict_WithoutReadingTheClock(Mutation mutation)
+    {
+        // Post-fix adversarial pass, F2: the replay lookup, and with it a conflict, comes before
+        // both token checks, so a conflict is reported even with a cancelled token.
+        using var h = await Harness.CreateAsync(mutation);
+        await h.RunAsync(h.Store);
+        h.Clock.Fault = () => new ClockFailureException();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var otherKey = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var otherMaterial = TransferableKeyMaterial.FromKeyPair(otherKey);
+
+        Func<Task> act = mutation switch
+        {
+            Mutation.Generate => () => h.Store.GenerateAsync(
+                new KeyGenerateRequest(h.OperationId, "other", KeyType.Ed25519), cts.Token),
+            Mutation.Import => () => h.Store.ImportAsync(
+                new KeyImportRequest(h.OperationId, "other", otherMaterial), cts.Token),
+            _ => () => h.Store.DeleteAsync(
+                new KeyDeleteRequest(h.OperationId, "other", h.TargetInstance), cts.Token),
+        };
+
+        (await act.Should().ThrowExactlyAsync<KeyStoreException>("the operation id was used for a different request"))
+            .Which.Error.Should().Be(KeyStoreError.IdempotencyConflict);
+        h.Clock.Reads.Should().Be(1, "only the first call read the clock");
+        otherMaterial.IsConsumed.Should().BeFalse("a conflicting request's material is left with the caller");
+    }
+
+    [Theory]
+    [InlineData(Mutation.Generate)]
+    [InlineData(Mutation.Import)]
+    public async Task AnAliasThatExistsWithACancelledToken_GetsTheCancellation_WithoutReadingTheClock(Mutation mutation)
+    {
+        // Post-fix adversarial pass, F3: the token check comes before the duplicate-alias check.
+        using var h = await Harness.CreateAsync(mutation);
+        using (var seeder = CapableStoreTestSupport.NewStore(h.Backend, Namespace))
+            await seeder.SeedAsync(Alias, KeyType.Ed25519);
+        h.Clock.Fault = () => new ClockFailureException();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var act = () => h.RunAsync(h.Store, cts.Token);
+
+        await act.Should().ThrowExactlyAsync<OperationCanceledException>("the token is checked before the alias");
+        h.Clock.Reads.Should().Be(0, "a cancelled call does not read the clock");
+        h.Generator.Returned.Should().BeEmpty("the generator was not run");
+        if (h.Material is not null)
+            h.Material.IsConsumed.Should().BeFalse("the material was not accepted");
+    }
+
+    [Theory]
     [MemberData(nameof(AllMutations))]
     public async Task EachReceipt_RecordsTheClockReadOfItsOwnCall(Mutation mutation)
     {
