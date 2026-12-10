@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.KeyStore;
@@ -53,11 +54,13 @@ public class GeneratorOwnershipTests
 
     [Theory]
     [MemberData(nameof(AllPaths))]
-    public async Task AGeneratorThatReturnsTheSameInstanceAgain_CannotWipeOrShareAStoredKey(Path path)
+    public async Task AnInstanceReturnedAgainAfterTheStoreWipedIt_IsRefused_AndTheStoredKeyIsUntouched(Path path)
     {
         // Round 1 F2: the store used to keep the generator's own instance. A generator that
-        // returned it again made two aliases share one pair, and a second call the store refused
-        // wiped the key the first call had stored.
+        // returned it again, on a later call, made two aliases share one pair, and a second call
+        // the store refused wiped the key the first call had stored. (Two calls that copy one
+        // instance concurrently, before either wipes it, each keep a copy of the same key: no
+        // store can prevent that, as it cannot spot equal bytes in two instances.)
         var generator = new ScriptedKeyGenerator { ReuseInstance = true };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = NewStore(backend, generator);
@@ -79,6 +82,68 @@ public class GeneratorOwnershipTests
             new KeySignRequest("a", first.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, first.PublicKey, Payload, signature)
             .Should().BeTrue("the key stored under the first alias was neither shared nor wiped");
+    }
+
+    // ---------------------------------------------------------- validation covers what is stored
+
+    [Theory]
+    [MemberData(nameof(AllPaths))]
+    public async Task AGeneratorThatRewritesItsInstanceAfterTheCopy_CannotGetAnUnvalidatedKeyStored(Path path)
+    {
+        // Round 3 F1. The generator returns a pair whose public half is key A's and whose private
+        // half is key B's, and keeps it. Right after the store has copied it, the generator writes
+        // A's private key into its own instance through a span it is lent (no unsafe code). The
+        // instance now looks consistent and the copy does not. The store must validate the copy
+        // it stores: it refuses the pair. Validating the instance instead would store a key whose
+        // private half does not match the public key it advertises.
+        using var keyA = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var keyB = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var generator = new RewritingKeyGenerator(keyA, keyB);
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy =>
+            {
+                copies.Record(copy);
+                generator.RewriteToKeyA();
+            },
+        };
+
+        var act = () => Through(store, path, "k", keyA);
+
+        var thrown = (await act.Should().ThrowAsync<KeyStoreException>(
+            "the copy the store would keep has mismatched halves")).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+        generator.Rewrote.Should().BeTrue("the generator rewrote its instance after the copy, before validation");
+        backend.Keys.Should().BeEmpty("a pair whose copy fails validation is not stored");
+        copies.Copies.Should().ContainSingle();
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
+    }
+
+    [Fact]
+    public async Task RequestImport_WhoseTransferredPublicKeyDoesNotMatch_WipesTheStoresCopy()
+    {
+        // Round 3 F2: the request is the caller's fault (rule 13), but the store has already made
+        // its own copy of the derived pair, and that copy must not be left unwiped.
+        using var keyA = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var keyB = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = NewStore(backend, new RecordingKeyGenerator(), copies: copies);
+        using var material = keyA.WithPrivateKey(
+            privateKey => TransferableKeyMaterial.FromRawKey(KeyType.Ed25519, keyB.PublicKey, privateKey));
+
+        var act = () => store.ImportAsync(
+            new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material));
+
+        (await act.Should().ThrowAsync<ArgumentException>("the transferred halves do not belong together"))
+            .Which.ParamName.Should().Be("request");
+        backend.Keys.Should().BeEmpty();
+        copies.Copies.Should().ContainSingle("the store copied the derived pair before it compared it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
     }
 
     // ---------------------------------------------------------- injected code disposes the store
@@ -236,6 +301,64 @@ public class GeneratorOwnershipTests
             during?.Invoke();
             return pair;
         }
+    }
+
+    /// <summary>
+    /// Returns key A's public half with key B's private half, keeps the instance, and on request
+    /// writes A's private key into it through the span <see cref="KeyPair.WithPrivateKey{T}"/>
+    /// lends, which needs no unsafe code.
+    /// </summary>
+    private sealed class RewritingKeyGenerator(KeyPair keyA, KeyPair keyB) : IKeyGenerator
+    {
+        private KeyPair? _returned;
+
+        internal bool Rewrote { get; private set; }
+
+        public KeyPair Generate(KeyType keyType) => _returned = Mismatched();
+
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => _returned = Mismatched();
+
+        public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
+            => throw new NotSupportedException();
+
+        public KeyPair DeriveX25519FromEd25519(KeyPair ed25519KeyPair) => throw new NotSupportedException();
+
+        public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> ed25519PublicKey)
+            => throw new NotSupportedException();
+
+        internal void RewriteToKeyA()
+        {
+            var target = _returned!;
+            var privateA = keyA.WithPrivateKey(source => source.ToArray());
+            try
+            {
+                target.WithPrivateKey(lent =>
+                {
+                    var writable = MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(lent), lent.Length);
+                    privateA.CopyTo(writable);
+                    return 0;
+                });
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateA);
+            }
+
+            Rewrote = true;
+        }
+
+        private KeyPair Mismatched() => keyB.WithPrivateKey(privateB =>
+        {
+            var privateCopy = privateB.ToArray();
+            try
+            {
+                return new KeyPair { KeyType = KeyType.Ed25519, PublicKey = keyA.PublicKey, PrivateKey = privateCopy };
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateCopy);
+            }
+        });
     }
 
     /// <summary>A real clock that runs <see cref="OnRead"/> on the first read it sees.</summary>

@@ -29,11 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VerifyProof`. (#49)
 - **Breaking change.** `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)` and
   `ImportAsync(KeyImportRequest)` no longer keep the key pair the `IKeyGenerator` returns. As soon
-  as the generator returns a pair, the store copies it into one that only the store references,
-  disposes the generator's instance, and validates and stores the copy. A custom generator must
-  not use, or return again, a pair it has returned: the store has already disposed it. A pair
-  returned again is refused as `KeyStoreException(Unavailable)`, whose inner exception is the
-  `ObjectDisposedException`. Earlier versions stored the generator's own instance. A generator
+  as the generator returns a pair, the store copies it into one that only the store references
+  and validates and stores the copy. It disposes the generator's instance before the call returns,
+  whether or not the call succeeds. A custom generator must not use, or return again, a pair it
+  has returned. A pair returned again after the store disposed it is refused as
+  `KeyStoreException(Unavailable)`, whose inner exception is the `ObjectDisposedException`. Earlier versions stored the generator's own instance. A generator
   that kept it could dispose it and leave the store holding a wiped key. It could also return it
   again, making two aliases share one key and letting a later refused call wipe the stored key.
   (#39)

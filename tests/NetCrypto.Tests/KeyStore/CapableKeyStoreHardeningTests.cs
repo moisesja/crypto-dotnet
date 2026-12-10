@@ -452,6 +452,7 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.WrongKeyType)]
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
+    [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output)
     {
         var generator = new InvalidOutputGenerator(output);
@@ -488,8 +489,15 @@ public class CapableKeyStoreHardeningTests
         }
         else
         {
+            if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+            {
+                // Valid Ed25519 bytes under an X25519 label: only the key-type check refuses it.
+                thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+                    .Which.Message.Should().Contain("returned X25519");
+            }
+
             CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
-            copies.Copies.Should().ContainSingle("the store copies the pair before it validates it");
+            copies.Copies.Should().ContainSingle("the store made its own copy before it refused the pair");
             CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
         }
     }
@@ -538,7 +546,7 @@ public class CapableKeyStoreHardeningTests
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
         (await store.ListAsync()).Should().BeEmpty();
         CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
-        copies.Copies.Should().ContainSingle("the store copies the pair before it validates it");
+        copies.Copies.Should().ContainSingle("the store made its own copy before it refused the pair");
         CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
     }
 
@@ -819,6 +827,9 @@ public class CapableKeyStoreHardeningTests
         WrongKeyType,
         Disposed,
         MalformedSameType,
+
+        /// <summary>Well-formed Ed25519 key bytes under an X25519 label.</summary>
+        MislabelledSameBytes,
     }
 
     private sealed class InvalidOutputGenerator(InvalidGeneratorOutput output) : IKeyGenerator
@@ -850,6 +861,28 @@ public class CapableKeyStoreHardeningTests
                     PublicKey = new byte[32],
                     PrivateKey = [0x01],
                 };
+
+            if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+            {
+                using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+                return ed25519.WithPrivateKey(privateKey =>
+                {
+                    var privateCopy = privateKey.ToArray();
+                    try
+                    {
+                        return new KeyPair
+                        {
+                            KeyType = KeyType.X25519,
+                            PublicKey = ed25519.PublicKey,
+                            PrivateKey = privateCopy,
+                        };
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(privateCopy);
+                    }
+                });
+            }
 
             var pair = CapableStoreTestSupport.KeyGenerator.Generate(
                 output == InvalidGeneratorOutput.WrongKeyType ? KeyType.P256 : KeyType.Ed25519);

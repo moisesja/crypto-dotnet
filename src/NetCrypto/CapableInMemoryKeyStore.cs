@@ -1109,10 +1109,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             // generator. Every exception from this call is therefore backend-originated: an
             // ObjectDisposedException is the generator's disposed session, an
             // OperationCanceledException is fabricated cancellation, and an ArgumentException
-            // describes generator configuration rather than caller input. A generator that calls
-            // a member of a store on this thread is refused by the operation scope, and that
-            // refusal is reported here too. The scope does not refuse Dispose; the callers re-check
-            // disposal before they commit.
+            // describes generator configuration rather than caller input. A generator that calls,
+            // on this thread, a store member that takes the backend lock is refused by the
+            // operation scope, and that refusal is reported here too. The scope does not refuse
+            // Dispose; the callers re-check disposal before they commit.
             throw new KeyStoreException(
                 KeyStoreError.Unavailable, $"The key generator failed to create a {keyType} key.", ex);
         }
@@ -1120,18 +1120,24 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <summary>
     /// Copies a pair the key generator returned into a pair that only this store references,
-    /// disposes the generator's instance, and validates the copy. Returns the copy, which the
-    /// caller owns. Throws the validation failure unwrapped; the caller classifies it.
+    /// validates the copy, and disposes the generator's instance on every path before returning.
+    /// Returns the copy, which the caller owns. Throws the validation failure unwrapped; the
+    /// caller classifies it.
     /// </summary>
     /// <remarks>
     /// The generator may keep the instance it returned. Validating that instance and then
     /// storing it, or copying it later, would let a generator change what the store keeps after
-    /// validation: dispose it, return it again so two aliases share one key, or write through a
-    /// span it is lent. So the store copies first, in one borrow, and validates only the copy:
-    /// what it validates is what it stores. The generator's instance is disposed at once, on
-    /// every path; disposing it can never wipe a key the store holds. A pair the generator
-    /// disposed before the copy cannot be borrowed, and that <see cref="ObjectDisposedException"/>
-    /// reaches the caller's classification like any other validation failure.
+    /// validation: dispose it, return it again so two aliases share one object, or write through
+    /// a span it is lent. So the store copies first, in one borrow, and validates only the copy:
+    /// what it validates is what it stores. The request paths never store the generator's
+    /// instance, so disposing it cannot wipe a key they stored. The legacy
+    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> still stores the instance
+    /// it gets, so a generator that hands one instance to both can see the legacy key wiped
+    /// (issue #118 removes the legacy surface). An instance returned again after this disposed it
+    /// cannot be borrowed. Neither can a pair the generator disposed before the copy. The
+    /// <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
+    /// validation failure. A generator can still hand one key to two calls that copy it before
+    /// either disposes it, just as it can return equal bytes in two instances; no store can tell.
     /// </remarks>
     private KeyPair OwnValidatedCopy(KeyPair returned, KeyType expectedType, out byte[] publicKey)
     {
