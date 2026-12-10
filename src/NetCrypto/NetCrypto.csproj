@@ -24,6 +24,9 @@
     <PackageReference Include="NBitcoin.Secp256k1" />
     <PackageReference Include="Nethermind.Crypto.Bls" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens" />
+    <!-- Not used directly: lifts Tokens' transitive Microsoft.Bcl.Cryptography 10.0.2 to the patched
+         10.0.16 here and in the nuspec (#119, GHSA-jhxf-6qff-p2jg). Must stay a public dependency. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="All" />
