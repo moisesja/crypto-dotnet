@@ -1032,11 +1032,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// </summary>
     private KeyPair ConsumeAndDerive(TransferableKeyMaterial material, string paramName)
     {
-        // The reader's result is the store's own copy of the imported secret, and it would cross
-        // Consume's cleanup on its way out, which takes the material's lock. If that wait were
-        // interrupted, the copy would be lost with the return value, never stored and never
-        // wiped. So the reader hands the copy to this method's cleanup before it returns, and
-        // this method gives it to the caller only after Consume has returned.
+        // The reader's result is the store's own copy of the imported secret. The reader hands it
+        // to this method's cleanup before it returns, and this method gives it to the caller only
+        // after Consume has returned, so a failure anywhere in between wipes the copy instead of
+        // losing it with the return value.
         KeyPair? produced = null;
         try
         {
@@ -1130,8 +1129,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// Rejects a generator that throws, and a result that is <c>null</c>, of another key type,
     /// already disposed, malformed, or whose public half is not derived from its private half.
     /// The failure is reported as <see cref="KeyStoreError.Unavailable"/> with the original
-    /// exception as the inner exception. The generator's instance is disposed on every path,
-    /// unless the thread is interrupted while the generator itself holds that instance's lock, and
+    /// exception as the inner exception. The generator's instance is disposed on every path, and
     /// a rejected copy is always disposed. On success the caller owns the returned copy and must dispose it on
     /// every path that does not store it. See <see cref="OwnValidatedCopy"/>.
     /// </remarks>
@@ -1162,8 +1160,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <summary>
     /// Checks the shape of a pair the key generator returned, copies it into a pair that only
-    /// this store references, disposes the generator's instance (see the remarks for the one
-    /// exception), and then validates the copy.
+    /// this store references, disposes the generator's instance, and then validates the copy.
     /// Returns the copy, which the caller owns. Throws the validation failure unwrapped; the
     /// caller classifies it.
     /// </summary>
@@ -1185,12 +1182,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// </para>
     /// <para>
     /// The copy stays under this method's cleanup until the generator's instance has been
-    /// disposed and the copy validated. Disposing the instance takes its lock, which the generator
-    /// can hold. If that wait is interrupted, the copy is still this method's to wipe rather than a
-    /// return value already handed out and lost. The generator's instance is then not disposed:
-    /// the generator is holding it, and the store cannot take its lock. On import the copy crosses
-    /// one more such wait, in <see cref="TransferableKeyMaterial.Consume{T}"/>; the caller,
-    /// <see cref="ConsumeAndDerive"/>, keeps it under cleanup across that one.
+    /// disposed and the copy validated, so a failure at either step wipes it. Disposing the
+    /// instance waits for its lock, which the generator can hold, and an interrupt does not end
+    /// that wait (see <see cref="KeyPair.Dispose"/>). On import the copy also has to leave
+    /// <see cref="TransferableKeyMaterial.Consume{T}"/>; the caller, <see cref="ConsumeAndDerive"/>,
+    /// keeps it under its own cleanup until that call has returned.
     /// </para>
     /// <para> The request paths never store the generator's
     /// instance, so disposing it cannot wipe a key they stored. The legacy
@@ -1201,8 +1197,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// disposed it cannot be borrowed. Neither can a pair the generator disposed before the copy.
     /// The <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
     /// validation failure. Request calls on one backend run the generator under its lock, so a
-    /// second call there gets the instance only after this disposed it, unless this call was
-    /// interrupted while retiring it; this call then stored nothing. Two stores over different
+    /// second call there gets the instance only after this disposed it. Two stores over different
     /// backends can each copy one instance before either disposes it: the store does not track
     /// instance identity across backends, and no store can detect equal bytes in two instances.
     /// </para>

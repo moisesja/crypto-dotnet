@@ -32,7 +32,8 @@ namespace NetCrypto;
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 {
-    private readonly ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)> _keys = new();
+    // Not readonly: Dispose swaps in an empty dictionary to drop its references to the pairs.
+    private ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)> _keys = new();
     private readonly IKeyGenerator _keyGenerator;
     private readonly ICryptoProvider _cryptoProvider;
     private volatile bool _disposed;
@@ -52,21 +53,34 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         ct.ThrowIfCancellationRequested();
 
         var keyPair = _keyGenerator.Generate(keyType);
-        var info = new StoredKeyInfo
-        {
-            Alias = alias,
-            KeyType = keyType,
-            PublicKey = keyPair.PublicKey
-        };
 
-        if (!_keys.TryAdd(alias, (keyPair, info)))
+        // A pair the dictionary does not hold under this alias is this call's to wipe, so a
+        // failure destroys it rather than orphan it: a duplicate alias, and an exception such as
+        // an interrupted wait for one of the dictionary's own locks (#122). TryAdd can also throw
+        // after it has stored the entry, when an interrupt ends its wait to grow the table, so the
+        // cleanup asks the dictionary (a lock-free read) rather than trusting that TryAdd
+        // returned false.
+        var added = false;
+        try
         {
-            // The freshly generated pair never escaped — destroy it rather than orphan it.
-            keyPair.Dispose();
-            throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+            var info = new StoredKeyInfo
+            {
+                Alias = alias,
+                KeyType = keyType,
+                PublicKey = keyPair.PublicKey
+            };
+
+            added = _keys.TryAdd(alias, (keyPair, info));
+            if (!added)
+                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+
+            return Task.FromResult(info);
         }
-
-        return Task.FromResult(info);
+        finally
+        {
+            if (!added && !(_keys.TryGetValue(alias, out var stored) && ReferenceEquals(stored.KeyPair, keyPair)))
+                keyPair?.Dispose();
+        }
     }
 
     /// <inheritdoc />
@@ -227,10 +241,14 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
             return;
         _disposed = true;
 
-        foreach (var alias in _keys.Keys)
-        {
-            if (_keys.TryRemove(alias, out var entry))
-                entry.KeyPair.Dispose();
-        }
+        // Keys, TryRemove and Clear take the dictionary's internal locks, and a wait for one can be
+        // ended by an interrupt after the store is already marked disposed, leaving its keys
+        // unwiped for good (#122). So the dictionary is detached with an atomic swap, which waits
+        // for nothing, and wiped by enumerating it, which takes no lock; KeyPair.Dispose waits
+        // through an interrupt itself. The store then holds no reference to the pairs it wiped, so
+        // a signer that outlives the store does not keep them alive (PR #124 review).
+        var keys = Interlocked.Exchange(ref _keys, new ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>());
+        foreach (var entry in keys)
+            entry.Value.KeyPair.Dispose();
     }
 }

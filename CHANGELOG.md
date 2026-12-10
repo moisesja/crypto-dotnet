@@ -33,8 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requested algorithm, copies it into one that only the store references, and validates and
   stores the copy. A pair of another type or shape is refused as `KeyStoreException(Unavailable)`
   without a copy. It disposes the generator's instance before the call returns,
-  whether or not the call succeeds, unless the call is interrupted while the generator holds that
-  instance's lock. A custom generator must not use, or return again, a pair it has returned. A pair returned again after the store disposed it is refused as
+  whether or not the call succeeds. A custom generator must not use, or return again, a pair it has returned. A pair returned again after the store disposed it is refused as
   `KeyStoreException(Unavailable)`, whose inner exception is the `ObjectDisposedException`. Earlier versions stored the generator's own instance. A generator
   that kept it could dispose it and leave the store holding a wiped key. It could also return it
   again, making two aliases share one key and letting a later refused call wipe the stored key.
@@ -67,6 +66,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - delete leaves the key stored. Before, it deleted and wiped the key, wrote no receipt, and a
     retry under the same operation id reported `Deleted: false` for a delete that had happened.
   - generate does not run the generator. (#114)
+- **Breaking change.** `Thread.Interrupt` no longer skips a secret wipe. A thread interrupted
+  while it waits for the object's lock in `KeyPair.Dispose`, `TransferableKeyMaterial.Dispose` or
+  `Discard`, the cleanup at the end of `TransferableKeyMaterial.Consume`, or
+  `InMemoryKeyStoreBackend.Dispose` keeps waiting. Once it has the lock, the call does what it
+  would have done without the interrupt, and the interrupt stays pending on the thread, as if it
+  had arrived just after the call returned. Earlier versions threw
+  `ThreadInterruptedException` from the wait and skipped the wipe:
+  - a `KeyPair` stayed readable;
+  - transferable material stayed readable and unconsumed. After an interrupted `Consume` cleanup,
+    a retry was refused as a read already in progress, and `Dispose` left the wipe to a cleanup
+    that never ran. `Consume` also threw the interrupt in place of the reader's result;
+  - a `CapableInMemoryKeyStore` disposing the backend it owns had already marked itself
+    disposed, so none of its keys were ever wiped;
+  - `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` of a pair whose lock another thread
+    held removed the key without wiping it and wrote no receipt, and a retry reported
+    `Deleted: false`. Only a pair stored by the legacy generate or import can be held that way.
+
+  The stores' delete and dispose paths and `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`,
+  so an interrupt cannot skip their wipe either. The legacy `InMemoryKeyStore` had the same gap
+  in its own dictionary: its `Dispose` waited for the dictionary's internal locks after marking
+  itself disposed, and its `GenerateAsync` left the generated pair unwiped when a wait for one
+  was interrupted. `Dispose` now wipes without taking those locks and drops its references to
+  the pairs it wipes, so a signer that outlives the store does not keep them alive. `GenerateAsync` wipes
+  the pair whenever the call throws and the dictionary does not hold it under that alias. An
+  interrupt no longer frees a thread from these waits: a thread disposing a pair while another
+  thread holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's
+  call into its crypto provider), or disposing a backend while another thread holds its lock and
+  does not release it, now waits for it. That includes a store's generate or import retiring a
+  pair its key generator returned and still holds. (#122)
 
 ### Security
 
