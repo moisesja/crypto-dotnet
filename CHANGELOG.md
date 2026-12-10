@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
+- The native lockfile moves `serde`, `serde_core` and `serde_derive` from 1.0.229, which
+  crates.io yanked, to 1.0.230, so that audit passes with warnings denied. No other
+  locked crate changes. (#108)
 - secp256k1 key generation, restoration and ordinary signing now dispose the temporary
   backend key on exit, clearing the scalar it owns. Recoverable signing already uses this
   cleanup. With the pinned NBitcoin.Secp256k1 4.0.0, every successful ordinary or recoverable
@@ -47,8 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- BBS `VerifyProof` now reports a null element in the disclosed messages as
-  `ArgumentException` naming `revealedMessages`. (#43)
+- BBS operations reject message and disclosure-index lists whose encoding would exceed the
+  managed byte array limit. They throw `ArgumentException` naming the public argument at the
+  first element that crosses the limit, before the encoded buffer is allocated.
+  `VerifyProof` names `revealedMessages` for a null element or an oversized message list.
+  It now throws `ArgumentException` naming `revealedIndices` when an otherwise ascending index
+  list is too long to encode and there are fewer messages. Previously it read the whole list
+  and returned `false`. With equal counts it reports `revealedMessages`, which it reads
+  first, and an index out of order at the crossing still returns `false`. (#43, #50)
 
 ## [1.9.1] - 2026-12-03
 

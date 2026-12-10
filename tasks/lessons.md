@@ -829,3 +829,47 @@ changelog heading without a conflict, so read the merged `[Unreleased]` section 
 
 → See [Task Management](../AGENTS.md) (Branch First) and
 [the re-review](https://github.com/moisesja/crypto-dotnet/pull/104#pullrequestreview-6204367455).
+
+## L40 — An encoder allocation can own a public argument fault
+
+The #43 plan traced explicit throws and corrected null-element attribution.
+The acceptance criterion also covered failures from size calculations,
+allocation, and copying. The external review found size-related faults in
+the shared encoder and showed that #50's wording still omitted
+`revealedMessages`. The pre-merge review was internal, and its focused test
+count lacked a reproducible filter. The external review arrived after merge
+and #43 had to be reopened.
+
+See the [verification gate](../AGENTS.md), the
+[input-validation sweep](../.claude/skills/input-validation-sweep/SKILL.md), and
+the [external review](https://github.com/moisesja/crypto-dotnet/pull/102#pullrequestreview-6197485813).
+
+## L41 — A guard behind a check that implies it is dead, and a helper test cannot see a call site
+
+PR #108 left the index size check in `EncodeIndices`, which runs after both lists are read.
+Valid derivation indices are never more numerous than the messages, and every message encodes
+to at least as many bytes as an index. So in `DeriveProof` the message check always fired
+first. `VerifyProof` reads its messages first, so a longer index list was copied in full before
+the count mismatch returned `false`. The XML docs, FR-5 and the changelog promised an exception
+that no caller could receive. The five committed tests passed a name to the size helper and
+asserted that the same name came back. The four public-call checks ran only in a scratch copy
+with a lowered limit. Nothing committed would have noticed a wrong name at a call site or a
+disconnected guard. The external review found both problems.
+
+Each check was correct on its own, and each test passed. Neither showed that the documented
+fault could be reached from the public method. For each documented fault, build the input that
+reaches it through that method and ask which earlier checks it must pass first. If an earlier
+check implies it, the guard is dead. The lowered limit belonged in the committed suite as an
+internal seam, not in a scratch copy. A check that can regress needs a committed test that fails
+when it does.
+
+The adversarial pass on the fix found that the lowered limit had blind spots of its own. 164 is a
+multiple of 4, but `Array.MaxLength` leaves a remainder of 3 when divided by 4. So an index length
+computed one byte short passed every test, and at the real limit it would have accepted a list too
+long to encode. No test crossed at the first element either. A seam is evidence only for the
+arithmetic it shares with the real limit. A second limit of 167, with the same remainder, and a
+crossing at the smallest limit, four bytes, closed both gaps.
+
+→ Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) step 4
+("Reach every documented fault through the public method"). See [[L18]], [[L40]], and
+[the external review](https://github.com/moisesja/crypto-dotnet/pull/108#pullrequestreview-6271192990).

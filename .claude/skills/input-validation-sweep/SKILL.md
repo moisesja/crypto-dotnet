@@ -59,13 +59,26 @@ callback throws.
    index, or a string to parse.
 2. **Guard before the hand-off.** For anything forwarding bytes to a third-party, native, or
    platform backend, validate length and other cheap invariants *before* the call, and map any
-   residual backend exception to `ArgumentException(paramName)`.
+   residual backend exception to `ArgumentException(paramName)`. Trace size arithmetic,
+   allocations, and copies as well as explicit throws when an acceptance criterion covers
+   every argument fault.
 3. **Assert the parameter, not a set.** Write `.WithParameterName("digest32")`, never "threw
    something in {A, B, C}". A broad pass condition certifies far less than it appears.
-4. **No allow-list.** The suite carries no `KnownBackendDeviations` or equivalent. A test that
+4. **Reach every documented fault through the public method.** For each exception a method
+   documents, write a test that calls the method with an input that reaches the fault, and
+   assert the exception type, the parameter, and where the read stops. A test that passes a
+   helper the name it then asserts cannot detect a wrong name at a call site. If an earlier
+   check fires first for every input that could reach a guard, that guard is dead and its
+   documented exception is a false promise. Move the check to where it can fire, or drop the
+   promise. If reaching the fault at its real limit would allocate gigabytes, lower the limit
+   through an internal seam visible only to tests. The seam must only be able to make the
+   method reject more. A lowered limit must leave the same remainder as the real one modulo
+   the element size, and one test must cross at the first element. Pin the default with a
+   test, and commit the tests: a run in a scratch copy is not a regression test (L18, L41).
+5. **No allow-list.** The suite carries no `KnownBackendDeviations` or equivalent. A test that
    documents a contract violation as "tolerated" hides the bug instead of failing on it — fix
    `src/` instead.
-5. **Probe every OS.** Backend failure types are platform-specific: the macOS EC import
+6. **Probe every OS.** Backend failure types are platform-specific: the macOS EC import
    exception differs from Windows and Linux. "In contract on my machine" can hide a leak
    elsewhere, so the suite must be green on all three CI legs (FR-20).
 

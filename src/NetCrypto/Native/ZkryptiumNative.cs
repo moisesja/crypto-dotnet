@@ -96,21 +96,14 @@ internal static partial class ZkryptiumNative
     /// Layout: [u32 count][u32 len_0][bytes_0][u32 len_1][bytes_1]...
     /// All u32 values are little-endian.
     /// </summary>
-    internal static byte[] EncodeMessages(IReadOnlyList<byte[]> messages)
+    internal static byte[] EncodeMessages(byte[][] messages, int encodedSize)
     {
-        var totalSize = 4; // count
-        for (var i = 0; i < messages.Count; i++)
-        {
-            var msg = messages[i];
-            if (msg is null)
-                throw new ArgumentException($"Message at index {i} is null.", nameof(messages));
-            totalSize += 4 + msg.Length;
-        }
-
-        var buf = new byte[totalSize];
+        // The provider's reader checked each message and the encoded size, against its
+        // MaxEncodedLength, as it read the caller's list.
+        var buf = new byte[encodedSize];
         var offset = 0;
 
-        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)messages.Count);
+        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)messages.Length);
         offset += 4;
 
         foreach (var msg in messages)
@@ -129,12 +122,14 @@ internal static partial class ZkryptiumNative
     /// Layout: [u32 count][u32 idx_0][u32 idx_1]...
     /// All u32 values are little-endian.
     /// </summary>
-    internal static byte[] EncodeIndices(IReadOnlyList<int> indices)
+    internal static byte[] EncodeIndices(int[] indices)
     {
-        var buf = new byte[4 + indices.Count * 4];
+        // The provider's reader stopped the caller's list at the index whose encoding would pass
+        // its MaxEncodedLength, so this size is at most Array.MaxLength and the int does not wrap.
+        var buf = new byte[sizeof(uint) * (1 + indices.Length)];
         var offset = 0;
 
-        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)indices.Count);
+        BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)indices.Length);
         offset += 4;
 
         foreach (var idx in indices)
