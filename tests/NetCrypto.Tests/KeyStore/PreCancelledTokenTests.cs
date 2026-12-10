@@ -541,7 +541,11 @@ public class PreCancelledTokenTests
     public static TheoryData<LegacyStore, string> StoreDisposalCases()
     {
         var data = new TheoryData<LegacyStore, string>();
-        foreach (var member in new[] { SignRequest, SignBbsRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome })
+        foreach (var member in new[]
+                 {
+                     SignRequest, SignBbsRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome,
+                     SignDigestRequest, CreateSignerRequest, ListKeys,
+                 })
             data.Add(LegacyStore.CapableInMemoryKeyStore, member);
         foreach (var kind in Enum.GetValues<LegacyStore>())
         {
@@ -571,7 +575,11 @@ public class PreCancelledTokenTests
     public static TheoryData<string> BackendDisposalCases()
     {
         var data = new TheoryData<string>();
-        foreach (var member in new[] { SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome })
+        foreach (var member in new[]
+                 {
+                     SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome,
+                     SignDigestRequest, CreateSignerRequest, ListKeys,
+                 })
             data.Add(member);
         foreach (var member in LegacyMembers)
             data.Add(member);
@@ -707,7 +715,11 @@ public class PreCancelledTokenTests
     public static TheoryData<string> LockWaitCases()
     {
         var data = new TheoryData<string>();
-        foreach (var member in new[] { SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome })
+        foreach (var member in new[]
+                 {
+                     SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome,
+                     SignDigestRequest, CreateSignerRequest, ListKeys,
+                 })
             data.Add(member);
         // The legacy GenerateAsync is absent: it generates before it takes the lock, so it checks
         // the token only before generating.
@@ -774,6 +786,7 @@ public class PreCancelledTokenTests
     private static readonly string[] InLockMembers =
     [
         SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome,
+        SignDigestRequest, CreateSignerRequest, ListKeys,
         GenerateRequest, ImportRequest, DeleteRequest,
         nameof(IKeyStore.GenerateAsync), nameof(IKeyStore.ImportAsync), nameof(IKeyStore.GetInfoAsync),
         nameof(IKeyStore.SignAsync), nameof(IKeyStore.SignDigestAsync), nameof(IKeyStore.CreateSignerAsync),
@@ -1018,7 +1031,7 @@ public class PreCancelledTokenTests
     // ------------------------------------------------------------ cancelled while waiting, for an alias that does not exist
 
     public static TheoryData<string> KeyLookupCases() => new(
-        SignRequest, AgreeRequest, GetInfoByInstance,
+        SignRequest, AgreeRequest, GetInfoByInstance, SignDigestRequest, CreateSignerRequest,
         nameof(IKeyStore.GetInfoAsync), nameof(IKeyStore.SignAsync), nameof(IKeyStore.SignDigestAsync),
         nameof(IKeyStore.CreateSignerAsync), nameof(IKeyStore.DeriveSharedSecretAsync), nameof(IKeyStore.DeleteAsync));
 
@@ -1346,6 +1359,9 @@ public class PreCancelledTokenTests
     private const string AgreeRequest = "DeriveSharedSecretAsync(KeyAgreementRequest)";
     private const string GetInfoByInstance = "GetInfoAsync(alias, instanceId)";
     private const string GetMutationOutcome = "GetMutationOutcomeAsync";
+    private const string SignDigestRequest = "SignDigestAsync(KeySignDigestRequest)";
+    private const string CreateSignerRequest = "CreateSignerAsync(alias, instanceId, algorithm)";
+    private const string ListKeys = "ListKeysAsync";
     private const string GenerateRequest = "GenerateAsync(KeyGenerateRequest)";
     private const string ImportRequest = "ImportAsync(KeyImportRequest)";
     private const string DeleteRequest = "DeleteAsync(KeyDeleteRequest)";
@@ -1379,6 +1395,11 @@ public class PreCancelledTokenTests
             seeded.Ed25519.Alias, seeded.Ed25519.InstanceId!.Value, ct),
         GetMutationOutcome => ((CapableInMemoryKeyStore)store).GetMutationOutcomeAsync(
             KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId(), ct),
+        SignDigestRequest => ((CapableInMemoryKeyStore)store).SignDigestAsync(
+            new KeySignDigestRequest(seeded.Secp256k1.Alias, seeded.Secp256k1.InstanceId!.Value, SHA256.HashData(Payload)), ct),
+        CreateSignerRequest => ((CapableInMemoryKeyStore)store).CreateSignerAsync(
+            seeded.Ed25519.Alias, seeded.Ed25519.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, ct),
+        ListKeys => ((CapableInMemoryKeyStore)store).ListKeysAsync(ct),
         GenerateRequest => ((CapableInMemoryKeyStore)store).GenerateAsync(
             new KeyGenerateRequest(seeded.GenerateOperationId, "generated-request", KeyType.Ed25519), ct),
         ImportRequest => ((CapableInMemoryKeyStore)store).ImportAsync(

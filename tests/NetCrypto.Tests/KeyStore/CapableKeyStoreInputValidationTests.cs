@@ -74,6 +74,8 @@ public class CapableKeyStoreInputValidationTests
             .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
         await FluentActions.Awaiting(() => store.DeriveSharedSecretAsync((KeyAgreementRequest)null!))
             .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
+        await FluentActions.Awaiting(() => store.SignDigestAsync((KeySignDigestRequest)null!))
+            .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
     }
 
     [Fact]
@@ -119,6 +121,15 @@ public class CapableKeyStoreInputValidationTests
 
         await FluentActions.Awaiting(() => store.GetMutationOutcomeAsync(KeyMutationKind.Generate, default))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("operationId");
+
+        await FluentActions.Awaiting(() => store.SignDigestAsync(new KeySignDigestRequest(alias, default, new byte[32])))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(alias, default(KeyInstanceId), KeyStoreAlgorithms.Es256P1363))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("instanceId");
+
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(alias, instanceId, default(KeyStoreAlgorithmId)))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("algorithm");
     }
 
     [Fact]
@@ -289,6 +300,9 @@ public class CapableKeyStoreInputValidationTests
         FluentActions.Invoking(() => new KeyStoreCapability(
                 KeyType.Ed25519, KeyStoreOperation.Import, KeyStoreAlgorithms.Ed25519, 1024))
             .Should().Throw<ArgumentException>();
+        FluentActions.Invoking(() => new KeyStoreCapability(
+                KeyType.Secp256k1, KeyStoreOperation.SignDigest, KeyStoreAlgorithms.Es256K, 32))
+            .Should().Throw<ArgumentException>();
     }
 
     [Fact]
@@ -341,6 +355,11 @@ public class CapableKeyStoreInputValidationTests
         await FluentActions.Awaiting(() => store.ListAsync()).Should().ThrowAsync<ObjectDisposedException>();
         await FluentActions.Awaiting(() => store.GetMutationOutcomeAsync(
             KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId())).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.SignDigestAsync(
+            new KeySignDigestRequest(alias, instanceId, new byte[32]))).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(
+            alias, instanceId, KeyStoreAlgorithms.Es256P1363)).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.ListKeysAsync()).Should().ThrowAsync<ObjectDisposedException>();
 
         store.Invoking(s => s.Dispose()).Should().NotThrow("disposal is idempotent");
     }

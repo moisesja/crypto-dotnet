@@ -189,6 +189,88 @@ public class CapabilityHonestyTests
     }
 
     [Fact]
+    public async Task EveryAdvertisedCapability_GenuinelyWorks()
+    {
+        // Driven by what the store advertises rather than by a list in this file, so a capability
+        // added later (as SignDigest was, issue #117) cannot be advertised without being exercised:
+        // an operation this switch does not know fails the test.
+        using var store = CapableStoreTestSupport.NewStore();
+        var capabilities = await store.GetCapabilitiesAsync();
+        var data = "the quick brown fox"u8.ToArray();
+        var digest = System.Security.Cryptography.SHA256.HashData(data);
+        var i = 0;
+
+        foreach (var capability in capabilities.Capabilities)
+        {
+            var alias = $"k{i++}";
+            var because = $"{capability.KeyType}/{capability.Operation}/{capability.Algorithm?.Value ?? "-"} is advertised";
+            switch (capability.Operation)
+            {
+                case KeyStoreOperation.Generate:
+                    (await store.GenerateAsync(new KeyGenerateRequest(
+                        CapableStoreTestSupport.NewOperationId(), alias, capability.KeyType))).Replayed.Should().BeFalse(because);
+                    break;
+
+                case KeyStoreOperation.Import:
+                {
+                    using var pair = CapableStoreTestSupport.KeyGenerator.Generate(capability.KeyType);
+                    var imported = await store.ImportAsync(new KeyImportRequest(
+                        CapableStoreTestSupport.NewOperationId(), alias, TransferableKeyMaterial.FromKeyPair(pair)));
+                    imported.Info.PublicKey.Should().Equal(pair.PublicKey, because);
+                    break;
+                }
+
+                case KeyStoreOperation.Sign:
+                {
+                    var (_, instanceId) = await store.SeedAsync(alias, capability.KeyType);
+                    var info = (await store.GetInfoAsync(alias, instanceId))!;
+                    var signature = await store.SignAsync(new KeySignRequest(alias, instanceId, capability.Algorithm!.Value, data));
+                    var format = capability.Algorithm.Value.Value.EndsWith("-der", StringComparison.Ordinal)
+                        ? EcdsaSignatureFormat.Der
+                        : EcdsaSignatureFormat.IeeeP1363;
+                    CapableStoreTestSupport.CryptoProvider.Verify(capability.KeyType, info.PublicKey, data, signature, format)
+                        .Should().BeTrue(because);
+                    break;
+                }
+
+                case KeyStoreOperation.KeyAgreement:
+                {
+                    var (_, instanceId) = await store.SeedAsync(alias, capability.KeyType);
+                    var info = (await store.GetInfoAsync(alias, instanceId))!;
+                    using var peer = CapableStoreTestSupport.KeyGenerator.Generate(capability.KeyType);
+                    var z = await store.DeriveSharedSecretAsync(
+                        new KeyAgreementRequest(alias, instanceId, capability.Algorithm!.Value, peer.PublicKey));
+                    peer.WithPrivateKey(privateKey => CapableStoreTestSupport.CryptoProvider.DeriveSharedSecret(
+                            capability.KeyType, privateKey, info.PublicKey))
+                        .Should().Equal(z, because);
+                    break;
+                }
+
+                case KeyStoreOperation.SignDigest:
+                {
+                    var (_, instanceId) = await store.SeedAsync(alias, capability.KeyType);
+                    var info = (await store.GetInfoAsync(alias, instanceId))!;
+                    capability.MaxInputBytes.Should().Be(digest.Length, because);
+                    var signature = await store.SignDigestAsync(new KeySignDigestRequest(alias, instanceId, digest));
+                    Secp256k1Recoverable.RecoverPublicKey(digest, signature.Signature64, signature.RecoveryId, compressed: true)
+                        .Should().Equal(info.PublicKey, because);
+                    break;
+                }
+
+                default:
+                    // BbsSign is not advertised by a store without a BBS provider; BbsByReferenceTests
+                    // covers it with one.
+                    throw new Xunit.Sdk.XunitException(
+                        $"{capability.Operation} is advertised, but this test does not know how to exercise it.");
+            }
+        }
+
+        capabilities.Capabilities.Select(c => c.Operation).Distinct().Should().BeEquivalentTo(
+            Enum.GetValues<KeyStoreOperation>().Where(operation => operation != KeyStoreOperation.BbsSign),
+            "without a BBS provider, the store advertises every other operation");
+    }
+
+    [Fact]
     public async Task GenerateAndImport_AreAdvertisedForEveryKeyTypeWithoutAnAlgorithm()
     {
         using var store = CapableStoreTestSupport.NewStore();
@@ -201,7 +283,7 @@ public class CapabilityHonestyTests
         }
 
         capabilities.Capabilities
-            .Where(c => c.Operation is KeyStoreOperation.Generate or KeyStoreOperation.Import)
+            .Where(c => c.Operation is KeyStoreOperation.Generate or KeyStoreOperation.Import or KeyStoreOperation.SignDigest)
             .Should().OnlyContain(c => c.Algorithm == null);
 
         capabilities.Capabilities
