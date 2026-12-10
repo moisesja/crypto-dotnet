@@ -863,6 +863,13 @@ check implies it, the guard is dead. The lowered limit belonged in the committed
 internal seam, not in a scratch copy. A check that can regress needs a committed test that fails
 when it does.
 
+The adversarial pass on the fix found that the lowered limit had blind spots of its own. 164 is a
+multiple of 4, but `Array.MaxLength` leaves a remainder of 3 when divided by 4. So an index length
+computed one byte short passed every test, and at the real limit it would have accepted a list too
+long to encode. No test crossed at the first element either. A seam is evidence only for the
+arithmetic it shares with the real limit. A second limit of 167, with the same remainder, and a
+crossing at the smallest limit, four bytes, closed both gaps.
+
 → Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) step 4
 ("Reach every documented fault through the public method"). See [[L18]], [[L40]], and
 [the external review](https://github.com/moisesja/crypto-dotnet/pull/108#pullrequestreview-6271192990).

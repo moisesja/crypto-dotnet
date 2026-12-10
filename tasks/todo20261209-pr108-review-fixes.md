@@ -99,8 +99,10 @@ Work happens in the worktree `/private/tmp/netcrypto-pr108-review-fixes`.
 - [x] Verify with a warnings-as-errors Release build, the full suite with the native library
   present (`Category!=BbsAbsent`) and absent (`Category!=NativeFFI`), the samples, and the API
   coverage check.
-- [ ] Run the `input-validation-sweep` and the `adversarial-pass` (bounded brief, L23) on the local
-  commits before pushing. Put every fix for a finding back through the pass (L19).
+- [x] Run the `input-validation-sweep` and the `adversarial-pass` (bounded brief, L23) on the local
+  commits before pushing. Put every fix for a finding back through the pass (L19). The pass
+  finished after the push. Its test-gap findings were closed with tests only, each proven by
+  mutation.
 - [x] Commit (the code, tests and docs, then the lockfile separately), push to the PR #108 head,
   update the PR description, and reply on the review. Keep #43 open for external re-review.
   The owner asked for the push before the adversarial pass finished.
@@ -157,6 +159,46 @@ on macOS arm64 with .NET 10. The native library was built from the refreshed loc
   The FR-5 sentence about which test fails when a guard is removed was also corrected. The same
   overstatement was also removed from the `ReadAscendingIndices` summary and the changelog. The
   Release build with `-warnaserror` passed, and the BBS subset passed 501 tests.
-- **Adversarial pass and NFR-3 sweep.** An independent pass was running when the owner asked
-  for these commits to be pushed (2026-12-09). Its result and any fixes will be recorded here
-  and on the PR.
+- **Adversarial pass and NFR-3 sweep.** An independent agent attacked `1e1564c` in a scratch
+  copy. It wrote and ran 43 exploit tests and reached all seven attacks in about 15 minutes. It
+  found **no defect in the new code**: no bypass to the encoders or native call, no leaked
+  exception type, no wrong parameter name, no extra read, no second `Count` read, and no
+  enumeration.
+  - **Inputs tried.** Lying, changing and `int.MaxValue` counts; a null element at the crossing;
+    negative counts; and the indexer exceptions, range faults and order faults at positions 39,
+    40 and 41 for both proof methods.
+  - **Real-key round trips.** These passed at exact limits of 16, 17 and 19, where the next byte,
+    message or index is rejected under the right name.
+  - **The seam.** It is assembly-only and validated, and nothing in `src/` sets it. NetCrypto is
+    not strong-named, so an assembly named `NetCrypto.Tests` can reach every internal member,
+    including this one. Such code already runs in-process, and it can only lower the limit on
+    instances it creates. No action.
+  - **The lockfile.** Only the three serde entries differ, and nothing else resolves differently.
+  - **Docs.** The `1e1564c` `VerifyProof` remark and changelog overstated "whatever the counts".
+    `7a58d5d` fixed both, and the pass confirmed the new text matches behavior.
+  - **Pre-existing leak, out of scope.** The int-computed `proofBufSize` in `DeriveProof`
+    (`DefaultBbsCryptoProvider.cs:457`) leaks `OverflowException` at 67,108,852 messages. At
+    67,108,851 it requests 2,147,483,632 bytes, above `Array.MaxLength`, and leaks
+    `OutOfMemoryException`. I checked the arithmetic myself. This is the derived-proof sizing
+    that [#50](https://github.com/moisesja/crypto-dotnet/issues/50) tracks, and the details were
+    added there.
+  - **Test gaps, now closed.** Four of the agent's five mutations survived `BbsEncodingSizeTests`.
+    MC, Count read twice, was already killed elsewhere in the suite. They were addressed in the
+    test commit after `7a58d5d`, with no production change:
+    - MD, an index length one byte short: index crossing and acceptance tests now also run at 167
+      bytes, which leaves the same remainder modulo 4 as `Array.MaxLength`.
+    - ME, no check at position 0: new crossings at the smallest limit, four bytes, for all four
+      message parameters and both index parameters.
+    - MB, a size check after the snapshot grows: an allocation comparison of a crossing at a
+      snapshot growth step with one just before it, for each reader.
+    - MA, encoder trailing bytes: a byte-for-byte pin of both encoders.
+
+    `BbsEncodingSizeTests` now has 39 tests. In a fresh scratch copy, all 29 mutations, the
+    original 20 plus nine placements of MA, MB, MD and ME, fail at their intended assertion:
+    - MD fails only on the new 167-byte rows, with 42 reads instead of 41.
+    - MB adds 16,408 bytes for messages and 8,216 for indices, against a limit of 1,024.
+    - ME reads 2 elements instead of 1.
+    - MA writes 4 extra bytes.
+
+    The Release build with `-warnaserror` was clean. With the native library present, 2,159
+    library and 21 external-store tests passed.

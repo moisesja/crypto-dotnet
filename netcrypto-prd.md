@@ -324,8 +324,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   at the limit. Message tests use the real limit, with one reused 1 MiB array. Index tests use
   a lowered limit set through the test-only internal `MaxEncodedLength`, because at the real
   limit an index list crosses only after a 2 GiB snapshot. A separate test pins the default to
-  `Array.MaxLength`. Removing each guard fails a public crossing test. Rejecting the exact
-  limit fails the corresponding acceptance test. The separate
+  `Array.MaxLength`. The index tests run at two limits: 164 bytes, and 167 bytes, which leaves
+  the same remainder modulo 4 as `Array.MaxLength`. Further tests cover a crossing at the first
+  element and show that the snapshot does not grow for the element that crosses. They also pin
+  the encoders' wire format byte for byte. Removing each guard fails a public crossing test.
+  Rejecting the exact limit fails the corresponding acceptance test. The separate
   `MaxProofMessageCount` verification limit still applies.
 - [ ] **Lists are read once.** `default(ArraySegment<T>)` is an empty list for `Sign`, `Verify`, `DeriveProof` and `VerifyProof`; a list reporting `Count == 0` is empty whatever its enumerator would yield, and its enumerator and elements are never read; a list whose `Count` changes between reads is read at its first answer; `DeriveProof` discloses the index it validated when the list would answer differently on a second read; a negative `Count` throws `ArgumentException` naming `messages`, `revealedMessages` or `revealedIndices` as the case may be. For **each of the six list parameters** the suite counts one read of `Count`, one indexed read per element and no enumeration, and a list that shrinks after its first read is used as first read (with eight messages, so a proof buffer sized from a second read would be too small). A list claiming `int.MaxValue` elements and delivering none surfaces its own exception after allocating less than 1 MiB, in all six positions. Each fails with the single read reverted.
 - [ ] **A bad element stops the read.** Over consistent 100,000-element lists, a null message

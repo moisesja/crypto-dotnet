@@ -72,8 +72,9 @@ callback throws.
    documented exception is a false promise. Move the check to where it can fire, or drop the
    promise. If reaching the fault at its real limit would allocate gigabytes, lower the limit
    through an internal seam visible only to tests. The seam must only be able to make the
-   method reject more. Pin the default with a test, and commit the tests: a run in a scratch
-   copy is not a regression test (L18, L41).
+   method reject more. A lowered limit must leave the same remainder as the real one modulo
+   the element size, and one test must cross at the first element. Pin the default with a
+   test, and commit the tests: a run in a scratch copy is not a regression test (L18, L41).
 5. **No allow-list.** The suite carries no `KnownBackendDeviations` or equivalent. A test that
    documents a contract violation as "tolerated" hides the bug instead of failing on it — fix
    `src/` instead.
