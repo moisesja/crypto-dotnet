@@ -588,9 +588,12 @@ correct):
     snapshot from the handed header span with `Unsafe.Subtract` — no `unsafe` keyword, no
     reflection — because the two arrays are allocated next to each other, and got a wrong
     signature returned every time. No managed library can stop code that does address
-    arithmetic outside the buffers it was given; an injected provider is trusted not to. Generated/imported pairs are likewise independently re-derived from their private
-    half before commit; matching `KeyType` and public-key length alone cannot prove the halves
-    belong together. (Key agreement has no verifier at all and is length-checked only.)
+    arithmetic outside the buffers it was given; an injected provider is trusted not to.
+    Pairs generated through `GenerateAsync(KeyGenerateRequest)` and imported through
+    `ImportAsync(KeyImportRequest)` are likewise independently re-derived from their private half
+    before commit; matching `KeyType` and public-key length alone cannot prove the halves belong
+    together. The legacy `GenerateAsync(alias, keyType)` and `ImportAsync(alias, KeyPair)` store
+    the pair they are given as it is. (Key agreement has no verifier at all and is length-checked only.)
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Any identifier that reaches a UTF-8 encoding (the mutation fingerprint, a backend's wire
@@ -640,6 +643,27 @@ surfaces as `ArgumentException(request)`. The reference store currently applies 
 classification to any provider `CryptographicException` during agreement, since providers also
 use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
 internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
+
+**Generator output in the reference store (issue #39, 2.0.0).** The request-based
+`GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` never keep the instance
+the key generator returned, whether it was generated or derived from the imported material. As
+soon as the generator returns a pair, the store copies it, in one borrow, into a pair that only
+the store references. It disposes the generator's instance on every path, the successful one
+included (FR-18), and validates the copy. What it validates is what it stores. A generator may
+keep its instance and dispose it, write to it, or return it again, and none of that reaches a key
+the store holds. An instance returned again after the store disposed it cannot be copied and is
+refused as `Unavailable`. The store's copy is disposed on every path on which the backend does
+not end up holding it: a copy that fails validation, and an injected `TimeProvider` that throws
+before the commit.
+
+Both members run the generator and the time provider under the backend lock. Either can dispose
+the store or its backend there, because the re-entry guard does not refuse `Dispose`. So both
+re-check disposal after that code has run and before they commit: the call reports
+`ObjectDisposedException` and commits nothing. On an import this comes after acceptance, so the
+material is spent and no receipt is written, as for any failure after acceptance (rule 7). The
+clock is read after the generator and before that re-check. An exception the clock throws is not
+translated, and `DeleteAsync(KeyDeleteRequest)` is not covered here; both are
+[#114](https://github.com/moisesja/crypto-dotnet/issues/114).
 
 **Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
 they check the token at the last point before acceptance, after the replay lookup, so a
@@ -724,6 +748,18 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
 - [ ] A token cancelled while the provider runs does not stop a successful call. On the
   request-based paths, a provider's own cancellation surfaces only when the caller's token was
   cancelled. Each test above fails with its check reverted or moved (issue #48).
+- [ ] Request-based generate and import (issue #39):
+  - A copy that fails validation is wiped: a wrong-type, malformed or mismatched pair.
+  - After a successful generate or import, the generator's instance is wiped, and the stored key
+    is the store's copy and still signs.
+  - A generator that returns an instance again after the store has disposed it gets
+    `Unavailable`, and cannot wipe or share the stored key.
+  - When the time provider throws, nothing is stored, no receipt is written, and the store's copy
+    is wiped.
+  - When a generator or time provider disposes the store or the backend during the call, the call
+    gets `ObjectDisposedException`, nothing is committed, and the copy is wiped.
+  - A request-based generate of an existing alias never runs the generator.
+  - Each test fails with its fix reverted or under an isolating mutant.
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header
