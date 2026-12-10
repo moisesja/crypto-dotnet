@@ -887,7 +887,7 @@ public class PreCancelledTokenTests
         using var observer = new CapableInMemoryKeyStore(
             fixture.Backend, new KeyStoreNamespaceId("ns"),
             CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
-        (await observer.ListAsync()).Should().BeEquivalentTo(aliasesBefore, "the refused replay changed nothing");
+        (await observer.ListAsync()).Should().BeEquivalentTo(aliasesBefore, "the refused request changed nothing");
     }
 
     [Fact]

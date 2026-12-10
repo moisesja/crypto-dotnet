@@ -421,7 +421,7 @@ the store's disposal reported before the cancellation.
 - [ ] A test-double `IKeyStore` proves `KeyStoreSigner` never reads private key material (signature delegated; only alias + public key held).
 - [ ] `IKeyStore.DeriveSharedSecretAsync` returns a Z byte-for-byte identical to `ICryptoProvider.DeriveSharedSecret` for the extractable equivalent, across **X25519, P-256, P-384, P-521**, without exposing the private scalar; a non-ECDH stored key throws `ArgumentException`, an unknown alias throws `KeyNotFoundException`.
 - [ ] A token cancelled before the call makes every `InMemoryKeyStore` member throw `OperationCanceledException`. The call has no effect, and the provider and key generator are not invoked. An imported `KeyPair` stays usable, and an unknown alias reports the cancellation rather than `KeyNotFoundException`. An invalid argument or a disposed store still reports its own exception. `KeyStoreSigner` surfaces the cancellation on both signing paths. Each test fails with the check reverted (issue #48).
-- [ ] A token cancelled before the call makes `KeyPairSigner.SignAsync` and `SignDigestAsync` throw `OperationCanceledException` carrying that token, without invoking the provider and before the private key is taken out of the key pair: a key pair the signer does not own, which its owner disposed elsewhere, still reports the cancellation rather than the pair's disposal. A disposed signer, a digest that is not 32 bytes, and a key that is not secp256k1 are still reported first. A token cancelled while the provider runs does not stop a successful call. `KeyStoreSigner` over a disposed store reports the store's `ObjectDisposedException` rather than the cancellation. Each test fails with its check reverted or moved (issue #48).
+- [ ] A token cancelled before the call makes `KeyPairSigner.SignAsync` and `SignDigestAsync` throw `OperationCanceledException` carrying that token, before the private key is taken out of the key pair (so `SignAsync` never invokes the provider): a key pair the signer does not own, which its owner disposed elsewhere, still reports the cancellation rather than the pair's disposal. A disposed signer is still reported first, and for `SignDigestAsync` so are a digest that is not 32 bytes and a key that is not secp256k1. A token cancelled while the provider runs does not stop a successful call. `KeyStoreSigner` over a disposed store reports the store's `ObjectDisposedException` rather than the cancellation. Each test fails with its check reverted or moved (issue #48).
 
 ### FR-7b — Capability-bearing key-custody surface (`ICapableKeyStore`, 1.6.0, issue #26)
 
@@ -654,16 +654,16 @@ lock. At that check a disposed backend is reported before the cancellation, as o
 paths. Discovery is the exception, because it never touches the backend: it checks only the
 store's own disposal before the token.
 
-Every path that takes the backend lock, the three mutations included, checks first thing under
-it: store disposal, then backend disposal, then the token. Every lock-taking member except the
-three request-based mutations made the same checks before the lock, so this repeats them. Legacy
-`GenerateAsync` is the one exception, described below: it repeats only the disposal checks. The
+Every path that takes the backend lock, the three request-based mutations included, checks
+disposal first thing under it: store disposal, then backend disposal. Every lock-taking member
+except those three mutations made the same checks before the lock, so this repeats them. The
 request-based mutations check only store disposal before the lock. A store or backend disposed
 while the call waited is therefore reported before anything is read or changed, and on a
-mutation before the replay lookup. A token cancelled while the call waited is honored. Two
-paths take that token check differently. The mutations take it after the replay lookup. The
-legacy `GenerateAsync` generates its key before it takes the lock, so it checks the token only
-before generating and re-checks only disposal under the lock. A cancelled token throws
+mutation before the replay lookup. Most lock-taking members then check the token immediately,
+so a token cancelled while the call waited is honored. Four members take that token check
+differently. The three request-based mutations take it after the replay lookup. The legacy
+`GenerateAsync` generates its key before it takes the lock, so it checks the token only before
+generating and re-checks only disposal under the lock. A cancelled token throws
 `OperationCanceledException`, and the call has no effect. A `KeyPair` handed to the legacy import
 stays the caller's, and transferred import material stays unread. So the store's own checks take
 precedence over cancellation. Faults that only the stored key or the provider can
