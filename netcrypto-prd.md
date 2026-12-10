@@ -1496,7 +1496,8 @@ version. Members that used to ignore their token now throw `OperationCanceledExc
 token that is already cancelled, instead of completing. These are:
 - the reference key stores' legacy `IKeyStore` members;
 - the capable store's signing, BBS, agreement and instance-checked `GetInfoAsync` members;
-- `KeyPairSigner`'s signing methods.
+- `KeyPairSigner`'s signing methods;
+- `KeyStoreSigner`, through its store.
 
 A replay of a request-based mutation is still answered. Cleanup code such as `DeleteAsync` in a
 `finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
