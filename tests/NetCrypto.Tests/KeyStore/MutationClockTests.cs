@@ -4,9 +4,10 @@ namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
 /// Issue #114, FR-7b rule 5: a request mutation that takes effect records its outcome. Each of the
-/// three request mutations reads the injected clock once, under the backend lock, before it changes
-/// anything. A clock that fails leaves the mutation with no effect and no receipt, so a retry under
-/// the same operation id is a fresh attempt. What the clock throws is classified the way the store
+/// three request mutations reads the injected clock at most once, under the backend lock, after its
+/// replay lookup, token check and duplicate-alias check, and before it changes anything. A clock
+/// that throws leaves the mutation with no effect and no receipt, so a retry under the same
+/// operation id is a fresh attempt. What the clock throws is classified the way the store
 /// classifies a provider's exception (#46): cancellation the caller requested and disposal of this
 /// store or its backend pass through; everything else is <see cref="KeyStoreError.Unavailable"/>
 /// with the clock's exception inside.
@@ -45,6 +46,12 @@ public class MutationClockTests
 
         /// <summary>Calls back into the store on the same thread, which the store refuses.</summary>
         ReentersTheStore,
+
+        /// <summary>
+        /// Throws an <see cref="OperationCanceledException"/> carrying a cancelled token that is not
+        /// the caller's, while the caller's token is live.
+        /// </summary>
+        CancellationOfAnotherToken,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -181,6 +188,112 @@ public class MutationClockTests
             "the replay reports the recorded outcome, not 'nothing to delete'");
     }
 
+    // ---------------------------------------------------------- when the clock is read
+
+    [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task ASuccessfulMutation_ReadsTheClockExactlyOnce_BeforeItChangesAnything(Mutation mutation)
+    {
+        // Adversarial round 1, F1: a second read after the change would bring the #114 defect
+        // back, because a clock that fails only then would leave an effect with no receipt.
+        using var h = await Harness.CreateAsync(mutation);
+        h.Clock.FailFromRead = 2;
+
+        await h.RunAsync(h.Store);
+
+        h.Clock.Reads.Should().Be(1, "the mutation reads the clock once, and a later read would fail");
+        var receipt = await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId);
+        receipt.Should().NotBeNull("the mutation took effect and recorded its outcome");
+        receipt!.RecordedAt.Should().Be(ScriptedClock.FixedTime, "the receipt carries the one read the clock gave");
+        switch (mutation)
+        {
+            case Mutation.Generate:
+                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was generated and stored");
+                break;
+            case Mutation.Import:
+                h.Material!.IsConsumed.Should().BeTrue("the material was accepted");
+                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was imported and stored");
+                break;
+            case Mutation.Delete:
+                h.Backend.Keys.Should().NotContainKey((Namespace, Alias), "the key was deleted");
+                CapableStoreTestSupport.ShouldBeWiped(h.StoredPair!, "the delete destroyed the key material");
+                break;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task AReplay_IsAnsweredWithoutReadingTheClock(Mutation mutation)
+    {
+        // Adversarial round 1, F2: the clock is read after the replay lookup, so a recorded
+        // outcome is answered even while the clock fails.
+        using var h = await Harness.CreateAsync(mutation);
+        await h.RunAsync(h.Store);
+        h.Clock.Fault = () => new ClockFailureException();
+
+        bool replayed;
+        switch (mutation)
+        {
+            case Mutation.Import:
+                // The first call spent the material, so the caller re-sends the same key.
+                using (var resent = TransferableKeyMaterial.FromKeyPair(h.Source!))
+                {
+                    replayed = (await h.Store.ImportAsync(new KeyImportRequest(h.OperationId, Alias, resent))).Replayed;
+                    resent.ReadCount.Should().Be(0, "a replay destroys the material without reading it");
+                }
+
+                break;
+            case Mutation.Generate:
+                replayed = (await h.Store.GenerateAsync(h.GenerateRequest)).Replayed;
+                break;
+            default:
+                replayed = (await h.Store.DeleteAsync(h.DeleteRequest!)).Replayed;
+                break;
+        }
+
+        replayed.Should().BeTrue("the recorded outcome is answered");
+        h.Clock.Reads.Should().Be(1, "only the first call read the clock; the replay did not");
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task AnAlreadyCancelledToken_IsReportedBeforeTheClockIsRead(Mutation mutation)
+    {
+        // Adversarial round 1, F2: the token is checked before the clock is read, so a cancelled
+        // call neither consults the clock nor reports the clock's failure in place of its own.
+        using var h = await Harness.CreateAsync(mutation);
+        h.Clock.Fault = () => new ClockFailureException();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var act = () => h.RunAsync(h.Store, cts.Token);
+
+        await act.Should().ThrowExactlyAsync<OperationCanceledException>("the caller cancelled before anything happened");
+        h.Clock.Reads.Should().Be(0, "a cancelled call does not read the clock");
+        await h.ShouldHaveHadNoEffectAsync();
+    }
+
+    [Theory]
+    [InlineData(Mutation.Generate)]
+    [InlineData(Mutation.Import)]
+    public async Task AnAliasThatExists_IsReportedBeforeTheClockIsRead(Mutation mutation)
+    {
+        // Adversarial round 1, F2: the duplicate-alias check comes before the clock read, so the
+        // caller's own fault is reported, and a failing clock is not consulted.
+        using var h = await Harness.CreateAsync(mutation);
+        using (var seeder = CapableStoreTestSupport.NewStore(h.Backend, Namespace))
+            await seeder.SeedAsync(Alias, KeyType.Ed25519);
+        h.Clock.Fault = () => new ClockFailureException();
+
+        var act = () => h.RunAsync(h.Store);
+
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>("the alias already exists");
+        h.Clock.Reads.Should().Be(0, "the duplicate alias is reported before the clock is read");
+        h.Generator.Returned.Should().BeEmpty("the generator was not run");
+        if (h.Material is not null)
+            h.Material.IsConsumed.Should().BeFalse("the material was not accepted");
+    }
+
     // ---------------------------------------------------------- what passes through
 
     [Theory]
@@ -208,6 +321,9 @@ public class MutationClockTests
     public async Task AClockThatDisposesTheStoreOrBackend_AndThrowsObjectDisposed_PassesThrough_AndTheMutationHasNoEffect(
         Mutation mutation, string disposed)
     {
+        // For (Delete, "backend") the effect check cannot see anything: the backend's own Dispose
+        // has already wiped and dropped every key, so that row pins the classification and the
+        // empty ledger only. It also passes against the code before #114.
         using var h = await Harness.CreateAsync(mutation);
         h.Clock.Fault = () =>
         {
@@ -247,10 +363,14 @@ public class MutationClockTests
                 h.Store.GetMutationOutcomeAsync(h.Kind, h.OperationId).GetAwaiter().GetResult();
                 return new InvalidOperationException("Not reached: the store refuses the re-entry.");
             },
+            WrappedFault.CancellationOfAnotherToken => () =>
+                new OperationCanceledException(new CancellationToken(canceled: true)),
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),
         };
 
-        var act = () => h.RunAsync(h.Store);
+        // A live token of the caller's own, so only the caller's token can decide the claim.
+        using var callerCts = new CancellationTokenSource();
+        var act = () => h.RunAsync(h.Store, callerCts.Token);
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>(
             "the store wraps what the clock throws, and is not bound by the clock's own classification")).Which;
@@ -454,7 +574,8 @@ public class MutationClockTests
 
     /// <summary>
     /// Returns <see cref="FixedTime"/>. Runs <see cref="OnRead"/> first on every read, and while
-    /// <see cref="Fault"/> is set, runs it and throws the exception it returns instead.
+    /// <see cref="Fault"/> is set, runs it and throws the exception it returns instead. From read
+    /// number <see cref="FailFromRead"/> on, when set, it throws a <see cref="ClockFailureException"/>.
     /// </summary>
     private sealed class ScriptedClock : TimeProvider
     {
@@ -463,6 +584,9 @@ public class MutationClockTests
         internal Action? OnRead { get; set; }
 
         internal Func<Exception>? Fault { get; set; }
+
+        /// <summary>The first read, counting from 1, that fails; <c>null</c> for none.</summary>
+        internal int? FailFromRead { get; set; }
 
         /// <summary>The exception the last faulting read threw.</summary>
         internal Exception? LastThrown { get; private set; }
@@ -478,6 +602,12 @@ public class MutationClockTests
                 var thrown = fault();
                 LastThrown = thrown;
                 throw thrown;
+            }
+
+            if (FailFromRead is { } first && Reads >= first)
+            {
+                LastThrown = new ClockFailureException();
+                throw LastThrown;
             }
 
             return FixedTime;
