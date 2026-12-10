@@ -97,8 +97,8 @@ namespace NetCrypto;
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
 /// <see cref="KeyStoreError.Unsupported"/>, <see cref="KeyStoreError.IdempotencyConflict"/>,
-/// and <see cref="KeyStoreError.Unavailable"/> (for a provider failure, including a backend
-/// result that fails the return-path shape check). It never produces
+/// and <see cref="KeyStoreError.Unavailable"/> (for a provider or key-generator failure,
+/// including a backend result that fails a return-path check). It never produces
 /// <see cref="KeyStoreError.AccessDenied"/>, <see cref="KeyStoreError.Throttled"/>, or
 /// <see cref="KeyStoreError.OutcomeUnknown"/>: there is no remote call to be denied, throttled,
 /// or lost, and its commit is a single locked write, so an accepted mutation is never
@@ -131,6 +131,15 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly KeyStoreCapabilitySet _capabilities;
     private volatile bool _disposed;
+
+    /// <summary>
+    /// Test hook: called with each key pair this store creates as its own copy of key-generator
+    /// output, the moment the copy exists and before it is validated. The library never sets it.
+    /// The copy is what the store stores, so without this a test cannot see whether a copy the
+    /// backend did not end up holding was wiped. Tests also use the moment to act as a hostile
+    /// generator could.
+    /// </summary>
+    internal Action<KeyPair>? OwnedCopyCreated { get; init; }
 
     /// <summary>
     /// Creates a store with its own private backend in the default namespace — the shape most
@@ -259,39 +268,38 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             if (_backend.Keys.ContainsKey(KeyKey(request.Alias)))
                 throw new InvalidOperationException($"Key alias '{request.Alias}' already exists.");
 
-            KeyPair? keyPair = null;
-            KeyInstanceId instanceId;
-            StoredKeyInfo info;
+            // The store's own validated copy; the generator's instance is already wiped.
+            var keyPair = GenerateValidatedKeyPair(request.KeyType, out var publicKey);
+
+            // Until the backend holds the copy, any failure wipes it rather than orphaning it
+            // unzeroed (FR-18).
+            var stored = false;
             try
             {
-                keyPair = _keyGenerator.Generate(request.KeyType)
-                    ?? throw new InvalidOperationException("The key generator returned null.");
-                var publicKey = RequireConsistentKeyPair(keyPair, request.KeyType);
+                var recordedAt = _timeProvider.GetUtcNow();
 
-                // Reading and independently deriving the public half are part of validating the
-                // backend result. A generator can return a disposed pair, or pair key A's public
-                // half with key B's private half, without throwing from Generate itself.
-                instanceId = NewInstanceId();
-                info = NewInfo(request.Alias, request.KeyType, publicKey, instanceId);
+                // The generator and the time provider are injected code running under this lock,
+                // and either can dispose the store or its backend; Dispose is not refused by the
+                // operation scope. Committing now would report success from a disposed store, or
+                // hand the key to a backend whose Dispose has already run, where nothing would
+                // ever wipe it.
+                ThrowIfDisposed();
+
+                var instanceId = NewInstanceId();
+                var info = NewInfo(request.Alias, request.KeyType, publicKey, instanceId);
+                var outcome = new KeyGeneratedOutcome(request.OperationId, recordedAt, info, instanceId);
+
+                _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
+                stored = true;
+                _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
+
+                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
             }
-            catch (Exception ex)
+            finally
             {
-                keyPair?.Dispose();
-                // Generate receives a validated enum and no cancellation token is delegated to
-                // the generator. Every exception from this call is therefore backend-originated:
-                // an ObjectDisposedException is the generator's disposed session, an
-                // OperationCanceledException is fabricated cancellation, and an
-                // ArgumentException describes generator configuration rather than caller input.
-                throw new KeyStoreException(
-                    KeyStoreError.Unavailable, $"The key generator failed to create a {request.KeyType} key.", ex);
+                if (!stored)
+                    keyPair.Dispose();
             }
-
-            var outcome = new KeyGeneratedOutcome(request.OperationId, _timeProvider.GetUtcNow(), info, instanceId);
-
-            _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-            _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
-
-            return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
         }
     }
 
@@ -344,17 +352,37 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             // Acceptance. From here the caller's material is spent, whatever happens next —
             // including the mismatch below, which is deliberate: the store has seen the secret,
             // so handing the caller a second chance with it would be the wrong trade.
+            // The store's own validated copy of the pair the generator derived; the generator's
+            // instance is already wiped.
             var keyPair = ConsumeAndDerive(material, nameof(request));
 
-            var instanceId = NewInstanceId();
+            // As in GenerateAsync: until the backend holds the copy, any failure wipes it (FR-18).
+            // The material stays consumed either way.
+            var stored = false;
+            try
+            {
+                var recordedAt = _timeProvider.GetUtcNow();
 
-            var info = NewInfo(request.Alias, keyPair, instanceId);
-            var outcome = new KeyImportedOutcome(request.OperationId, _timeProvider.GetUtcNow(), info, instanceId);
+                // The generator and the time provider may have disposed the store or its backend.
+                // This comes after acceptance, so the material is spent, as for any failure after
+                // acceptance (FR-7b rule 7), and no receipt is written.
+                ThrowIfDisposed();
 
-            _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-            _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
+                var instanceId = NewInstanceId();
+                var info = NewInfo(request.Alias, keyPair, instanceId);
+                var outcome = new KeyImportedOutcome(request.OperationId, recordedAt, info, instanceId);
 
-            return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+                _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
+                stored = true;
+                _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
+
+                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+            }
+            finally
+            {
+                if (!stored)
+                    keyPair.Dispose();
+            }
         }
     }
 
@@ -985,55 +1013,75 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// </summary>
     private KeyPair ConsumeAndDerive(TransferableKeyMaterial material, string paramName)
     {
-        return material.Consume((type, publicBytes, privateBytes) =>
+        // The reader's result is the store's own copy of the imported secret, and it would cross
+        // Consume's cleanup on its way out, which takes the material's lock. If that wait were
+        // interrupted, the copy would be lost with the return value, never stored and never
+        // wiped. So the reader hands the copy to this method's cleanup before it returns, and
+        // this method gives it to the caller only after Consume has returned.
+        KeyPair? produced = null;
+        try
         {
-            KeyPair? derived = null;
-            byte[] derivedPublicKey;
-            try
+            material.Consume((type, publicBytes, privateBytes) =>
             {
-                derived = _keyGenerator.FromPrivateKey(type, privateBytes)
-                    ?? throw new InvalidOperationException("The key generator returned null.");
-            }
-            catch (ArgumentException ex) when (ex.ParamName == "privateKey")
-            {
+                KeyPair? derived = null;
+                byte[] derivedPublicKey;
+                try
+                {
+                    derived = _keyGenerator.FromPrivateKey(type, privateBytes)
+                        ?? throw new InvalidOperationException("The key generator returned null.");
+                }
+                catch (ArgumentException ex) when (ex.ParamName == "privateKey")
+                {
+                    throw new ArgumentException(
+                        $"The transferred material is not a valid {type} private key.", paramName, ex);
+                }
+                catch (Exception ex)
+                {
+                    derived?.Dispose();
+                    // The material has already been accepted and exposed to the injected generator,
+                    // so it remains consumed. Exceptions not explicitly attributing the forwarded
+                    // privateKey are backend failures — including ObjectDisposedException from a
+                    // vendor session, fabricated cancellation, and internal argument faults.
+                    throw new KeyStoreException(
+                        KeyStoreError.Unavailable,
+                        "The key generator failed while ingesting the imported material.", ex);
+                }
+
+                KeyPair owned;
+                try
+                {
+                    // The store's own copy, then independent proof that its public and private halves
+                    // correspond (see OwnValidatedCopy). This is validation of backend output, not of
+                    // the caller's forwarded privateKey, so even an ArgumentException("privateKey")
+                    // from the independent derivation is Unavailable rather than a request fault.
+                    owned = OwnValidatedCopy(derived, type, out derivedPublicKey);
+                }
+                catch (Exception ex)
+                {
+                    throw new KeyStoreException(
+                        KeyStoreError.Unavailable,
+                        "The key generator returned unusable imported key material.", ex);
+                }
+
+                if (derivedPublicKey.AsSpan().SequenceEqual(publicBytes))
+                {
+                    produced = owned;
+                    return true;
+                }
+
+                owned.Dispose();
                 throw new ArgumentException(
-                    $"The transferred material is not a valid {type} private key.", paramName, ex);
-            }
-            catch (Exception ex)
-            {
-                derived?.Dispose();
-                // The material has already been accepted and exposed to the injected generator,
-                // so it remains consumed. Exceptions not explicitly attributing the forwarded
-                // privateKey are backend failures — including ObjectDisposedException from a
-                // vendor session, fabricated cancellation, and internal argument faults.
-                throw new KeyStoreException(
-                    KeyStoreError.Unavailable,
-                    "The key generator failed while ingesting the imported material.", ex);
-            }
+                    "The transferred public key does not belong to the transferred private key.", paramName);
+            });
 
-            try
-            {
-                // Independently prove the returned public and private halves correspond. This is
-                // validation of backend output, not of the caller's forwarded privateKey, so even
-                // an ArgumentException("privateKey") from the independent derivation is
-                // Unavailable rather than a request fault.
-                derivedPublicKey = RequireConsistentKeyPair(derived, type);
-            }
-            catch (Exception ex)
-            {
-                derived.Dispose();
-                throw new KeyStoreException(
-                    KeyStoreError.Unavailable,
-                    "The key generator returned unusable imported key material.", ex);
-            }
-
-            if (derivedPublicKey.AsSpan().SequenceEqual(publicBytes))
-                return derived;
-
-            derived.Dispose();
-            throw new ArgumentException(
-                "The transferred public key does not belong to the transferred private key.", paramName);
-        });
+            var result = produced!;
+            produced = null;
+            return result;
+        }
+        finally
+        {
+            produced?.Dispose();
+        }
     }
 
     private (string Namespace, string Alias) KeyKey(string alias) => (_namespaceId.Value, alias);
@@ -1054,6 +1102,136 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         PublicKey = publicKey,
         InstanceId = instanceId,
     };
+
+    /// <summary>
+    /// Runs the injected key generator and returns the store's own validated copy of what it
+    /// returned (NFR-6, FR-7b rule 11), for <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/>.
+    /// </summary>
+    /// <remarks>
+    /// Rejects a generator that throws, and a result that is <c>null</c>, of another key type,
+    /// already disposed, malformed, or whose public half is not derived from its private half.
+    /// The failure is reported as <see cref="KeyStoreError.Unavailable"/> with the original
+    /// exception as the inner exception. The generator's instance is disposed on every path,
+    /// unless the thread is interrupted while the generator itself holds that instance's lock, and
+    /// a rejected copy is always disposed. On success the caller owns the returned copy and must dispose it on
+    /// every path that does not store it. See <see cref="OwnValidatedCopy"/>.
+    /// </remarks>
+    /// <param name="keyType">The validated key type to generate.</param>
+    /// <param name="publicKey">The copy's public key, proven to derive from its private key.</param>
+    private KeyPair GenerateValidatedKeyPair(KeyType keyType, out byte[] publicKey)
+    {
+        try
+        {
+            var returned = _keyGenerator.Generate(keyType)
+                ?? throw new InvalidOperationException("The key generator returned null.");
+            return OwnValidatedCopy(returned, keyType, out publicKey);
+        }
+        catch (Exception ex)
+        {
+            // Generate receives a validated enum and no cancellation token is delegated to the
+            // generator. Every exception from this call is therefore backend-originated: an
+            // ObjectDisposedException is the generator's disposed session, an
+            // OperationCanceledException is fabricated cancellation, and an ArgumentException
+            // describes generator configuration rather than caller input. A generator that calls,
+            // on this thread, a store member that takes the backend lock is refused by the
+            // operation scope, and that refusal is reported here too. The scope does not refuse
+            // Dispose; the callers re-check disposal before they commit.
+            throw new KeyStoreException(
+                KeyStoreError.Unavailable, $"The key generator failed to create a {keyType} key.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Checks the shape of a pair the key generator returned, copies it into a pair that only
+    /// this store references, disposes the generator's instance (see the remarks for the one
+    /// exception), and then validates the copy.
+    /// Returns the copy, which the caller owns. Throws the validation failure unwrapped; the
+    /// caller classifies it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The generator may keep the instance it returned. Validating that instance and then
+    /// storing it, or copying it later, would let a generator change what the store keeps after
+    /// validation: dispose it, return it again so two aliases share one object, or write through
+    /// a span it is lent. So the store copies first, in one borrow, and validates only the copy:
+    /// what it validates is what it stores.
+    /// </para>
+    /// <para>
+    /// In that same borrow, before allocating anything sized by the pair, it checks the key type and both backing
+    /// lengths against the algorithm table for the requested type (<see cref="KeyTypeExtensions.IsValidKeyLength"/>
+    /// and the raw private-key length), not against anything the pair claims. A pair of another
+    /// type or shape is refused without a copy, so a generator's output cannot choose the size of
+    /// the pinned allocation the store makes under its backend lock. The independent
+    /// cryptographic check then runs on the copy.
+    /// </para>
+    /// <para>
+    /// The copy stays under this method's cleanup until the generator's instance has been
+    /// disposed and the copy validated. Disposing the instance takes its lock, which the generator
+    /// can hold. If that wait is interrupted, the copy is still this method's to wipe rather than a
+    /// return value already handed out and lost. The generator's instance is then not disposed:
+    /// the generator is holding it, and the store cannot take its lock. On import the copy crosses
+    /// one more such wait, in <see cref="TransferableKeyMaterial.Consume{T}"/>; the caller,
+    /// <see cref="ConsumeAndDerive"/>, keeps it under cleanup across that one.
+    /// </para>
+    /// <para> The request paths never store the generator's
+    /// instance, so disposing it cannot wipe a key they stored. The legacy
+    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> and
+    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> still store the pair they are
+    /// given, so a pair one of them stored can be wiped if a generator later returns that same
+    /// instance here (issue #118 removes the legacy surface). An instance returned again after this
+    /// disposed it cannot be borrowed. Neither can a pair the generator disposed before the copy.
+    /// The <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
+    /// validation failure. Request calls on one backend run the generator under its lock, so a
+    /// second call there gets the instance only after this disposed it, unless this call was
+    /// interrupted while retiring it; this call then stored nothing. Two stores over different
+    /// backends can each copy one instance before either disposes it: the store does not track
+    /// instance identity across backends, and no store can detect equal bytes in two instances.
+    /// </para>
+    /// </remarks>
+    private KeyPair OwnValidatedCopy(KeyPair returned, KeyType expectedType, out byte[] publicKey)
+    {
+        KeyPair? owned = null;
+        try
+        {
+            try
+            {
+                owned = returned.WithKeyMaterial((type, publicHalf, privateHalf) =>
+                {
+                    // Shape before any allocation, with the lengths taken from the algorithm
+                    // table for the requested type, never from the pair.
+                    if (type != expectedType)
+                        throw new InvalidOperationException(
+                            $"The key generator returned {type} for a {expectedType} request.");
+                    if (!expectedType.IsValidKeyLength(publicHalf.Length)
+                        || privateHalf.Length != expectedType.PrivateKeyLength())
+                        throw new InvalidOperationException(
+                            $"The key generator returned a {expectedType} pair with a {publicHalf.Length}-byte " +
+                            $"public key and a {privateHalf.Length}-byte private key.");
+
+                    return new KeyPair(type, publicHalf, privateHalf);
+                });
+                OwnedCopyCreated?.Invoke(owned);
+            }
+            finally
+            {
+                // Retire the generator's instance while the copy is still under the outer
+                // cleanup: this takes the instance's lock, which the generator can hold.
+                returned.Dispose();
+            }
+
+            // Reading and independently deriving the public half are part of validating the
+            // backend result. A generator can return a disposed pair, or pair key A's public
+            // half with key B's private half, without throwing from Generate itself.
+            publicKey = RequireConsistentKeyPair(owned, expectedType);
+            var validated = owned;
+            owned = null;
+            return validated;
+        }
+        finally
+        {
+            owned?.Dispose();
+        }
+    }
 
     private static byte[] RequireConsistentKeyPair(KeyPair keyPair, KeyType expectedType)
     {

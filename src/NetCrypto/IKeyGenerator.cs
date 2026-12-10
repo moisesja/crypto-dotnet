@@ -1,6 +1,12 @@
 namespace NetCrypto;
 
 /// <summary>Generates, restores and derives cryptographic key pairs.</summary>
+/// <remarks>
+/// A <see cref="KeyPair"/> an implementation returns belongs to the caller, which may dispose it
+/// at any time. The request-based <c>GenerateAsync</c> and <c>ImportAsync</c> of
+/// <see cref="CapableInMemoryKeyStore"/> check its shape, copy it, and dispose it. An implementation must not keep
+/// using, or return again, a pair it has returned.
+/// </remarks>
 public interface IKeyGenerator
 {
     /// <summary>Generate a new random key pair for the given key type.</summary>

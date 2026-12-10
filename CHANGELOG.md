@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Sort the disclosure indices before derivation, keep the original signed-message
   order, and supply each revealed message next to its matching index to
   `VerifyProof`. (#49)
+- **Breaking change.** `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)` and
+  `ImportAsync(KeyImportRequest)` no longer keep the key pair the `IKeyGenerator` returns. As soon
+  as the generator returns a pair, the store checks its key type and both lengths against the
+  requested algorithm, copies it into one that only the store references, and validates and
+  stores the copy. A pair of another type or shape is refused as `KeyStoreException(Unavailable)`
+  without a copy. It disposes the generator's instance before the call returns,
+  whether or not the call succeeds, unless the call is interrupted while the generator holds that
+  instance's lock. A custom generator must not use, or return again, a pair it has returned. A pair returned again after the store disposed it is refused as
+  `KeyStoreException(Unavailable)`, whose inner exception is the `ObjectDisposedException`. Earlier versions stored the generator's own instance. A generator
+  that kept it could dispose it and leave the store holding a wiped key. It could also return it
+  again, making two aliases share one key and letting a later refused call wipe the stored key.
+  (#39)
 - **Breaking change.** `CapableInMemoryKeyStore` reports an unusable stored private key as
   `KeyStoreException(Unavailable)` during request-based signing, BBS signing, and key
   agreement. This replaces `ArgumentException` naming `request` when the store rejects
@@ -76,6 +88,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signing operation leaves two complete copies of the private key in uncleared backend-owned
   managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5.
   Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107). (#38, #101)
+- `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)`
+  no longer leave a key pair unwiped when they do not store it. They left the generated or
+  derived pair unwiped when an injected `TimeProvider` threw before the commit. When the
+  generator or the `TimeProvider` disposed the store or its backend during the call, the call
+  still committed the key and reported success. With the backend disposed, the key went into a backend whose
+  `Dispose` had already run, and nothing ever wiped it. They now throw `ObjectDisposedException`
+  and commit nothing; an import refused this way has already consumed its material. (#39)
 
 ### Internal
 

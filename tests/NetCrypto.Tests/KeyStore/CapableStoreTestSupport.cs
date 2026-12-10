@@ -1,3 +1,5 @@
+using FluentAssertions;
+
 namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
@@ -30,6 +32,110 @@ internal static class CapableStoreTestSupport
         var result = await store.GenerateAsync(new KeyGenerateRequest(NewOperationId(), alias, keyType));
         return (alias, result.InstanceId);
     }
+
+    /// <summary>
+    /// Asserts that <paramref name="pair"/> was disposed, and so wiped: a disposed
+    /// <see cref="KeyPair"/> throws <see cref="ObjectDisposedException"/> on any key access.
+    /// </summary>
+    internal static void ShouldBeWiped(KeyPair pair, string because)
+        => pair.Invoking(p => p.PublicKey).Should().Throw<ObjectDisposedException>(because);
+}
+
+/// <summary>
+/// Delegates to the real generator, counts <see cref="Generate"/> calls, and records every pair
+/// it returns, so a test can check what became of a key the store obtained but did not keep.
+/// </summary>
+/// <remarks>
+/// Thread-safe: the lock-wait tests generate on background threads.
+/// </remarks>
+internal sealed class RecordingKeyGenerator : IKeyGenerator
+{
+    private readonly IKeyGenerator _inner = CapableStoreTestSupport.KeyGenerator;
+    private readonly object _gate = new();
+    private readonly List<KeyPair> _returned = [];
+    private int _generateCalls;
+
+    internal int GenerateCalls => Volatile.Read(ref _generateCalls);
+
+    /// <summary>A snapshot of every pair this generator has returned, in order.</summary>
+    internal IReadOnlyList<KeyPair> Returned
+    {
+        get
+        {
+            lock (_gate)
+                return _returned.ToArray();
+        }
+    }
+
+    public KeyPair Generate(KeyType keyType)
+    {
+        Interlocked.Increment(ref _generateCalls);
+        return Record(_inner.Generate(keyType));
+    }
+
+    public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
+        => Record(_inner.FromPrivateKey(keyType, privateKey));
+
+    public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
+        => _inner.FromPublicKey(keyType, publicKey);
+
+    public KeyPair DeriveX25519FromEd25519(KeyPair ed25519KeyPair)
+        => Record(_inner.DeriveX25519FromEd25519(ed25519KeyPair));
+
+    public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> ed25519PublicKey)
+        => _inner.DeriveX25519PublicKeyFromEd25519(ed25519PublicKey);
+
+    private KeyPair Record(KeyPair pair)
+    {
+        lock (_gate)
+            _returned.Add(pair);
+        return pair;
+    }
+}
+
+/// <summary>
+/// Records each key pair a <see cref="CapableInMemoryKeyStore"/> creates as its own copy of
+/// key-generator output, through its internal <c>OwnedCopyCreated</c> seam. The copy is what the
+/// store stores, so it is the pair to check when the backend did not end up holding it.
+/// </summary>
+/// <remarks>Thread-safe: the lock-wait tests generate on background threads.</remarks>
+internal sealed class CopyRecorder
+{
+    private readonly object _gate = new();
+    private readonly List<KeyPair> _copies = [];
+
+    /// <summary>A snapshot of every copy recorded, in order.</summary>
+    internal IReadOnlyList<KeyPair> Copies
+    {
+        get
+        {
+            lock (_gate)
+                return _copies.ToArray();
+        }
+    }
+
+    internal void Record(KeyPair copy)
+    {
+        lock (_gate)
+            _copies.Add(copy);
+    }
+}
+
+/// <summary>A <see cref="TimeProvider"/> whose clock fails, counting how often it was read.</summary>
+internal sealed class ThrowingTimeProvider : TimeProvider
+{
+    private int _calls;
+
+    internal int Calls => Volatile.Read(ref _calls);
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        Interlocked.Increment(ref _calls);
+        throw new ClockFailureException();
+    }
+
+    /// <summary>The marker the failing clock throws.</summary>
+    internal sealed class ClockFailureException() : Exception("The test clock is unavailable.");
 }
 
 /// <summary>

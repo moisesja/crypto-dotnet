@@ -452,12 +452,21 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.WrongKeyType)]
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
+    [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
+    [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
+    [InlineData(InvalidGeneratorOutput.OversizedPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPrivate)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output)
     {
+        var generator = new InvalidOutputGenerator(output);
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new InvalidOutputGenerator(output),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
 
         var act = () => store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
@@ -466,6 +475,36 @@ public class CapableKeyStoreHardeningTests
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeAssignableTo<Exception>();
         (await store.ListAsync()).Should().BeEmpty();
+
+        // Issue #39: the store checks the generator's pair's type and both lengths, against the
+        // algorithm table, before it allocates anything. A pair of the right shape is copied, the
+        // generator's instance is wiped, and the copy is validated. A rejected pair leaves no
+        // unwiped key behind on either side.
+        if (output == InvalidGeneratorOutput.Null)
+        {
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+                .Which.Message.Should().Contain("returned null");
+            copies.Copies.Should().BeEmpty("there was nothing to copy");
+        }
+        else if (output == InvalidGeneratorOutput.Disposed)
+        {
+            // A disposed pair cannot be borrowed, so the store never made a copy. (Its wipe
+            // assertion would be vacuous: the generator handed it over already disposed.)
+            thrown.InnerException.Should().BeOfType<ObjectDisposedException>();
+            copies.Copies.Should().BeEmpty("a disposed pair cannot be copied");
+        }
+        else
+        {
+            // PR #121 review P2-2: a pair of the wrong type or the wrong shape is refused before
+            // the store allocates its own pinned copy, so a generator's output cannot choose the
+            // size of that allocation. The type check alone refuses valid Ed25519 bytes under an
+            // X25519 label.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+            if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+                thrown.InnerException!.Message.Should().Contain("returned X25519");
+            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+            copies.Copies.Should().BeEmpty("a pair of the wrong type or shape is refused before any copy is allocated");
+        }
     }
 
     [Theory]
@@ -473,12 +512,21 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.WrongKeyType)]
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
+    [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
+    [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
+    [InlineData(InvalidGeneratorOutput.OversizedPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPrivate)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnImport(InvalidGeneratorOutput output)
     {
+        var generator = new InvalidOutputGenerator(output);
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new InvalidOutputGenerator(output),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
         using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         var material = TransferableKeyMaterial.FromKeyPair(pair);
 
@@ -488,6 +536,25 @@ public class CapableKeyStoreHardeningTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeAssignableTo<Exception>();
+        if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+        {
+            // Issue #39, round 4 R4-2: only the key-type check refuses a mislabelled pair.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+                .Which.Message.Should().Contain("returned X25519");
+        }
+
+        if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
+            or InvalidGeneratorOutput.ShortPublic or InvalidGeneratorOutput.ShortPrivate
+            or InvalidGeneratorOutput.WrongKeyType or InvalidGeneratorOutput.MalformedSameType
+            or InvalidGeneratorOutput.MislabelledSameBytes)
+        {
+            // PR #121 review P2-2: a pair of the wrong type or shape is refused before the store
+            // allocates a copy.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+            copies.Copies.Should().BeEmpty("a pair of the wrong shape is refused before any copy is allocated");
+        }
+
         material.IsConsumed.Should().BeTrue();
         (await store.ListAsync()).Should().BeEmpty();
     }
@@ -495,10 +562,14 @@ public class CapableKeyStoreHardeningTests
     [Fact]
     public async Task AGeneratedPairWithMismatchedPublicAndPrivateHalves_IsRejectedBeforeCommit()
     {
+        var generator = new MismatchedPairGenerator();
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new MismatchedPairGenerator(),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
 
         var act = () => store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
@@ -507,6 +578,9 @@ public class CapableKeyStoreHardeningTests
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
         (await store.ListAsync()).Should().BeEmpty();
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+        copies.Copies.Should().ContainSingle("the store made its own copy before it refused the pair");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
     }
 
     [Fact]
@@ -678,6 +752,77 @@ public class CapableKeyStoreHardeningTests
         (await store.ListAsync()).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task RequestGenerate_WhenTheTimeProviderThrows_WipesTheKeyItGenerated_AndStoresNothing()
+    {
+        // Issue #39: the receipt timestamp is read after the pair is validated and before it is
+        // stored, so a failing clock used to orphan the pair unwiped.
+        var generator = new RecordingKeyGenerator();
+        var copies = new CopyRecorder();
+        var clock = new ThrowingTimeProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
+            bbsProvider: null, timeProvider: clock)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
+        var operationId = CapableStoreTestSupport.NewOperationId();
+
+        var act = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519));
+
+        // Only that it throws. Which exception a failing clock surfaces as is issue #114, so the
+        // type is deliberately not pinned here.
+        await act.Should().ThrowAsync<Exception>();
+        clock.Calls.Should().Be(1, "the call got as far as reading the clock");
+        generator.Returned.Should().ContainSingle("the store generated exactly one key");
+        copies.Copies.Should().ContainSingle("the store made exactly one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
+
+        using var observer = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"),
+            CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        backend.Keys.Should().BeEmpty("the failed call stored nothing");
+        (await observer.GetMutationOutcomeAsync(KeyMutationKind.Generate, operationId))
+            .Should().BeNull("the failed call left no receipt");
+    }
+
+    [Fact]
+    public async Task RequestImport_WhenTheTimeProviderThrows_WipesTheDerivedKey_AndStoresNothing()
+    {
+        // Issue #39: the same gap on import, for the pair derived from the material.
+        var generator = new RecordingKeyGenerator();
+        var copies = new CopyRecorder();
+        var clock = new ThrowingTimeProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
+            bbsProvider: null, timeProvider: clock)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = TransferableKeyMaterial.FromKeyPair(source);
+        var operationId = CapableStoreTestSupport.NewOperationId();
+
+        var act = () => store.ImportAsync(new KeyImportRequest(operationId, "k", material));
+
+        // As above: the exception type is not pinned (issue #114).
+        await act.Should().ThrowAsync<Exception>();
+        clock.Calls.Should().Be(1, "the call got as far as reading the clock");
+        material.IsConsumed.Should().BeTrue("the store accepted and read the material before the clock failed");
+        generator.Returned.Should().ContainSingle("the store derived exactly one pair from the material");
+        copies.Copies.Should().ContainSingle("the store made exactly one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
+
+        using var observer = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"),
+            CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        backend.Keys.Should().BeEmpty("the failed call stored nothing");
+        (await observer.GetMutationOutcomeAsync(KeyMutationKind.Import, operationId))
+            .Should().BeNull("the failed call left no receipt");
+    }
+
     private sealed class BackendFailingGenerator : IKeyGenerator
     {
         public KeyPair Generate(KeyType keyType) => throw new DllNotFoundException("the HSM driver is missing");
@@ -715,13 +860,31 @@ public class CapableKeyStoreHardeningTests
         WrongKeyType,
         Disposed,
         MalformedSameType,
+
+        /// <summary>Well-formed Ed25519 key bytes under an X25519 label.</summary>
+        MislabelledSameBytes,
+
+        /// <summary>An Ed25519 pair whose private field holds a 1 MiB blob.</summary>
+        OversizedPrivate,
+
+        /// <summary>An Ed25519 pair whose public field holds a 1 MiB blob.</summary>
+        OversizedPublic,
+
+        /// <summary>An Ed25519 pair whose public key is one byte short.</summary>
+        ShortPublic,
+
+        /// <summary>An Ed25519 pair whose private key is one byte short.</summary>
+        ShortPrivate,
     }
 
     private sealed class InvalidOutputGenerator(InvalidGeneratorOutput output) : IKeyGenerator
     {
-        public KeyPair Generate(KeyType keyType) => InvalidPair();
+        /// <summary>The last pair this generator returned, so a test can check it was wiped.</summary>
+        internal KeyPair? Returned { get; private set; }
 
-        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => InvalidPair();
+        public KeyPair Generate(KeyType keyType) => Returned = InvalidPair();
+
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => Returned = InvalidPair();
 
         public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
             => throw new NotSupportedException();
@@ -744,6 +907,56 @@ public class CapableKeyStoreHardeningTests
                     PrivateKey = [0x01],
                 };
 
+            if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
+                or InvalidGeneratorOutput.ShortPublic or InvalidGeneratorOutput.ShortPrivate)
+            {
+                using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+                var blob = new byte[1024 * 1024];
+                RandomNumberGenerator.Fill(blob);
+                var privateHalf = output switch
+                {
+                    InvalidGeneratorOutput.OversizedPrivate => blob,
+                    InvalidGeneratorOutput.ShortPrivate => ed25519.WithPrivateKey(privateKey => privateKey[..31].ToArray()),
+                    _ => ed25519.WithPrivateKey(privateKey => privateKey.ToArray()),
+                };
+                var publicHalf = output switch
+                {
+                    InvalidGeneratorOutput.OversizedPublic => blob,
+                    InvalidGeneratorOutput.ShortPublic => ed25519.PublicKey[..31],
+                    _ => ed25519.PublicKey,
+                };
+                try
+                {
+                    return new KeyPair { KeyType = KeyType.Ed25519, PublicKey = publicHalf, PrivateKey = privateHalf };
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(privateHalf);
+                }
+            }
+
+            if (output == InvalidGeneratorOutput.MislabelledSameBytes)
+            {
+                using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+                return ed25519.WithPrivateKey(privateKey =>
+                {
+                    var privateCopy = privateKey.ToArray();
+                    try
+                    {
+                        return new KeyPair
+                        {
+                            KeyType = KeyType.X25519,
+                            PublicKey = ed25519.PublicKey,
+                            PrivateKey = privateCopy,
+                        };
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(privateCopy);
+                    }
+                });
+            }
+
             var pair = CapableStoreTestSupport.KeyGenerator.Generate(
                 output == InvalidGeneratorOutput.WrongKeyType ? KeyType.P256 : KeyType.Ed25519);
             if (output == InvalidGeneratorOutput.Disposed)
@@ -755,18 +968,21 @@ public class CapableKeyStoreHardeningTests
 
     private sealed class MismatchedPairGenerator : IKeyGenerator
     {
+        /// <summary>The last pair this generator returned, so a test can check it was wiped.</summary>
+        internal KeyPair? Returned { get; private set; }
+
         public KeyPair Generate(KeyType keyType)
         {
             using var publicSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
             using var privateSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-            return Combine(publicSource.PublicKey, privateSource);
+            return Returned = Combine(publicSource.PublicKey, privateSource);
         }
 
         public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
         {
             using var publicSource = CapableStoreTestSupport.KeyGenerator.FromPrivateKey(keyType, privateKey);
             using var privateSource = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-            return Combine(publicSource.PublicKey, privateSource);
+            return Returned = Combine(publicSource.PublicKey, privateSource);
         }
 
         public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)

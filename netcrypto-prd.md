@@ -588,9 +588,12 @@ correct):
     snapshot from the handed header span with `Unsafe.Subtract` — no `unsafe` keyword, no
     reflection — because the two arrays are allocated next to each other, and got a wrong
     signature returned every time. No managed library can stop code that does address
-    arithmetic outside the buffers it was given; an injected provider is trusted not to. Generated/imported pairs are likewise independently re-derived from their private
-    half before commit; matching `KeyType` and public-key length alone cannot prove the halves
-    belong together. (Key agreement has no verifier at all and is length-checked only.)
+    arithmetic outside the buffers it was given; an injected provider is trusted not to.
+    Pairs generated through `GenerateAsync(KeyGenerateRequest)` and imported through
+    `ImportAsync(KeyImportRequest)` are likewise independently re-derived from their private half
+    before commit; matching `KeyType` and public-key length alone cannot prove the halves belong
+    together. The legacy `GenerateAsync(alias, keyType)` and `ImportAsync(alias, KeyPair)` store
+    the pair they are given as it is. (Key agreement has no verifier at all and is length-checked only.)
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Any identifier that reaches a UTF-8 encoding (the mutation fingerprint, a backend's wire
@@ -640,6 +643,48 @@ surfaces as `ArgumentException(request)`. The reference store currently applies 
 classification to any provider `CryptographicException` during agreement, since providers also
 use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
 internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
+
+**Generator output in the reference store (issue #39, 2.0.0).** The request-based
+`GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` never keep the instance
+the key generator returned, whether it was generated or derived from the imported material. As
+soon as the generator returns a pair, the store copies it, in one borrow, into a pair that only
+the store references, and validates the copy. What it validates is what it stores. In that borrow,
+before it allocates anything, it checks the pair's key type, and the lengths of both halves
+against the algorithm table for the requested type. A pair of another type or shape is refused
+as `Unavailable` without a copy, so generator output cannot choose the size of the pinned copy
+the store makes under its backend lock. Before the call returns, it disposes the generator's
+instance on every path, the successful one included (FR-18). It does so before it validates the
+copy, while the copy is still under cleanup: disposing waits for the instance's lock, which the
+generator can hold. If that wait is interrupted, the copy is wiped rather than lost, and the
+instance is left with the generator that is holding it. A generator may keep its instance and
+dispose it, write to it, or return it again, and none of that reaches a key these members
+stored. (The legacy `GenerateAsync(alias, keyType)`
+and `ImportAsync(alias, KeyPair)` still store the pair they are given. A pair a legacy member
+stored can be wiped if a generator later returns that same instance to these members.
+[#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
+instance returned again after the store disposed it cannot be copied and is refused as
+`Unavailable`. Request calls on one backend run the generator under that backend's lock, so a
+second call can get the instance only after the first has disposed it, and is refused. The
+exception is a first call interrupted while retiring the instance: it leaves the instance
+undisposed but stores nothing, so a later call's copy is the only one. Two stores
+over different backends can each copy one instance before either disposes it, and each keep a copy
+of the same key. The store does not track instance identity across backends, and no store can
+detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
+not end up holding it, including:
+- a copy that fails validation, or an import whose transferred public key does not match;
+- a thread interrupted while the store retires the generator's instance, or, on import, while the
+  copy leaves the material's own cleanup in `TransferableKeyMaterial.Consume`;
+- an injected `TimeProvider` that throws before the commit;
+- the store or backend disposed by injected code before the commit.
+
+Both members run the generator and the time provider under the backend lock. Either can dispose
+the store or its backend there, because the re-entry guard does not refuse `Dispose`. So both
+re-check disposal after that code has run and before they commit: the call reports
+`ObjectDisposedException` and commits nothing. On an import this comes after acceptance, so the
+material is spent and no receipt is written, as for any failure after acceptance (rule 7). The
+clock is read after the generator and before that re-check. An exception the clock throws is not
+translated, and `DeleteAsync(KeyDeleteRequest)` is not covered here; both are
+[#114](https://github.com/moisesja/crypto-dotnet/issues/114).
 
 **Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
 they check the token at the last point before acceptance, after the replay lookup, so a
@@ -732,6 +777,24 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
 - [ ] A token cancelled while the provider runs does not stop a successful call. On the
   request-based paths, a provider's own cancellation surfaces only when the caller's token was
   cancelled. Each test above fails with its check reverted or moved (issue #48).
+- [ ] Request-based generate and import (issue #39):
+  - A pair of the wrong type or the wrong shape (a public or private half of another length,
+    including a 1 MiB one) is refused as `Unavailable` before any store-owned copy is allocated,
+    and the generator's instance is wiped. A copy that fails validation (mismatched halves) is
+    wiped. When the thread is interrupted while it waits to retire the generator's instance,
+    whose lock the generator holds, the copy is still wiped. On import the same holds when the
+    thread is interrupted in the material's cleanup, whose lock another thread holds. A 1 MiB half
+    costs the refusing call's thread far less than 1 MiB of allocation.
+  - After a successful generate or import, the generator's instance is wiped, and the stored key
+    is the store's copy and still signs.
+  - A generator that returns an instance again after the store has disposed it gets
+    `Unavailable`, and cannot wipe or share the stored key.
+  - When the time provider throws, nothing is stored, no receipt is written, and the store's copy
+    is wiped.
+  - When a generator or time provider disposes the store or the backend during the call, the call
+    gets `ObjectDisposedException`, nothing is committed, and the copy is wiped.
+  - A request-based generate of an existing alias never runs the generator.
+  - Each test fails with its fix reverted or under an isolating mutant.
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header
@@ -1501,6 +1564,12 @@ token that is already cancelled, instead of completing. These are:
 
 A replay of a request-based mutation is still answered. Cleanup code such as `DeleteAsync` in a
 `finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
+
+The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
+can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now check the
+shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns,
+unless the call is interrupted while the generator holds that instance's lock. They refuse the
+instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 
 ---
 
