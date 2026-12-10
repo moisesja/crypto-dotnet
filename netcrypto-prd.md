@@ -471,10 +471,12 @@ not, for its implementers):**
 - `KeyInstanceSigner : ISigner, IRecoverableDigestSigner` (2.0.0, issue #117) — the signer
   `CreateSignerAsync(alias, instanceId, algorithm)` returns, bound to one key instance and one
   `Sign` algorithm. Its constructor `(ICapableKeyStore store, StoredKeyInfo info,
-  KeyStoreAlgorithmId algorithm)` is public so a third-party store can return it too. It checks
-  shape only (a non-null instance id, a well-formed alias, a defined key type, a public-key length
-  valid for the type, and a `Sign` id from the table below for that key type) and snapshots all of
-  it. See rule 11 for what it verifies.
+  KeyStoreCapability capability)` is public so a third-party store can return it too, passing the
+  `Sign` capability it advertises for the key type and algorithm. It checks shape only (a non-null
+  instance id, a well-formed alias, a defined key type, a public-key length valid for the type,
+  and a `Sign` capability for that key type whose id is in the table below for that key type) and
+  snapshots all of it, the capability's `MaxInputBytes` included. See rule 11 for what it
+  verifies.
 - `StoredKeyInfo` gains an optional init-only `KeyInstanceId? InstanceId` (defaulted `null`, so
   every legacy path is unchanged); value equality and hash extended to include it.
 
@@ -634,7 +636,14 @@ correct):
     store that lies in both its signature and its info still fails. Both copy the store's result
     before verifying it, and a failure is `CryptographicException` (FR-12b parity). Because it
     verifies, the signer accepts only the `Sign` ids in the table above, each for its own key
-    type; a store with ids of its own supplies its own `ISigner` for them.
+    type; a store with ids of its own supplies its own `ISigner` for them. On the ordinary path a
+    valid high-S secp256k1 signature verifies (FR-3, RFC 8812 interoperability) and is returned as
+    the store produced it; low-S is required on the recoverable path only. The signer refuses
+    `SignAsync` data over its capability's `MaxInputBytes` itself, naming `data`, before it copies
+    anything or calls the store. Every other part of a request is built from its construction
+    state, so an `ArgumentException` the store throws is reported as `InvalidOperationException`
+    with the store's exception inside, never as a fault of a parameter the caller passed. Its other
+    exceptions pass through unchanged.
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Any identifier that reaches a UTF-8 encoding (the mutation fingerprint, a backend's wire
@@ -966,8 +975,13 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     for the NIST curves, not in the other). A secp256k1 signer is an `IRecoverableDigestSigner`
     whose `SignDigestAsync` equals the request path's result. A non-secp256k1 signer's
     `SignDigestAsync` is `NotSupportedException`, and a 0-, 31- or 33-byte digest is
-    `ArgumentException("digest32")`, without touching the store. Data over the store's bound is
-    `ArgumentException("data")` with the store's `ArgumentException("request")` inside.
+    `ArgumentException("digest32")`, without touching the store. Data over the capability's
+    `MaxInputBytes` is `ArgumentException("data")` before the store is called and before any
+    copy (a refused 16 MiB input allocates under 64 KiB), including a capability whose bound is
+    smaller than the store's own. An `ArgumentException` from the store, whatever parameter it
+    names (an info alias over the store's bound, or a store that blames a valid input), is
+    `InvalidOperationException` with that exception inside, on both paths. A high-S secp256k1
+    twin on the ordinary path verifies and is returned unchanged.
   - After delete and recreate, through the request-based or the legacy members, a signer for the
     old instance gets `KeyNotFoundException` on both paths, and a signer for the new instance
     works. A disposed store gives `ObjectDisposedException` through the signer, with or without a
@@ -978,14 +992,15 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     wrong-case id, and an id for another key type, are `Unsupported`; an unknown alias, stale
     instance or other namespace is `KeyNotFoundException`; a key stored through the legacy import
     with a public key of a length its type does not allow is `Unavailable`, with the signer
-    constructor's `ArgumentException` inside. Argument faults come before disposal,
-    disposal before an unadvertised algorithm and before cancellation, an unadvertised algorithm
-    before cancellation, and cancellation before a missing key or a key-type mismatch.
+    constructor's `ArgumentException` inside. Argument faults come before store disposal, store
+    disposal before an unadvertised algorithm, an unadvertised algorithm before backend disposal
+    and cancellation, and cancellation before a missing key or a key-type mismatch.
   - The `KeyInstanceSigner` constructor names `store` and `info` for `null`, and `info` for a
     missing or `default` instance id, an empty, null, control-character or unpaired-surrogate
-    alias, an undefined key type, and a public key of the wrong length; it names `algorithm` for a
-    `default` id, a `Sign` id for another key type, an ECDH or BBS id, and an unknown id. It does
-    not call the store.
+    alias, an undefined key type, and a public key of the wrong length; it names `capability` for
+    `null`, a `Sign` capability whose id is for another key type, an ECDH or BBS id presented as
+    `Sign`, an unknown or wrong-case id, a capability for another key type, a non-`Sign`
+    capability, and a `Sign` id under another operation. It does not call the store.
   - Over a hostile store double: on the recoverable path a signature under another key, a
     malformed length or recovery id, and the high-S twin are `CryptographicException`; on the
     ordinary path a signature under another key, a `null` or empty signature, and meaningless
@@ -1177,7 +1192,11 @@ that may never leave its store.
   is opaque — no semantic validation (an all-zero digest is a valid ECDSA input).
   Non-secp256k1 key → `NotSupportedException` naming the key type; unknown alias →
   `KeyNotFoundException`; disposed signer/store → `ObjectDisposedException` — all matching
-  the corresponding `SignAsync` semantics.
+  the corresponding `SignAsync` semantics. The request-based
+  `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)` (issue #117) follows its own family
+  instead: a digest that is not 32 bytes is an `ArgumentException` naming `request`, and a key that
+  is not secp256k1 is `KeyStoreException(Unsupported)` (FR-7b rule 1). `KeyInstanceSigner` keeps
+  this paragraph's contract: `ArgumentException("digest32")` and `NotSupportedException`.
 
 **Acceptance criteria:**
 - [ ] Round-trip: `SignDigestAsync` output recovers via `Secp256k1Recoverable.RecoverPublicKey`
@@ -1702,7 +1721,8 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    producer, and copies the produced signature before it checks low-S and recovery.
    `KeyInstanceSigner` copies its caller's input twice before calling the store on both
    `SignAsync` and `SignDigestAsync`, one copy it verifies against and one it hands the store, and
-   copies the store's signature before verifying it.
+   copies the store's signature before verifying it. It refuses `SignAsync` data over its
+   capability's `MaxInputBytes` before making either copy.
 
 **Acceptance criteria:**
 - [ ] For each delegating type, a test-double backend proves: a malformed result for a valid input is rejected; a wrong-but-well-formed result (correct shape, different key) is rejected; a well-behaved backend's output still round-trips.

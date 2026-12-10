@@ -15,6 +15,13 @@ public class KeyInstanceSignerTests
     private static readonly byte[] Payload = "the statement being signed"u8.ToArray();
     private static readonly byte[] Digest = SHA256.HashData("the digest the caller computed"u8);
 
+    /// <summary>
+    /// The <see cref="KeyStoreOperation.Sign"/> capability <see cref="CapableInMemoryKeyStore"/>
+    /// advertises for a key type and algorithm, as a store author passes it to the constructor.
+    /// </summary>
+    private static KeyStoreCapability SignCapability(KeyType keyType, KeyStoreAlgorithmId algorithm) =>
+        new(keyType, KeyStoreOperation.Sign, algorithm, CapableInMemoryKeyStore.MaxSignInputBytes);
+
     /// <summary>Written out by hand, as in <see cref="CapabilityHonestyTests"/>, so it pins the table.</summary>
     public static TheoryData<string, KeyType> SignAlgorithms() => new()
     {
@@ -86,7 +93,7 @@ public class KeyInstanceSignerTests
         var (alias, instanceId) = await inner.SeedAsync("ed", KeyType.Ed25519);
         var info = (await inner.GetInfoAsync(alias, instanceId))!;
         var store = new HostileCapableStore(inner);
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
         var act = () => signer.SignDigestAsync(Digest);
 
@@ -106,7 +113,7 @@ public class KeyInstanceSignerTests
         var info = (await inner.GetInfoAsync(alias, instanceId))!;
         var store = new HostileCapableStore(inner);
         var algorithm = keyType == KeyType.Secp256k1 ? KeyStoreAlgorithms.Es256K : KeyStoreAlgorithms.Ed25519;
-        var signer = new KeyInstanceSigner(store, info, algorithm);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, algorithm));
 
         var act = () => signer.SignDigestAsync(new byte[length]);
 
@@ -115,7 +122,58 @@ public class KeyInstanceSignerTests
     }
 
     [Fact]
-    public async Task SignAsync_DataOverTheStoresBound_IsReportedAgainstData_WithTheStoresFaultInside()
+    public async Task SignAsync_DataOverTheCapabilityBound_IsRefusedNamingData_BeforeTheStoreOrAnyCopy()
+    {
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Ed25519);
+        var store = new HostileCapableStore(inner);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
+        var oversized = new byte[16 * 1024 * 1024];
+
+        // Warm the path once so the measurement below sees only the call under test.
+        await FluentActions.Awaiting(() => signer.SignAsync(new byte[CapableInMemoryKeyStore.MaxSignInputBytes + 1]))
+            .Should().ThrowExactlyAsync<ArgumentException>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Exception? thrown = null;
+        try
+        {
+            _ = signer.SignAsync(oversized);
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        thrown.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("data");
+        thrown!.InnerException.Should().BeNull("the signer refuses the data itself; the store was never asked");
+        store.Calls.Should().Be(0);
+        allocated.Should().BeLessThan(64 * 1024, "a refused input must not be copied (L28)");
+    }
+
+    [Fact]
+    public async Task SignAsync_UsesTheCapabilitysBound_NotTheStoresOwnCheck()
+    {
+        // A capability with a smaller bound than the store's: the signer enforces the one it was
+        // given, so 17 bytes are refused although the store itself would sign them.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Ed25519);
+        var store = new HostileCapableStore(inner);
+        var signer = new KeyInstanceSigner(
+            store, info, new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Sign, KeyStoreAlgorithms.Ed25519, 16));
+
+        await FluentActions.Awaiting(() => signer.SignAsync(new byte[17]))
+            .Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("data");
+        store.Calls.Should().Be(0);
+
+        (await signer.SignAsync(new byte[16])).Should().HaveCount(64, "exactly the bound is accepted");
+        store.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CreateSignerAsync_SignerCarriesTheStoresAdvertisedBound()
     {
         using var store = CapableStoreTestSupport.NewStore();
         var (alias, instanceId) = await store.SeedAsync("ed", KeyType.Ed25519);
@@ -124,9 +182,87 @@ public class KeyInstanceSignerTests
         var act = () => signer.SignAsync(new byte[CapableInMemoryKeyStore.MaxSignInputBytes + 1]);
 
         var thrown = await act.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("data");
-        thrown.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("request");
+        thrown.Which.InnerException.Should().BeNull("the signer refused it before calling the store");
         (await signer.SignAsync(new byte[CapableInMemoryKeyStore.MaxSignInputBytes]))
             .Should().HaveCount(64, "exactly the bound is accepted");
+    }
+
+    [Fact]
+    public async Task AnArgumentFaultFromTheStore_IsInvalidOperation_NeverAFaultOfTheCallersArguments()
+    {
+        // An info whose alias is longer than this store allows: the constructor checks shape, not
+        // a store's bound, so the store is the one that refuses it, on both paths.
+        using var store = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(store, KeyType.Secp256k1);
+        var signer = new KeyInstanceSigner(
+            store, info with { Alias = new string('a', CapableInMemoryKeyStore.MaxAliasBytes + 1) },
+            SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload))
+            .Should().ThrowExactlyAsync<InvalidOperationException>();
+        ordinary.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("request");
+
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest))
+            .Should().ThrowExactlyAsync<InvalidOperationException>();
+        recoverable.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("request");
+    }
+
+    [Fact]
+    public async Task AStoreThatBlamesTheCallersInput_IsInvalidOperation_OnBothPaths()
+    {
+        // A store that reports a valid input as an argument fault, under the signer's own
+        // parameter names: the signer has already checked that input, so it does not repeat the
+        // store's claim as if it were the caller's fault.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => throw new ArgumentException("not this data", "data"),
+            SignDigest = (_, _) => Task.FromException<RecoverableSignature>(new ArgumentException("not this digest", "digest32")),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<InvalidOperationException>())
+            .Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("data");
+        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<InvalidOperationException>())
+            .Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("digest32");
+    }
+
+    [Fact]
+    public async Task HostileStore_Ordinary_HighSSecp256k1Twin_IsReturnedAsProduced_LikeTheLibrarysVerify()
+    {
+        // FR-3: ordinary secp256k1 verification accepts a valid high-S signature for RFC 8812
+        // interoperability. The signer's check is verification under its key, so the twin passes
+        // and is returned unchanged; low-S is required on the recoverable path only.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = async (request, ct) => HighSTwin(await inner.SignAsync(request, ct)),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        var signature = await signer.SignAsync(Payload);
+
+        new System.Numerics.BigInteger(signature.AsSpan(32, 32), isUnsigned: true, isBigEndian: true)
+            .Should().BeGreaterThan(Secp256k1HalfOrder);
+        CapableStoreTestSupport.CryptoProvider.Verify(
+            KeyType.Secp256k1, info.PublicKey, Payload, signature, EcdsaSignatureFormat.IeeeP1363).Should().BeTrue();
+    }
+
+    private static readonly System.Numerics.BigInteger Secp256k1Order = System.Numerics.BigInteger.Parse(
+        "0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", System.Globalization.NumberStyles.HexNumber);
+
+    private static readonly System.Numerics.BigInteger Secp256k1HalfOrder = Secp256k1Order / 2;
+
+    private static byte[] HighSTwin(byte[] compact)
+    {
+        var s = new System.Numerics.BigInteger(compact.AsSpan(32, 32), isUnsigned: true, isBigEndian: true);
+        var twin = (byte[])compact.Clone();
+        var high = (Secp256k1Order - s).ToByteArray(isUnsigned: true, isBigEndian: true);
+        Array.Clear(twin, 32, 32);
+        high.CopyTo(twin, 64 - high.Length);
+        return twin;
     }
 
     // ------------------------------------------------------------ rebinding (L9)
@@ -213,18 +349,18 @@ public class KeyInstanceSignerTests
         var (alias, instanceId) = await inner.SeedAsync("evm", KeyType.Secp256k1);
         var info = (await inner.GetInfoAsync(alias, instanceId))!;
         var throttled = new KeyStoreException(KeyStoreError.Throttled, "slow down", TimeSpan.FromSeconds(3), null);
-        var foreignArgument = new ArgumentException("not the request", "somethingElse");
+        var missing = new KeyNotFoundException("not here");
         var store = new HostileCapableStore(inner)
         {
-            Sign = (_, _) => throw foreignArgument,
+            Sign = (_, _) => throw missing,
             SignDigest = (_, _) => throw throttled,
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyStoreException>())
             .Which.Should().BeSameAs(throttled);
-        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<ArgumentException>())
-            .Which.Should().BeSameAs(foreignArgument, "only a fault the store reports against its request names data");
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyNotFoundException>())
+            .Which.Should().BeSameAs(missing);
     }
 
     // ------------------------------------------------------------ CreateSignerAsync: NFR-3
@@ -433,10 +569,13 @@ public class KeyInstanceSignerTests
         using var store = CapableStoreTestSupport.NewStore();
         var info = await SeedInfoAsync(store, KeyType.Secp256k1);
 
-        FluentActions.Invoking(() => new KeyInstanceSigner(null!, info, KeyStoreAlgorithms.Es256K))
+        var capability = SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K);
+        FluentActions.Invoking(() => new KeyInstanceSigner(null!, info, capability))
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("store");
-        FluentActions.Invoking(() => new KeyInstanceSigner(store, null!, KeyStoreAlgorithms.Es256K))
+        FluentActions.Invoking(() => new KeyInstanceSigner(store, null!, capability))
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("info");
+        FluentActions.Invoking(() => new KeyInstanceSigner(store, info, null!))
+            .Should().ThrowExactly<ArgumentNullException>().WithParameterName("capability");
     }
 
     [Fact]
@@ -461,47 +600,57 @@ public class KeyInstanceSignerTests
 
         foreach (var (name, bad) in malformed)
         {
-            FluentActions.Invoking(() => new KeyInstanceSigner(store, bad, KeyStoreAlgorithms.Es256K))
+            FluentActions.Invoking(() => new KeyInstanceSigner(store, bad, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K)))
                 .Should().ThrowExactly<ArgumentException>(name).WithParameterName("info");
         }
 
-        FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { Alias = null! }, KeyStoreAlgorithms.Es256K))
+        FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { Alias = null! }, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K)))
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("info");
 
         // An undefined key type has no valid public-key length either; the message shows the
         // key-type check, not the length check, is the one that refused it.
-        FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { KeyType = (KeyType)999 }, KeyStoreAlgorithms.Es256K))
+        FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { KeyType = (KeyType)999 }, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K)))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("info").WithMessage("*999 is not a defined KeyType*");
     }
 
     [Fact]
-    public async Task Constructor_AlgorithmTheSignerCannotVerify_IsAnArgumentFault_NamingAlgorithm()
+    public async Task Constructor_CapabilityTheSignerCannotVerify_IsAnArgumentFault_NamingCapability()
     {
         using var store = CapableStoreTestSupport.NewStore();
         var info = await SeedInfoAsync(store, KeyType.Secp256k1);
 
-        foreach (var algorithm in new[]
+        foreach (var (name, capability) in new (string, KeyStoreCapability)[]
                  {
-                     KeyStoreAlgorithms.Ed25519,              // a Sign id for another key type
-                     KeyStoreAlgorithms.Es256P1363,
-                     KeyStoreAlgorithms.EcdhP256,             // an agreement id
-                     KeyStoreAlgorithms.BbsBls12381Sha256,    // the BBS id
-                     new KeyStoreAlgorithmId("es256k-der"),   // well formed, unknown
-                     new KeyStoreAlgorithmId("vendor-es256k"),
+                     // A Sign id for another key type, under the info's key type.
+                     ("ed25519 under secp256k1", SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Ed25519)),
+                     ("es256-p1363 under secp256k1", SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256P1363)),
+                     // Ids of other operations, presented as Sign.
+                     ("ecdh-p256 as Sign", SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.EcdhP256)),
+                     ("bbs as Sign", SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.BbsBls12381Sha256)),
+                     // Well formed, not in the table.
+                     ("es256k-der", SignCapability(KeyType.Secp256k1, new KeyStoreAlgorithmId("es256k-der"))),
+                     ("vendor-es256k", SignCapability(KeyType.Secp256k1, new KeyStoreAlgorithmId("vendor-es256k"))),
+                     ("ES256K", SignCapability(KeyType.Secp256k1, new KeyStoreAlgorithmId("ES256K"))),
+                     // The right id, advertised for another key type than the info's.
+                     ("es256k advertised for P-256", SignCapability(KeyType.P256, KeyStoreAlgorithms.Es256K)),
+                     // Not a Sign capability at all.
+                     ("SignDigest", new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 32)),
+                     ("Generate", new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 512)),
+                     // A matching Sign id under another operation: only the operation check refuses it.
+                     ("es256k as KeyAgreement", new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.KeyAgreement, KeyStoreAlgorithms.Es256K, 256)),
+                     ("es256k as BbsSign", new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.BbsSign, KeyStoreAlgorithms.Es256K, 1024)),
                  })
         {
-            FluentActions.Invoking(() => new KeyInstanceSigner(store, info, algorithm))
-                .Should().ThrowExactly<ArgumentException>(algorithm.Value).WithParameterName("algorithm");
+            FluentActions.Invoking(() => new KeyInstanceSigner(store, info, capability))
+                .Should().ThrowExactly<ArgumentException>(name).WithParameterName("capability");
         }
-
-        FluentActions.Invoking(() => new KeyInstanceSigner(store, info, default))
-            .Should().ThrowExactly<ArgumentException>().WithParameterName("algorithm");
     }
 
     [Fact]
-    public async Task Constructor_IdThatMatchesTheKeyTypeButIsNotASignAlgorithm_IsAnArgumentFault_NamingAlgorithm()
+    public async Task Constructor_IdThatMatchesTheKeyTypeButIsNotASignAlgorithm_IsAnArgumentFault_NamingCapability()
     {
-        // Each id's key type matches the info, so only the operation check can refuse it.
+        // Each id's key type matches the info and the capability claims Sign, so only the table's
+        // operation check can refuse it.
         using var store = CapableStoreTestSupport.NewStore();
 
         foreach (var (keyType, algorithm) in new[]
@@ -512,8 +661,8 @@ public class KeyInstanceSignerTests
                  })
         {
             var info = await SeedInfoAsync(store, keyType);
-            FluentActions.Invoking(() => new KeyInstanceSigner(store, info, algorithm))
-                .Should().ThrowExactly<ArgumentException>(algorithm.Value).WithParameterName("algorithm");
+            FluentActions.Invoking(() => new KeyInstanceSigner(store, info, SignCapability(keyType, algorithm)))
+                .Should().ThrowExactly<ArgumentException>(algorithm.Value).WithParameterName("capability");
         }
     }
 
@@ -524,7 +673,7 @@ public class KeyInstanceSignerTests
         var info = await SeedInfoAsync(inner, KeyType.Ed25519);
         var store = new HostileCapableStore(inner);
 
-        _ = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        _ = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
         store.Calls.Should().Be(0);
     }
@@ -594,7 +743,7 @@ public class KeyInstanceSignerTests
                 return honest;
             },
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         var result = await signer.SignDigestAsync(Digest);
         var returned = (byte[])result.Signature64.Clone();
@@ -623,7 +772,7 @@ public class KeyInstanceSignerTests
                 return inner.SignDigestAsync(request, ct);
             },
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
         var callerDigest = (byte[])Digest.Clone();
 
         var act = () => signer.SignDigestAsync(callerDigest);
@@ -646,7 +795,7 @@ public class KeyInstanceSignerTests
             SignDigest = (request, _) => Task.FromResult(Sign(keyB, request.Digest32.Span)),
             InfoLie = lied => lied with { PublicKey = keyB.PublicKey },
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         (await store.GetInfoAsync(info.Alias, info.InstanceId!.Value))!.PublicKey.Should().Equal(keyB.PublicKey,
             "precondition: the store's info really does lie");
@@ -666,7 +815,7 @@ public class KeyInstanceSignerTests
         {
             SignDigest = (request, _) => Task.FromResult(Sign(keyB, request.Digest32.Span)),
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
         MemoryMarshal.TryGetArray(signer.PublicKey, out var exposed).Should().BeTrue();
 
         keyB.PublicKey.CopyTo(exposed.Array!, exposed.Offset);
@@ -687,7 +836,7 @@ public class KeyInstanceSignerTests
             Sign = (_, _) => null!,
             SignDigest = (_, _) => null!,
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>();
         await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<CryptographicException>();
@@ -699,7 +848,7 @@ public class KeyInstanceSignerTests
         using var inner = CapableStoreTestSupport.NewStore();
         var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
         var store = new HostileCapableStore(inner);
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         await AssertSignsUnderAsync(signer, info.PublicKey);
         store.Calls.Should().Be(2);
@@ -717,7 +866,7 @@ public class KeyInstanceSignerTests
         {
             Sign = (request, ct) => inner.SignAsync(request with { Alias = otherAlias, InstanceId = otherInstance }, ct),
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
         await FluentActions.Awaiting(() => signer.SignAsync(Payload))
             .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not verify*");
@@ -735,7 +884,7 @@ public class KeyInstanceSignerTests
             Sign = (request, ct) => inner.SignAsync(request with { Alias = "other", InstanceId = other.InstanceId }, ct),
             InfoLie = lied => lied with { PublicKey = other.Info.PublicKey },
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
         (await store.GetInfoAsync(info.Alias, info.InstanceId!.Value))!.PublicKey.Should().Equal(other.Info.PublicKey,
             "precondition: the store's info really does lie");
@@ -764,7 +913,7 @@ public class KeyInstanceSignerTests
         var info = await SeedInfoAsync(inner, keyType);
         byte[]? returned = hex switch { "null" => null, "empty" => [], _ => Convert.FromHexString(hex) };
         var store = new HostileCapableStore(inner) { Sign = (_, _) => Task.FromResult(returned!) };
-        var signer = new KeyInstanceSigner(store, info, algorithm);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, algorithm));
 
         await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>();
     }
@@ -779,7 +928,7 @@ public class KeyInstanceSignerTests
         {
             Sign = async (request, ct) => retained = await inner.SignAsync(request, ct),
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
         var signature = await signer.SignAsync(Payload);
         var returned = (byte[])signature.Clone();
@@ -804,7 +953,7 @@ public class KeyInstanceSignerTests
                 return inner.SignAsync(request, ct);
             },
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
         var callerData = (byte[])Payload.Clone();
 
         var act = () => signer.SignAsync(callerData);
@@ -855,7 +1004,7 @@ public class KeyInstanceSignerTests
         {
             SignDigest = (request, ct) => produce(new DigestCall(request, inner), ct),
         };
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Es256K);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         var thrown = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest))
             .Should().ThrowExactlyAsync<CryptographicException>();

@@ -387,6 +387,8 @@ KeyMutationResult evmKeyAgain = await store.GenerateAsync(new KeyGenerateRequest
 try
 {
     await boundSigner.SignAsync(payload);
+    Console.WriteLine("  UNEXPECTED: the stale signer signed with the recreated key.");
+    Environment.Exit(1);
 }
 catch (KeyNotFoundException)
 {
@@ -394,10 +396,13 @@ catch (KeyNotFoundException)
 }
 
 // A store author returns the same verified signer from their own CreateSignerAsync through the
-// public constructor: the store, the instance's info, and a Sign id for the key's type.
-var authored = new KeyInstanceSigner(store, evmKeyAgain.Info, KeyStoreAlgorithms.Es256K);
+// public constructor: the store, the instance's info, and the Sign capability the store
+// advertises for that key type and algorithm. The signer enforces the capability's
+// MaxInputBytes itself, before it copies any data.
+KeyStoreCapability es256kSigning = capabilities.Find(KeyType.Secp256k1, KeyStoreOperation.Sign, KeyStoreAlgorithms.Es256K)!;
+var authored = new KeyInstanceSigner(store, evmKeyAgain.Info, es256kSigning);
 RecoverableSignature authoredSignature = await authored.SignDigestAsync(digestRequest.Digest32);
-Console.WriteLine($"  new KeyInstanceSigner(store, info, es256k) → recid={authoredSignature.RecoveryId}, " +
+Console.WriteLine($"  new KeyInstanceSigner(store, info, capability) → recid={authoredSignature.RecoveryId}, " +
     $"key={authored.MultibasePublicKey[..12]}…");
 
 // -------------------------------------------------------

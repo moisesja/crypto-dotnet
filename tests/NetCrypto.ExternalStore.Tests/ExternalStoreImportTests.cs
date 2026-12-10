@@ -267,7 +267,10 @@ public class ExternalStoreImportTests
 
         var info = listed.Should().ContainSingle().Subject;
         info.InstanceId.Should().Be(result.InstanceId);
-        var signer = new KeyInstanceSigner(store, info, KeyStoreAlgorithms.Ed25519);
+        // A store passes the Sign capability it advertises for the key; this one advertises none,
+        // so the test builds the one a signing store would.
+        var signer = new KeyInstanceSigner(
+            store, info, new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Sign, KeyStoreAlgorithms.Ed25519, 1024));
         signer.PublicKey.ToArray().Should().Equal(source.PublicKey);
 
         // This store does not sign; the signer passes the store's exception through unchanged.

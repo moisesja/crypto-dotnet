@@ -4,8 +4,8 @@ using NetCid;
 namespace NetCrypto;
 
 /// <summary>
-/// A signer bound to one key instance in an <see cref="ICapableKeyStore"/> and to one
-/// <see cref="KeyStoreOperation.Sign"/> algorithm. The private key never leaves the store.
+/// A signer bound to one key instance in an <see cref="ICapableKeyStore"/> and to one advertised
+/// <see cref="KeyStoreOperation.Sign"/> capability. The private key never leaves the store.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,16 +31,25 @@ namespace NetCrypto;
 /// <para>
 /// Because it verifies, it accepts only the <see cref="KeyStoreOperation.Sign"/> identifiers in
 /// <see cref="KeyStoreAlgorithms"/>, each for its own key type. A store with identifiers of its
-/// own supplies its own <see cref="ISigner"/> for them.
+/// own supplies its own <see cref="ISigner"/> for them. On the ordinary path a valid high-S
+/// secp256k1 signature verifies, as it does through <see cref="DefaultCryptoProvider"/> for
+/// RFC 8812 interoperability, so the signer returns it as the store produced it; a caller that
+/// needs low-S on that path enforces it. Recoverable signatures are always low-S.
 /// </para>
 /// <para>
-/// The signer adds no cancellation or disposal check of its own: the token is passed to the store
-/// unchanged, so the store's order applies, including a disposed store reported ahead of a
-/// cancelled token. The store's exceptions pass through unchanged, including
-/// <see cref="KeyNotFoundException"/> for a stale instance, <see cref="KeyStoreException"/>,
-/// <see cref="ObjectDisposedException"/> and <see cref="OperationCanceledException"/>. The one
-/// exception is an <see cref="ArgumentException"/> the store reports against its
-/// <c>request</c> parameter from <see cref="SignAsync"/>, which is re-raised naming <c>data</c>.
+/// The signer checks its own arguments first: the digest length and key type on
+/// <see cref="SignDigestAsync"/>, and on <see cref="SignAsync"/> the data length against the
+/// capability's <see cref="KeyStoreCapability.MaxInputBytes"/>, before it copies anything. It adds
+/// no cancellation or disposal check of its own: the token is passed to the store unchanged, so
+/// the store's order applies, including a disposed store reported ahead of a cancelled token.
+/// The store's exceptions pass through unchanged, including <see cref="KeyNotFoundException"/>
+/// for a stale instance, <see cref="KeyStoreException"/>, <see cref="ObjectDisposedException"/>
+/// and <see cref="OperationCanceledException"/>, with one exception: the signer never reports an
+/// argument fault against a parameter its caller did not pass. Every part of a request the caller
+/// supplies has passed the signer's own checks by then, so an <see cref="ArgumentException"/>
+/// from the store means the store refused something the signer built from its construction
+/// state (for example an alias longer than the store allows). It is reported as
+/// <see cref="InvalidOperationException"/>, with the store's exception as the inner exception.
 /// Signatures are deterministic exactly when the store's are. The recoverable digest signatures of
 /// <see cref="CapableInMemoryKeyStore"/> are (RFC 6979 nonces).
 /// </para>
@@ -51,50 +60,56 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     // signature would happily verify it too.
     private static readonly DefaultCryptoProvider VerificationProvider = new();
 
-    // SignAsync's parameter, named from the async continuation that re-raises the store's fault.
-    private const string DataParameterName = "data";
-
     private readonly ICapableKeyStore _store;
     private readonly string _alias;
     private readonly KeyInstanceId _instanceId;
     private readonly KeyStoreAlgorithmSpec _spec;
+    private readonly int _maxInputBytes;
     private readonly byte[] _publicKey;
 
     /// <summary>
     /// Creates a signer for the key instance <paramref name="info"/> describes, signing through
-    /// <paramref name="store"/> with <paramref name="algorithm"/>.
+    /// <paramref name="store"/> under <paramref name="capability"/>.
     /// </summary>
     /// <remarks>
     /// Public so that a third-party <see cref="ICapableKeyStore"/> can return this signer from its
     /// own <see cref="ICapableKeyStore.CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>.
     /// The constructor checks shape only and does not call the store. It snapshots the store,
-    /// alias, instance id, algorithm, key type and public key, so changing
-    /// <paramref name="info"/>'s arrays later changes nothing here. An info that does not describe
-    /// a key in <paramref name="store"/> fails closed: every call fails the store's instance check
-    /// or this signer's verification.
+    /// alias, instance id, algorithm, input bound, key type and public key, so changing
+    /// <paramref name="info"/>'s arrays later changes nothing here. Pass the capability the store
+    /// advertises for the key's type and the algorithm, so the signer enforces the same
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/> before it copies the caller's data. A signer
+    /// whose info does not describe a key the store holds never returns a signature that does not
+    /// verify under that info's public key.
     /// </remarks>
     /// <param name="store">The store that holds the key.</param>
     /// <param name="info">
     /// The key instance: its alias, a non-null <see cref="StoredKeyInfo.InstanceId"/>, a defined
     /// key type, and a public key of a length valid for that type.
     /// </param>
-    /// <param name="algorithm">
-    /// A <see cref="KeyStoreOperation.Sign"/> identifier from <see cref="KeyStoreAlgorithms"/>
-    /// whose key type is <paramref name="info"/>'s.
+    /// <param name="capability">
+    /// The <see cref="KeyStoreOperation.Sign"/> capability the store advertises for
+    /// <paramref name="info"/>'s key type, whose algorithm is one of the
+    /// <see cref="KeyStoreOperation.Sign"/> identifiers in <see cref="KeyStoreAlgorithms"/> for
+    /// that key type. Its <see cref="KeyStoreCapability.MaxInputBytes"/> bounds
+    /// <see cref="SignAsync"/>'s data.
     /// </param>
-    /// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="info"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="store"/>, <paramref name="info"/> or <paramref name="capability"/> is <c>null</c>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="info"/> has no instance id, a malformed instance id or alias (a <c>null</c>
     /// alias is an <see cref="ArgumentNullException"/> naming <paramref name="info"/>), an undefined
     /// key type, or a public key whose length is not valid for its key type; or
-    /// <paramref name="algorithm"/> is malformed, or is not a
-    /// <see cref="KeyStoreOperation.Sign"/> identifier in <see cref="KeyStoreAlgorithms"/> for
-    /// <paramref name="info"/>'s key type.
+    /// <paramref name="capability"/> is not a <see cref="KeyStoreOperation.Sign"/> capability for
+    /// <paramref name="info"/>'s key type with an algorithm from <see cref="KeyStoreAlgorithms"/>
+    /// for that key type.
     /// </exception>
-    public KeyInstanceSigner(ICapableKeyStore store, StoredKeyInfo info, KeyStoreAlgorithmId algorithm)
+    public KeyInstanceSigner(ICapableKeyStore store, StoredKeyInfo info, KeyStoreCapability capability)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(capability);
 
         if (info.InstanceId is not { } instanceId)
             throw new ArgumentException(
@@ -117,21 +132,27 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
                 $"which is not a valid {keyType} public key length.",
                 nameof(info));
 
-        // A malformed id, default(KeyStoreAlgorithmId) included, is in no table entry, so the
-        // lookup refuses it too; a separate shape check here could never fire first.
-        if (!KeyStoreAlgorithmTable.TryResolve(algorithm.Value, out var spec)
+        // KeyStoreCapability validates its own shape on construction and on init, so a Sign
+        // capability always carries a well-formed algorithm id and a positive bound. What it
+        // cannot know is whether the id is one this signer can verify, for this key type.
+        if (capability.Operation != KeyStoreOperation.Sign
+            || capability.KeyType != keyType
+            || capability.Algorithm is not { } algorithm
+            || !KeyStoreAlgorithmTable.TryResolve(algorithm.Value, out var spec)
             || spec.Operation != KeyStoreOperation.Sign
             || spec.KeyType != keyType)
             throw new ArgumentException(
-                $"Algorithm '{algorithm.Value}' is not a {nameof(KeyStoreOperation.Sign)} algorithm for {keyType} keys. " +
-                $"The signer verifies every signature it returns, so it accepts only the {nameof(KeyStoreOperation.Sign)} " +
-                $"identifiers in {nameof(KeyStoreAlgorithms)} that match the key type.",
-                nameof(algorithm));
+                $"The capability ({capability.KeyType}, {capability.Operation}, '{capability.Algorithm?.Value}') is not a " +
+                $"{nameof(KeyStoreOperation.Sign)} capability for {keyType} keys. The signer verifies every signature it " +
+                $"returns, so it accepts only the {nameof(KeyStoreOperation.Sign)} identifiers in {nameof(KeyStoreAlgorithms)} " +
+                "that match the key type.",
+                nameof(capability));
 
         _store = store;
         _alias = info.Alias;
         _instanceId = instanceId;
         _spec = spec;
+        _maxInputBytes = capability.MaxInputBytes;
         _publicKey = publicKey;
         KeyType = keyType;
     }
@@ -152,18 +173,22 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// instance, and verifies the result before returning it.
     /// </summary>
     /// <remarks>
-    /// The signer makes no check of <paramref name="data"/> itself; the store applies its own,
-    /// such as its advertised <see cref="KeyStoreCapability.MaxInputBytes"/>. The store's
-    /// signature is copied and verified under this signer's public key with the algorithm's
-    /// encoding, through a private <see cref="DefaultCryptoProvider"/>.
+    /// <paramref name="data"/> longer than the capability's
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/> is refused before anything is copied or the
+    /// store is called. Otherwise the data is copied twice, and the store's signature is copied
+    /// and verified under this signer's public key with the algorithm's encoding, through a
+    /// private <see cref="DefaultCryptoProvider"/>.
     /// </remarks>
     /// <param name="data">The exact bytes to sign.</param>
     /// <param name="ct">Passed to the store unchanged.</param>
     /// <returns>The verified copy of the signature, in the algorithm's encoding.</returns>
     /// <exception cref="ArgumentException">
-    /// The store rejected the request with an <see cref="ArgumentException"/> naming
-    /// <c>request</c>, for example because <paramref name="data"/> exceeds its bound. It is
-    /// re-raised naming <paramref name="data"/>, with the store's exception as the inner exception.
+    /// <paramref name="data"/> is longer than the capability's
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The store refused the request with an <see cref="ArgumentException"/>, which is the inner
+    /// exception: something this signer was constructed with does not suit the store.
     /// </exception>
     /// <exception cref="KeyNotFoundException">The store no longer holds this key instance under the alias.</exception>
     /// <exception cref="CryptographicException">
@@ -172,6 +197,12 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// </exception>
     public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
     {
+        // The store's own advertised bound, checked here so an oversized input costs no copy.
+        if (data.Length > _maxInputBytes)
+            throw new ArgumentException(
+                $"The data is {data.Length} bytes, exceeding the {_maxInputBytes}-byte maximum the store advertises " +
+                $"for '{_spec.Algorithm.Value}'.", nameof(data));
+
         // Two copies (NFR-6.3): one this signer verifies against, one the store may do anything with.
         var verificationData = data.ToArray();
         var storeData = (byte[])verificationData.Clone();
@@ -185,14 +216,17 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// <remarks>
     /// The digest length and the key type are checked before the store is called. The store's
     /// signature is copied and checked against this signer's own copy of the digest: 64 bytes,
-    /// recovery id 0–3, low-S, and recovery to this signer's public key. The store's exceptions
-    /// pass through unchanged.
+    /// recovery id 0–3, low-S, and recovery to this signer's public key.
     /// </remarks>
     /// <param name="digest32">The 32-byte digest to sign.</param>
     /// <param name="ct">Passed to the store unchanged.</param>
     /// <returns>The checked copy of the signature and its raw recovery id.</returns>
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
     /// <exception cref="NotSupportedException">This signer's key is not secp256k1.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The store refused the request with an <see cref="ArgumentException"/>, which is the inner
+    /// exception: something this signer was constructed with does not suit the store.
+    /// </exception>
     /// <exception cref="KeyNotFoundException">The store no longer holds this key instance under the alias.</exception>
     /// <exception cref="CryptographicException">
     /// The store returned a <c>null</c> task, or a signature that is malformed, not low-S, or does
@@ -220,13 +254,9 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
                 ?? throw new CryptographicException("The key store returned no task for the signing request.");
             signature = await pending.ConfigureAwait(false);
         }
-        catch (ArgumentException ex) when (ex.ParamName == "request")
+        catch (ArgumentException ex)
         {
-            // The signer built every other field of the request from validated state, so the
-            // caller's data is the part the store refused.
-            throw new ArgumentException(
-                "The store rejected the signing request built from data, for example because the data " +
-                "exceeds its advertised maximum input size.", DataParameterName, ex);
+            throw StoreRefusedRequest(ex);
         }
 
         if (signature is null || signature.Length == 0)
@@ -257,9 +287,26 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     private async Task<RecoverableSignature> SignDigestAndCheckAsync(
         byte[] verificationDigest, byte[] storeDigest, CancellationToken ct)
     {
-        var pending = _store.SignDigestAsync(new KeySignDigestRequest(_alias, _instanceId, storeDigest), ct)
-            ?? throw new CryptographicException("The key store returned no task for the digest-signing request.");
-        var produced = await pending.ConfigureAwait(false);
+        RecoverableSignature produced;
+        try
+        {
+            var pending = _store.SignDigestAsync(new KeySignDigestRequest(_alias, _instanceId, storeDigest), ct)
+                ?? throw new CryptographicException("The key store returned no task for the digest-signing request.");
+            produced = await pending.ConfigureAwait(false);
+        }
+        catch (ArgumentException ex)
+        {
+            throw StoreRefusedRequest(ex);
+        }
+
         return RecoverableSignatureCheck.CopyAndCheck(verificationDigest, _publicKey, produced);
     }
+
+    // The caller's own input has passed this signer's checks before the store is called, so an
+    // argument fault from the store is about what the signer was built with (or a store that
+    // misreports), never about a parameter of the call. Re-raising it would name a parameter the
+    // caller did not pass.
+    private static InvalidOperationException StoreRefusedRequest(ArgumentException ex) => new(
+        "The key store refused the request this signer built from its key-instance info and capability; " +
+        "they do not suit this store.", ex);
 }

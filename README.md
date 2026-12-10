@@ -92,9 +92,11 @@ alias-only `IKeyStore` members that #118 removes:
   another type is `Unsupported` before signing; a digest of another length is an argument fault
   naming `request`. Rule 11 below covers its output.
 - `CreateSignerAsync(alias, instanceId, algorithm)` returns a signer bound to one instance and one
-  `Sign` algorithm. Return a `KeyInstanceSigner`: its constructor is public for this, it signs
-  through your request-based members (so a stale instance gets `KeyNotFoundException` from you),
-  and it checks every signature you return against its own snapshot of the public key.
+  `Sign` algorithm. Return `new KeyInstanceSigner(this, info, capability)`, passing the `Sign`
+  capability you advertise for the key type and algorithm: the signer refuses data over its
+  `MaxInputBytes` before calling you, signs through your request-based members (so a stale
+  instance gets `KeyNotFoundException` from you), and checks every signature you return against
+  its own snapshot of the public key.
 - `ListKeysAsync()` lists every key in the namespace with its alias, key type, public key and a
   non-null `KeyInstanceId`. It is how a caller learns the instance an alias holds.
 

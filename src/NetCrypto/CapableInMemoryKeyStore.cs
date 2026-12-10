@@ -613,6 +613,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled, and an
     /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed.
     /// </para>
+    /// <para>
+    /// The digest's fixed 32-byte length is part of the request's shape, so a digest of another
+    /// length is reported with the alias and instance id, ahead of a disposed store. (The data
+    /// bound of <see cref="SignAsync(KeySignRequest, CancellationToken)"/> comes from the
+    /// capability the request's algorithm selects, so it is checked after store disposal.)
+    /// </para>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the producer threw it after <paramref name="ct"/> was cancelled. An invalid request, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default)
@@ -684,8 +690,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <inheritdoc />
     /// <remarks>
-    /// Returns a <see cref="KeyInstanceSigner"/>. The algorithm is resolved and checked against
-    /// this store's capabilities before the key is read, so an unadvertised algorithm is reported
+    /// Returns a <see cref="KeyInstanceSigner"/> built with the capability this store advertises
+    /// for the key type and algorithm, so the signer refuses data over the same
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/> before copying it. The algorithm is resolved
+    /// and checked against this store's capabilities before the key is read, so an unadvertised
+    /// algorithm is reported
     /// ahead of a cancelled token; that the key's type matches the algorithm is checked once the
     /// key is read. A key whose stored public key has a length its type does not allow, which only
     /// the legacy <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> can store, is
@@ -702,7 +711,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         var spec = ResolveAlgorithm(algorithm, KeyStoreOperation.Sign, nameof(algorithm), "algorithm id");
-        RequireCapability(spec.KeyType, KeyStoreOperation.Sign, spec.Algorithm);
+        var capability = RequireCapability(spec.KeyType, KeyStoreOperation.Sign, spec.Algorithm);
 
         ThrowIfDisposedOrCancelled(ct);
 
@@ -716,7 +725,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             ISigner signer;
             try
             {
-                signer = new KeyInstanceSigner(this, entry.Info, spec.Algorithm);
+                signer = new KeyInstanceSigner(this, entry.Info, capability);
             }
             catch (ArgumentException ex)
             {

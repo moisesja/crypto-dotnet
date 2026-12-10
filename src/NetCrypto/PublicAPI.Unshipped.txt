@@ -6,7 +6,7 @@ NetCrypto.ICapableKeyStore.CreateSignerAsync(string! alias, NetCrypto.KeyInstanc
 NetCrypto.ICapableKeyStore.ListKeysAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<NetCrypto.StoredKeyInfo!>!>!
 NetCrypto.ICapableKeyStore.SignDigestAsync(NetCrypto.KeySignDigestRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.KeyInstanceSigner
-NetCrypto.KeyInstanceSigner.KeyInstanceSigner(NetCrypto.ICapableKeyStore! store, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyStoreAlgorithmId algorithm) -> void
+NetCrypto.KeyInstanceSigner.KeyInstanceSigner(NetCrypto.ICapableKeyStore! store, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyStoreCapability! capability) -> void
 NetCrypto.KeyInstanceSigner.KeyType.get -> NetCrypto.KeyType
 NetCrypto.KeyInstanceSigner.MultibasePublicKey.get -> string!
 NetCrypto.KeyInstanceSigner.PublicKey.get -> System.ReadOnlyMemory<byte>

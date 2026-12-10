@@ -27,8 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `KeyNotFoundException` instead of signing with the new key. It verifies every signature the
   store returns against its own snapshot of the public key, through a private
   `DefaultCryptoProvider` on `SignAsync` and by recovery on `SignDigestAsync`, and throws
-  `CryptographicException` for one that does not match. Its constructor is public so a
-  third-party store can return it. (#117)
+  `CryptographicException` for one that does not match. Its constructor,
+  `(ICapableKeyStore store, StoredKeyInfo info, KeyStoreCapability capability)`, is public so a
+  third-party store can return it; the signer refuses data over the capability's `MaxInputBytes`
+  before copying it or calling the store. (#117)
 - **`ICapableKeyStore.ListKeysAsync()`**, the request-based replacement for the alias-only
   `IKeyStore.ListAsync`: every key in the namespace with its alias, key type, public key and a
   non-null `KeyInstanceId`. It is how a caller discovers the instance an alias holds.
