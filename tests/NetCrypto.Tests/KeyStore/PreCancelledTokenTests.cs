@@ -839,31 +839,45 @@ public class PreCancelledTokenTests
         bbs.SignCalls.Should().Be(0, "the waiter did not reach the BBS provider");
     }
 
-    public static TheoryData<string> ReplayMembers() => new(GenerateRequest, ImportRequest, DeleteRequest);
+    public static TheoryData<string, bool> ReplayCases()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var member in new[] { GenerateRequest, ImportRequest, DeleteRequest })
+        {
+            data.Add(member, false);
+            data.Add(member, true);
+        }
+
+        return data;
+    }
 
     [Theory]
-    [MemberData(nameof(ReplayMembers))]
-    public async Task StoreDisposedWhileAReplayWaits_ReportsDisposal_AndAnswersNothing(string member)
+    [MemberData(nameof(ReplayCases))]
+    public async Task StoreDisposedWhileAReplayWaits_ReportsDisposal_AndAnswersNothing(string member, bool conflicting)
     {
         using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
         using var seeded = await SeedLegacyKeysAsync(fixture.Store);
         var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
 
-        // Commit the mutation once, so the waiter's identical request is a replay the store could
-        // answer. Disposal is checked before the replay lookup, so a store disposed while the replay
-        // waited answers nothing. A replayed import would otherwise destroy the caller's material.
+        // Commit the mutation once, so the waiter's request reuses an operation id the store has a
+        // receipt for. The identical request is a replay; a different one under the same id is an
+        // idempotency conflict. Disposal is checked before that lookup, so a store disposed while
+        // the request waited answers neither. A replayed import would otherwise destroy the
+        // caller's material.
         await CommitOriginalAsync(fixture.Capable, member, seeded);
         var aliasesBefore = await fixture.Store.ListAsync();
         using var cts = new CancellationTokenSource();
 
         var waiterFault = RunAgainstAHeldLock(
             fixture.Capable, fixture.Crypto, holder,
-            () => Call(fixture.Store, member, seeded, cts.Token),
+            conflicting
+                ? () => CallConflicting(fixture.Capable, member, seeded, cts.Token)
+                : () => Call(fixture.Store, member, seeded, cts.Token),
             onWaiterBlocked: cts.Cancel,
             holderBeforeReturning: fixture.DisposeStore);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
-            "a store disposed while the replay waited answers no replay, even one it could have answered");
+            "a store disposed while the request waited answers no replay and reports no conflict");
         if (member == ImportRequest)
         {
             // An answered import replay discards (destroys) the offered material without reading
@@ -917,6 +931,18 @@ public class PreCancelledTokenTests
             "a store disposed while the call waited is reported, whether or not the store owns its backend");
         crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
     }
+
+    /// <summary>The committed request's operation id, with a different alias: an idempotency conflict.</summary>
+    private static Task CallConflicting(CapableInMemoryKeyStore store, string member, Seeded seeded, CancellationToken ct) => member switch
+    {
+        GenerateRequest => store.GenerateAsync(
+            new KeyGenerateRequest(seeded.GenerateOperationId, "conflicting", KeyType.Ed25519), ct),
+        ImportRequest => store.ImportAsync(
+            new KeyImportRequest(seeded.ImportOperationId, "conflicting", seeded.ImportMaterial), ct),
+        DeleteRequest => store.DeleteAsync(
+            new KeyDeleteRequest(seeded.DeleteOperationId, seeded.Secp256k1.Alias, seeded.Secp256k1.InstanceId!.Value), ct),
+        _ => throw new ArgumentOutOfRangeException(nameof(member), member, "Not a request-based mutation."),
+    };
 
     private static Task CommitOriginalAsync(CapableInMemoryKeyStore store, string member, Seeded seeded) => member switch
     {
@@ -1060,14 +1086,15 @@ public class PreCancelledTokenTests
         await ShouldBeCancelledBy(() => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token), cts.Token);
     }
 
-    // A borrowed key pair that its owner disposed elsewhere is a fault that only borrowing the
-    // private key can reveal: the pair refuses to lend it. The token is checked before the private
-    // key is borrowed, so a cancelled call reports the cancellation, and nothing is signed.
-    // (SignDigestAsync still reads the key type first, from the pair's public metadata, which a
-    // disposed pair still answers.)
+    // A key pair the signer does not own, which its owner disposed elsewhere, is a fault that only
+    // taking the private key out of the pair can reveal: the pair refuses to lend it. The token is
+    // checked before that, so a cancelled call reports the cancellation, not the pair's disposal.
+    // A check placed after the provider call, or inside the lending callback, would report the
+    // disposal instead. (SignDigestAsync still reads the key type first, from the pair's public
+    // metadata, which a disposed pair still answers.)
 
     [Fact]
-    public async Task KeyPairSigner_SignAsync_PreCancelled_NeverBorrowsThePrivateKey()
+    public async Task KeyPairSigner_SignAsync_PreCancelled_ReportsCancellation_NotTheKeyPairsDisposal()
     {
         var crypto = new HostileCryptoProvider();
         var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
@@ -1081,7 +1108,7 @@ public class PreCancelledTokenTests
     }
 
     [Fact]
-    public async Task KeyPairSigner_SignDigestAsync_PreCancelled_NeverBorrowsThePrivateKey()
+    public async Task KeyPairSigner_SignDigestAsync_PreCancelled_ReportsCancellation_NotTheKeyPairsDisposal()
     {
         var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
         using var signer = new KeyPairSigner(pair, CapableStoreTestSupport.CryptoProvider, ownsKeyPair: false);
