@@ -174,10 +174,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <param name="cryptoProvider">Used for signing and key agreement.</param>
     /// <param name="bbsProvider">Used for <see cref="KeyStoreOperation.BbsSign"/>; may be <c>null</c>.</param>
     /// <param name="timeProvider">
-    /// Supplies the commit timestamps on mutation receipts. Defaults to
+    /// Supplies the timestamps on mutation receipts. Defaults to
     /// <see cref="TimeProvider.System"/>. Read at most once per request-based mutation call, under
-    /// the backend lock and before the mutation changes anything. A replay, a cancelled call and a
-    /// duplicate alias do not read it. An exception it throws is reported as
+    /// the backend lock and before the mutation changes anything. A replay, an already-cancelled
+    /// call and a duplicate alias do not read it. An exception it throws is reported as
     /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and the
     /// original as the inner exception. Two pass through instead, judged as the exception leaves
     /// the clock: an <see cref="OperationCanceledException"/> when the caller's token is
@@ -1309,7 +1309,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <summary>
-    /// Reads the injected clock for a request-based mutation's commit time. Each request mutation
+    /// Reads the injected clock for a request-based mutation's receipt. Each request mutation
     /// calls this at most once, under the backend lock, after its replay lookup, its token check
     /// and (on generate and import) its duplicate-alias check, and before it changes anything. A
     /// clock failure therefore leaves the mutation with no effect and no receipt.
@@ -1318,8 +1318,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// The classification mirrors <see cref="RouteToProvider"/> (#46). An
     /// <see cref="OperationCanceledException"/> passes through only when the caller's token is
     /// cancelled, and an <see cref="ObjectDisposedException"/> only when this store or its backend
-    /// is disposed. The filters judge that as the exception leaves the clock, before the clock's
-    /// own <c>finally</c> blocks run. Everything else is <see cref="KeyStoreError.Unavailable"/> with the original as
+    /// is disposed. Exception filters check both, so they do not see a cancellation or disposal
+    /// the clock performs in a <c>finally</c> block still pending when it throws. Everything else is <see cref="KeyStoreError.Unavailable"/> with the original as
     /// the inner exception and no retry hint. That includes a <see cref="KeyStoreException"/> the
     /// clock throws: its classification and retry hint describe the clock, not this store. The
     /// clock takes no caller input, so nothing it throws is an argument fault.
@@ -1344,7 +1344,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         {
             throw new KeyStoreException(
                 KeyStoreError.Unavailable,
-                "The time provider failed to supply the mutation's commit time. The mutation was not applied.", ex);
+                "The time provider failed to supply the mutation's receipt time. The mutation was not applied.", ex);
         }
 
         // The clock is injected code running under the backend lock, and the operation scope

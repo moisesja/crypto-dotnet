@@ -684,7 +684,8 @@ there, because the re-entry guard does not refuse `Dispose`. So both re-check di
 generator has returned and before they commit: a call whose generator disposed the store or
 backend and returned reports `ObjectDisposedException` and commits nothing. On an import this comes after acceptance, so
 the material is spent and no receipt is written, as for any failure after acceptance (rule 7).
-The time provider runs under the same lock, before the generator; the next paragraph covers it.
+The time provider runs under the same lock, before the generator; "Clock reads in the reference
+store" below covers it.
 
 **Clock reads in the reference store (issue #114, 2.0.0).** Rule 5 records an outcome for every
 mutation that takes effect, and the receipt's `RecordedAt` comes from the injected
@@ -730,9 +731,8 @@ agreement paths classify a provider's (#46):
 | the re-entry refusal, for a clock that calls back into the store | `Unavailable` |
 | anything else | `Unavailable` |
 
-The two pass-through conditions are judged as the exception leaves the clock, before the clock's
-own `finally` blocks run. A clock that cancels the token or disposes the store only in a `finally`
-therefore gets `Unavailable`, the conservative answer. Every `Unavailable` keeps the original as
+The two pass-through conditions are checked by exception filters. They do not see a cancellation
+or disposal that the clock performs in a `finally` block still pending when it throws. Every `Unavailable` keeps the original as
 `InnerException` and has a null `RetryAfter`. The clock
 takes no caller input, so nothing it throws is an argument fault. The key-generator wrappers on
 the generate and import paths (#39) differ on the two pass-through rows: they report a
@@ -869,9 +869,14 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     `KeyStoreException` from the clock and a clock that calls back into the store give
     `Unavailable`. So does any other exception the clock throws after it cancelled the caller's
     token or disposed the store or backend, and a cancellation or disposal exception whose
-    condition the clock brings about only in its own `finally` block. In none of these cases does the mutation itself change
-    anything or record a receipt. When the clock disposed the backend, the delete's target stays wiped and the backend
-    holds no key.
+    condition the clock brings about only in a `finally` block still pending when it throws. An
+    `ArgumentException` from the clock, and a `KeyStoreException(Unavailable)` with a retry hint,
+    give a new `Unavailable` with a null `RetryAfter`. In none of these cases does the mutation
+    itself change anything or record a receipt. When the clock disposed the backend, the delete's
+    target stays wiped and the backend holds no key.
+  - A generator's `OperationCanceledException` after it cancelled the caller's token, and its
+    `ObjectDisposedException` after it disposed the store or backend, give `Unavailable`, on
+    generate and on import.
   - A clock that cancels the caller's token and returns does not stop the mutation: it takes
     effect and records its outcome.
   - A clock that disposes the store or backend and returns gets `ObjectDisposedException` before
