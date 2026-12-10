@@ -53,9 +53,11 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 
         var keyPair = _keyGenerator.Generate(keyType);
 
-        // The freshly generated pair has not escaped until the dictionary holds it, so every
-        // failure before that destroys it rather than orphan it: a duplicate alias, and an
-        // exception such as an interrupted wait for one of the dictionary's own locks (#122).
+        // A pair the dictionary does not hold is this call's to wipe, so a failure destroys it
+        // rather than orphan it: a duplicate alias, and an exception such as an interrupted wait
+        // for one of the dictionary's own locks (#122). TryAdd can also throw after it has stored
+        // the entry, when an interrupt ends its wait to grow the table, so the cleanup asks the
+        // dictionary (a lock-free read) rather than trusting that TryAdd returned false.
         var added = false;
         try
         {
@@ -74,7 +76,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         }
         finally
         {
-            if (!added)
+            if (!added && !(_keys.TryGetValue(alias, out var stored) && ReferenceEquals(stored.KeyPair, keyPair)))
                 keyPair?.Dispose();
         }
     }
@@ -240,8 +242,8 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         // Enumerating the dictionary itself takes none of its locks, unlike Keys, TryRemove or
         // Clear, and a wait for one of those can be ended by an interrupt after the store is
         // already marked disposed, leaving its keys unwiped for good (#122). KeyPair.Dispose
-        // waits through an interrupt itself. The wiped entries stay in the dictionary; members
-        // check for disposal before they read it.
+        // waits through an interrupt itself. The wiped entries stay in the dictionary; a call
+        // that sees the store disposed never reads them.
         foreach (var entry in _keys)
             entry.Value.KeyPair.Dispose();
     }
