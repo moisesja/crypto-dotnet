@@ -181,7 +181,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and the
     /// original as the inner exception. Two pass through instead, checked by exception filters:
     /// an <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
-    /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either way the mutation itself changes nothing and records no receipt.
+    /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either
+    /// way the mutation itself changes nothing and records no receipt.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>

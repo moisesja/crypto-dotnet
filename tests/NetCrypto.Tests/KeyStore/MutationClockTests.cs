@@ -93,7 +93,10 @@ public class MutationClockTests
         /// </summary>
         UnavailableWithARetryHint,
 
-        /// <summary>Throws an <see cref="ArgumentNullException"/> naming <c>request</c>.</summary>
+        /// <summary>
+        /// Throws an <see cref="ArgumentNullException"/> naming <c>request</c>: as for the row
+        /// above, the clock takes no caller input.
+        /// </summary>
         NullArgumentNamingTheRequest,
     }
 
@@ -598,6 +601,13 @@ public class MutationClockTests
             thrown.InnerException.Should().BeSameAs(h.Clock.LastThrown, "the clock's exception is kept for diagnosis");
         }
 
+        // Adversarial round 7: the two finally rows are tripwires only if their finally ran.
+        if (fault == WrappedFault.CancellationOnlyInFinally)
+            callerCts.IsCancellationRequested.Should().BeTrue("the clock's finally cancelled the caller's token");
+        if (fault == WrappedFault.DisposalOnlyInFinally)
+            await h.Store.Invoking(s => s.GetCapabilitiesAsync()).Should()
+                .ThrowExactlyAsync<ObjectDisposedException>("the clock's finally disposed the store");
+
         await h.ShouldHaveHadNoEffectAsync();
     }
 
@@ -855,7 +865,8 @@ public class MutationClockTests
             }
             finally
             {
-                // Runs after the store's exception filters have judged a thrown exception.
+                // This clock has no catch, so a thrown exception reaches the store's filters
+                // before this runs.
                 Finally?.Invoke();
             }
         }
