@@ -47,9 +47,13 @@ namespace NetCrypto;
 /// and <see cref="OperationCanceledException"/>, with one exception: the signer never reports an
 /// argument fault against a parameter its caller did not pass. Every part of a request the caller
 /// supplies has passed the signer's own checks by then, so an <see cref="ArgumentException"/>
-/// from the store means the store refused something the signer built from its construction
-/// state (for example an alias longer than the store allows). It is reported as
-/// <see cref="InvalidOperationException"/>, with the store's exception as the inner exception.
+/// (of any subtype) from the store means the store refused something the signer built from its
+/// construction state, for example an alias longer than the store allows, or that the store
+/// misreports. It is reported as an <see cref="InvalidOperationException"/> whose
+/// <see cref="Exception.InnerException"/> is the store's exception. An
+/// <see cref="InvalidOperationException"/> the store throws itself, and
+/// <see cref="ObjectDisposedException"/>, which derives from it, pass through unchanged, so tell
+/// the mapped case apart by its inner exception.
 /// Signatures are deterministic exactly when the store's are. The recoverable digest signatures of
 /// <see cref="CapableInMemoryKeyStore"/> are (RFC 6979 nonces).
 /// </para>
@@ -102,8 +106,9 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// alias is an <see cref="ArgumentNullException"/> naming <paramref name="info"/>), an undefined
     /// key type, or a public key whose length is not valid for its key type; or
     /// <paramref name="capability"/> is not a <see cref="KeyStoreOperation.Sign"/> capability for
-    /// <paramref name="info"/>'s key type with an algorithm from <see cref="KeyStoreAlgorithms"/>
-    /// for that key type.
+    /// <paramref name="info"/>'s key type whose algorithm is one of the
+    /// <see cref="KeyStoreOperation.Sign"/> identifiers in <see cref="KeyStoreAlgorithms"/> for that
+    /// key type.
     /// </exception>
     public KeyInstanceSigner(ICapableKeyStore store, StoredKeyInfo info, KeyStoreCapability capability)
     {
@@ -187,8 +192,9 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// <see cref="KeyStoreCapability.MaxInputBytes"/>.
     /// </exception>
     /// <exception cref="InvalidOperationException">
-    /// The store refused the request with an <see cref="ArgumentException"/>, which is the inner
-    /// exception: something this signer was constructed with does not suit the store.
+    /// With an <see cref="ArgumentException"/> as the inner exception: the store refused the
+    /// request with that exception, because something this signer was constructed with does not
+    /// suit the store, or because the store misreports.
     /// </exception>
     /// <exception cref="KeyNotFoundException">The store no longer holds this key instance under the alias.</exception>
     /// <exception cref="CryptographicException">
@@ -200,8 +206,8 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
         // The store's own advertised bound, checked here so an oversized input costs no copy.
         if (data.Length > _maxInputBytes)
             throw new ArgumentException(
-                $"The data is {data.Length} bytes, exceeding the {_maxInputBytes}-byte maximum the store advertises " +
-                $"for '{_spec.Algorithm.Value}'.", nameof(data));
+                $"The data is {data.Length} bytes, exceeding the {_maxInputBytes}-byte maximum of this signer's " +
+                $"'{_spec.Algorithm.Value}' capability.", nameof(data));
 
         // Two copies (NFR-6.3): one this signer verifies against, one the store may do anything with.
         var verificationData = data.ToArray();
@@ -224,8 +230,9 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
     /// <exception cref="NotSupportedException">This signer's key is not secp256k1.</exception>
     /// <exception cref="InvalidOperationException">
-    /// The store refused the request with an <see cref="ArgumentException"/>, which is the inner
-    /// exception: something this signer was constructed with does not suit the store.
+    /// With an <see cref="ArgumentException"/> as the inner exception: the store refused the
+    /// request with that exception, because something this signer was constructed with does not
+    /// suit the store, or because the store misreports.
     /// </exception>
     /// <exception cref="KeyNotFoundException">The store no longer holds this key instance under the alias.</exception>
     /// <exception cref="CryptographicException">
@@ -307,6 +314,6 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     // misreports), never about a parameter of the call. Re-raising it would name a parameter the
     // caller did not pass.
     private static InvalidOperationException StoreRefusedRequest(ArgumentException ex) => new(
-        "The key store refused the request this signer built from its key-instance info and capability; " +
-        "they do not suit this store.", ex);
+        "The key store refused the request this signer built from its key-instance info and capability " +
+        "with an argument fault: they do not suit this store, or the store misreported the request.", ex);
 }

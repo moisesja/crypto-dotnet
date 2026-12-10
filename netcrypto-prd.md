@@ -474,7 +474,8 @@ not, for its implementers):**
   KeyStoreCapability capability)` is public so a third-party store can return it too, passing the
   `Sign` capability it advertises for the key type and algorithm. It checks shape only (a non-null
   instance id, a well-formed alias, a defined key type, a public-key length valid for the type,
-  and a `Sign` capability for that key type whose id is in the table below for that key type) and
+  and a `Sign` capability for that key type whose id is one of the table's `Sign` ids for that key
+  type) and
   snapshots all of it, the capability's `MaxInputBytes` included. See rule 11 for what it
   verifies.
 - `StoredKeyInfo` gains an optional init-only `KeyInstanceId? InstanceId` (defaulted `null`, so
@@ -640,10 +641,13 @@ correct):
     valid high-S secp256k1 signature verifies (FR-3, RFC 8812 interoperability) and is returned as
     the store produced it; low-S is required on the recoverable path only. The signer refuses
     `SignAsync` data over its capability's `MaxInputBytes` itself, naming `data`, before it copies
-    anything or calls the store. Every other part of a request is built from its construction
-    state, so an `ArgumentException` the store throws is reported as `InvalidOperationException`
-    with the store's exception inside, never as a fault of a parameter the caller passed. Its other
-    exceptions pass through unchanged.
+    anything or calls the store, and on `SignDigestAsync` it checks the digest length and key type
+    itself. Everything else in a request is built from its construction state, so an
+    `ArgumentException` of any subtype the store throws, synchronously or through its task, is
+    reported as an `InvalidOperationException` whose inner exception is the store's, never as a
+    fault of a parameter the caller passed: something the signer was built with does not suit the
+    store, or the store misreports. The store's other exceptions pass through unchanged, its own
+    `InvalidOperationException` and `ObjectDisposedException` included.
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Any identifier that reaches a UTF-8 encoding (the mutation fingerprint, a backend's wire
@@ -987,7 +991,9 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     copy (a refused 16 MiB input allocates under 64 KiB), including a capability whose bound is
     smaller than the store's own. An `ArgumentException` from the store, whatever parameter it
     names (an info alias over the store's bound, or a store that blames a valid input), is
-    `InvalidOperationException` with that exception inside, on both paths. A high-S secp256k1
+    `InvalidOperationException` with that exception inside, on both paths, whether the store
+    throws it or faults its task (at once or after yielding), and for `ArgumentNullException`
+    and `ArgumentOutOfRangeException` too. A high-S secp256k1
     twin on the ordinary path verifies and is returned unchanged.
   - After delete and recreate, through the request-based or the legacy members, a signer for the
     old instance gets `KeyNotFoundException` on both paths, and a signer for the new instance

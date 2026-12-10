@@ -228,6 +228,60 @@ public class KeyInstanceSignerTests
             .Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("digest32");
     }
 
+    public static TheoryData<string, string> StoreArgumentFaults() => new()
+    {
+        { "sync", "ArgumentException" },
+        { "faulted", "ArgumentException" },
+        { "yield", "ArgumentException" },
+        { "sync", "ArgumentNullException" },
+        { "faulted", "ArgumentNullException" },
+        { "faulted", "ArgumentOutOfRangeException" },
+    };
+
+    [Theory]
+    [MemberData(nameof(StoreArgumentFaults))]
+    public async Task AnyArgumentFaultFromTheStore_HoweverDelivered_IsInvalidOperation_WithThatFaultInside(
+        string delivery, string kind)
+    {
+        // Round 2 found the mapping pinned only for a synchronous throw on SignAsync and for the
+        // base type: a store that faults its task, or throws a subclass, must be mapped too.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        Exception Fault() => kind switch
+        {
+            "ArgumentNullException" => new ArgumentNullException("request"),
+            "ArgumentOutOfRangeException" => new ArgumentOutOfRangeException("request"),
+            _ => new ArgumentException("refused", "request"),
+        };
+        var signFault = Fault();
+        var digestFault = Fault();
+
+        async Task<T> Deliver<T>(Exception fault)
+        {
+            await Task.Yield();
+            throw fault;
+        }
+
+        Task<T> Respond<T>(Exception fault) => delivery switch
+        {
+            "sync" => throw fault,
+            "faulted" => Task.FromException<T>(fault),
+            _ => Deliver<T>(fault),
+        };
+
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => Respond<byte[]>(signFault),
+            SignDigest = (_, _) => Respond<RecoverableSignature>(digestFault),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<InvalidOperationException>())
+            .Which.InnerException.Should().BeSameAs(signFault);
+        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<InvalidOperationException>())
+            .Which.InnerException.Should().BeSameAs(digestFault);
+    }
+
     [Fact]
     public async Task HostileStore_Ordinary_HighSSecp256k1Twin_IsReturnedAsProduced_LikeTheLibrarysVerify()
     {
