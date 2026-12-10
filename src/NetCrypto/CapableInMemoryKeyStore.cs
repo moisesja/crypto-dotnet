@@ -59,6 +59,23 @@ namespace NetCrypto;
 /// that would break. A real backend gets its atomicity from its own transaction.
 /// </para>
 /// <para>
+/// <b>Cancellation.</b> Every operation that does not mutate — discovery, the queries, signing,
+/// BBS signing, key agreement — and every inherited <see cref="IKeyStore"/> member checks its
+/// token once: after the checks the store makes on the call itself (arguments, disposal,
+/// algorithm, capability, input bounds) and before it copies the input for the provider, reads
+/// a stored key, generates a key, or invokes a provider. A token already cancelled at that point
+/// throws <see cref="OperationCanceledException"/> and the call has no effect; a
+/// <see cref="KeyPair"/> passed to the legacy import stays the caller's. Those earlier checks
+/// take precedence, so an invalid request still reports its own fault with a cancelled token. A
+/// fault that only the stored key or the provider can reveal — an alias that holds no key, a
+/// stored key that cannot perform the operation, a peer key that is not a valid point for the
+/// curve — is not reached. Providers take no token, so a cancellation requested once a provider
+/// has been invoked does not interrupt the call. The request-based mutations instead check the
+/// token inside the backend lock, after the replay lookup and before anything changes, so a
+/// recognized replay is still answered (see the cancellation rule on
+/// <see cref="ICapableKeyStore"/>).
+/// </para>
+/// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
 /// <see cref="KeyStoreError.Unsupported"/>, <see cref="KeyStoreError.IdempotencyConflict"/>,
 /// and <see cref="KeyStoreError.Unavailable"/> (for a provider failure, including a backend
@@ -387,11 +404,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     // ---------------------------------------------------------------- queries
 
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key; an invalid alias or instance id, or a disposed store, reports its own fault first.</exception>
     public Task<StoredKeyInfo?> GetInfoAsync(string alias, KeyInstanceId instanceId, CancellationToken ct = default)
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         KeyStoreIdentifier.Require(instanceId.Value, nameof(instanceId), "key instance id");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -407,6 +426,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     // ---------------------------------------------------------------- operations
 
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, and an invalid request reports its own fault first; or the provider threw it after <paramref name="ct"/> was cancelled.</exception>
     public Task<byte[]> SignAsync(KeySignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -418,6 +438,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             $"{nameof(KeySignRequest)}.{nameof(KeySignRequest.Algorithm)}");
         var capability = RequireCapability(spec.KeyType, KeyStoreOperation.Sign, spec.Algorithm);
         RequireWithinBound(request.Data.Length, capability.MaxInputBytes, nameof(request), "signing input");
+
+        // The token is observed after the store's own checks on the request, so an invalid
+        // request still reports its own fault, and before the snapshot, the lock, the key lookup
+        // and the provider. Providers take no token, so once one has been invoked, cancellation
+        // no longer stops the call.
+        ct.ThrowIfCancellationRequested();
 
         // Snapshot once. A ReadOnlyMemory<byte> is a live window onto the caller's array, so
         // without this "signs the exact supplied bytes" is undefined under concurrent mutation —
@@ -446,6 +472,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, and an invalid request, including any message in it, reports its own fault first; or the provider threw it after <paramref name="ct"/> was cancelled.</exception>
     public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -516,6 +543,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             messages[i] = message.ToArray();
         }
 
+        // After the whole message list has been validated, before the header snapshot and the
+        // provider's copies.
+        ct.ThrowIfCancellationRequested();
+
         var header = request.Header.ToArray();
         // The producing provider receives its own deep copy. byte[] elements remain mutable even
         // when exposed through IReadOnlyList<byte[]>; sharing them with the independent verifier
@@ -582,6 +613,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, and an invalid request reports its own fault first; or the provider threw it after <paramref name="ct"/> was cancelled.</exception>
     public Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -593,6 +625,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             $"{nameof(KeyAgreementRequest)}.{nameof(KeyAgreementRequest.Algorithm)}");
         var capability = RequireCapability(spec.KeyType, KeyStoreOperation.KeyAgreement, spec.Algorithm);
         RequireWithinBound(request.PeerPublicKey.Length, capability.MaxInputBytes, nameof(request), "peer public key");
+
+        // Same placement as SignAsync.
+        ct.ThrowIfCancellationRequested();
 
         // Snapshot for the same reason SignAsync does: the peer key is a live window onto the
         // caller's array, and the provider must see exactly what was bounds-checked.
@@ -635,6 +670,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         RequireDefinedKeyType(keyType, nameof(keyType));
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         // Scope entered before the generator runs, matching the request-based path — a
         // reentrant key generator is refused on both.
@@ -669,6 +705,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ArgumentNullException.ThrowIfNull(keyPair);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -689,6 +726,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -711,6 +749,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -732,6 +771,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (digest32.Length != 32)
             throw new ArgumentException($"Digest must be 32 bytes, got {digest32.Length}.", nameof(digest32));
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -754,6 +794,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -772,6 +813,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -813,6 +855,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
@@ -836,6 +879,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
