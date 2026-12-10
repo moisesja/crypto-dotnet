@@ -52,9 +52,9 @@ public readonly record struct KeyStoreNamespaceId(string Value)
 /// now answers to the alias.
 /// </para>
 /// <para>
-/// This generalizes to the whole custody surface the alias-rebinding defense that
-/// <see cref="KeyStoreSigner"/> applies on the recoverable-signing path (issue #21), where
-/// it is only possible because a recoverable signature encodes its own signer.
+/// This generalizes to the whole custody surface the alias-rebinding defense that recovery
+/// gives the recoverable-signing path (issue #21), where it is possible without an id because
+/// a recoverable signature encodes its own signer.
 /// </para>
 /// </remarks>
 /// <param name="Value">

@@ -47,7 +47,7 @@ public interface ICryptoProvider
     /// verification accepts high-S too, for RFC 8812 ES256K interoperability (issue #23). Neither
     /// RFC 8812 nor FIPS 186-5 imposes a low-S rule; it is a Bitcoin/BIP-62 convention. Protocols
     /// that genuinely require BIP-62/EIP-2 canonical signatures must enforce <c>S ≤ n/2</c>
-    /// themselves at their own boundary — as <c>KeyStoreSigner</c> does for recoverable output.
+    /// themselves at their own boundary — as <see cref="KeyInstanceSigner"/> does for recoverable output.
     /// </para>
     /// </remarks>
     /// <exception cref="TypeInitializationException">The default BLS implementation cannot

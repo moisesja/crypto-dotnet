@@ -163,7 +163,7 @@ public sealed class KeyPair : IDisposable
     }
 
     // Provider callbacks receive an isolated span. Only the algorithm determines its size,
-    // including when this pair was stored through an unvalidated legacy import.
+    // including when a caller constructed this pair with a private key of another length.
     internal byte[] WithProviderKey(KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use)
     {
         lock (_gate)

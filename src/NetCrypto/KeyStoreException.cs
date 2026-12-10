@@ -63,9 +63,7 @@ public enum KeyStoreError
 /// This does <em>not</em> replace argument validation. Null, wrong-shape, and oversize inputs
 /// still surface as parameter-named <see cref="ArgumentException"/> /
 /// <see cref="ArgumentNullException"/> before any backend work (NFR-3): a caller's own mistake
-/// is not a backend condition and must not be retried as one. Likewise, the legacy
-/// <see cref="IKeyStore"/> members keep their documented BCL exceptions unchanged — adopting
-/// <see cref="ICapableKeyStore"/> changes no existing behavior.
+/// is not a backend condition and must not be retried as one.
 /// </para>
 /// <para>
 /// No backend exception type escapes a capable-store member. A wrapped exception is retained

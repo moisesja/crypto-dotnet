@@ -12,7 +12,7 @@ namespace NetCrypto;
 /// </summary>
 internal static class RawKeyGuard
 {
-    // When a legacy pair is invalid in both ways, preserve the operation's original diagnostic.
+    // When a caller-constructed pair is invalid in both ways, preserve the operation's original diagnostic.
     internal static ArgumentException InvalidProviderKey(KeyType keyType, KeyStoreOperation operation, int size) =>
         KeyStoreAlgorithmTable.All.Any(spec => spec.KeyType == keyType && spec.Operation == operation)
             ? new ArgumentException($"A {keyType} private key must be {size} bytes.", "privateKey")

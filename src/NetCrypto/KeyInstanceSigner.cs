@@ -88,7 +88,7 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// </remarks>
     /// <param name="store">The store that holds the key.</param>
     /// <param name="info">
-    /// The key instance: its alias, a non-null <see cref="StoredKeyInfo.InstanceId"/>, a defined
+    /// The key instance: its alias, a non-default <see cref="StoredKeyInfo.InstanceId"/>, a defined
     /// key type, and a public key of a length valid for that type.
     /// </param>
     /// <param name="capability">
@@ -102,7 +102,7 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// <paramref name="store"/>, <paramref name="info"/> or <paramref name="capability"/> is <c>null</c>.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="info"/> has no instance id, a malformed instance id or alias (a <c>null</c>
+    /// <paramref name="info"/> has a <c>default</c> or malformed instance id or alias (a <c>null</c>
     /// alias is an <see cref="ArgumentNullException"/> naming <paramref name="info"/>), an undefined
     /// key type, or a public key whose length is not valid for its key type; or
     /// <paramref name="capability"/> is not a <see cref="KeyStoreOperation.Sign"/> capability for
@@ -116,10 +116,8 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(capability);
 
-        if (info.InstanceId is not { } instanceId)
-            throw new ArgumentException(
-                $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.InstanceId)} must be set: the signer is bound to a key instance.",
-                nameof(info));
+        // StoredKeyInfo refuses a default id on init; re-checked here because an info is caller input.
+        var instanceId = info.InstanceId;
         KeyStoreIdentifier.Require(instanceId.Value, nameof(info), $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.InstanceId)}");
         KeyStoreIdentifier.RequireAlias(info.Alias, int.MaxValue, nameof(info), $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.Alias)}");
 

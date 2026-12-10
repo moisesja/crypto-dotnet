@@ -1,36 +1,36 @@
 namespace NetCrypto;
 
 /// <summary>
-/// A key store that can describe itself, scope itself, identify its key instances, make its
-/// mutations safely retryable, and name the algorithm and encoding of every operation — the
-/// contract a production custody backend (cloud KMS, HSM, encrypted software keystore) needs
-/// in order to sit behind <see cref="IKeyStore"/> without its consumer inventing a parallel
-/// signer surface downstream.
+/// NetCrypto's key-store contract: a store that can describe itself, scope itself, identify its
+/// key instances, make its mutations safely retryable, and name the algorithm and encoding of
+/// every operation — what a production custody backend (cloud KMS, HSM, encrypted software
+/// keystore) needs in order to sit behind one interface without its consumer inventing a
+/// parallel signer surface downstream.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is a <em>derived</em> interface. <see cref="IKeyStore"/> gains no member, so every
-/// existing <see cref="IKeyStore"/> implementation, <see cref="ISigner"/>,
-/// <see cref="KeyStoreSigner"/>, and <see cref="InMemoryKeyStore"/> caller stays source- and
-/// binary-compatible. A store opts in by implementing this interface; a caller opts in by
-/// type-testing for it.
+/// Every operation that touches a key names it by alias <em>and</em> by
+/// <see cref="KeyInstanceId"/>, except <see cref="GetInfoAsync(string, CancellationToken)"/> and
+/// <see cref="ListKeysAsync(CancellationToken)"/>, which are how a caller learns the instance an
+/// alias currently holds. A caller opts into nothing: this is the only key-store interface.
 /// </para>
 /// <para>
+/// 2.0.0 removed the alias-only <c>IKeyStore</c> interface this one used to extend (issue #118),
+/// together with <c>InMemoryKeyStore</c> and <c>KeyStoreSigner</c>. Its alias-only info lookup
+/// moved here as <see cref="GetInfoAsync(string, CancellationToken)"/>; every other member has a
+/// request-based replacement. 2.0.0 also added
 /// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>,
 /// <see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>
-/// and <see cref="ListKeysAsync(CancellationToken)"/> were added in 2.0.0 (issue #117) as the
-/// request-based replacements for the legacy
-/// <see cref="IKeyStore.SignDigestAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>,
-/// <see cref="IKeyStore.CreateSignerAsync(string, CancellationToken)"/> and
-/// <see cref="IKeyStore.ListAsync(CancellationToken)"/>. They have no default implementation, so
-/// an implementation written against an earlier release must add them.
+/// and <see cref="ListKeysAsync(CancellationToken)"/> (issue #117). None of these has a default
+/// implementation, so an implementation written against 1.x must add them and drop its
+/// <c>IKeyStore</c> members.
 /// </para>
 /// <para>
-/// It also adds no export operation anywhere. Discovery, info, and mutation results expose
+/// It adds no export operation anywhere. Discovery, info, and mutation results expose
 /// public material and metadata only — the defining property of a key store is preserved.
 /// No KDF and no protocol semantics enter either:
-/// <see cref="DeriveSharedSecretAsync(KeyAgreementRequest, CancellationToken)"/> still returns
-/// raw Z, and BBS keeps its draft-pinned meaning.
+/// <see cref="DeriveSharedSecretAsync(KeyAgreementRequest, CancellationToken)"/>
+/// returns raw Z, and BBS keeps its draft-pinned meaning.
 /// </para>
 /// <para><b>The contract, beyond the shape:</b></para>
 /// <list type="number">
@@ -53,7 +53,7 @@ namespace NetCrypto;
 /// </description></item>
 /// <item><description>
 /// <b>Namespace scoping is least-privilege.</b> An instance sees only its
-/// <see cref="NamespaceId"/> — including through the inherited <see cref="IKeyStore"/> members.
+/// <see cref="NamespaceId"/>, through every member.
 /// </description></item>
 /// <item><description>
 /// <b>Mutations are durably idempotent.</b> Identity is
@@ -88,16 +88,15 @@ namespace NetCrypto;
 /// <item><description>
 /// <b>Errors are portable.</b> Routed operations surface <see cref="KeyStoreException"/>; no
 /// vendor SDK exception type leaks. Argument faults remain parameter-named
-/// <see cref="ArgumentException"/>s, and the inherited <see cref="IKeyStore"/> members keep
-/// their documented BCL exceptions.
+/// <see cref="ArgumentException"/>s.
 /// </description></item>
 /// </list>
 /// </remarks>
-public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
+public interface ICapableKeyStore : IKeyStoreCapabilityProvider
 {
     /// <summary>
-    /// The least-privilege scope this instance operates within. Every operation — including
-    /// the inherited <see cref="IKeyStore"/> members — is confined to it, and it participates
+    /// The least-privilege scope this instance operates within. Every operation is confined to
+    /// it, and it participates
     /// in mutation identity so the same <see cref="KeyOperationId"/> cannot collide across
     /// namespaces on one backend.
     /// </summary>
@@ -187,17 +186,54 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     Task<KeyMutationOutcome?> GetMutationOutcomeAsync(
         KeyMutationKind kind, KeyOperationId operationId, CancellationToken ct = default);
 
+    // RS0026 (two public overloads with optional parameters): the instance-checked overload below
+    // also defaults its token. Overload resolution is unambiguous — GetInfoAsync(alias) and
+    // GetInfoAsync(alias, default) bind to this one, as the target-typing remark on the other
+    // overload explains — and both overloads shipped with these shapes on CapableInMemoryKeyStore
+    // in 1.6.0; 2.0.0 only moves this one onto the interface (issue #118).
+#pragma warning disable RS0026
+    /// <summary>
+    /// Gets public metadata for whatever key instance an alias currently holds, including its
+    /// <see cref="StoredKeyInfo.InstanceId"/>: the alias-only lookup through which a caller first
+    /// learns the instance to name in every other request.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A returned info always carries the <see cref="KeyInstanceId"/> the store minted when it
+    /// generated or imported that key, the same id
+    /// <see cref="GetInfoAsync(string, KeyInstanceId, CancellationToken)"/> and
+    /// <see cref="ListKeysAsync(CancellationToken)"/> report for it. Because the lookup names no
+    /// instance, it cannot tell a caller that the alias was deleted and re-created since it last
+    /// looked: compare the returned id with the one you hold, or use the instance-checked overload.
+    /// </para>
+    /// <para>
+    /// <c>GetInfoAsync(alias, default)</c> binds here, not to the instance-checked overload: with
+    /// <c>default</c> taken as the token, this overload needs no default argument filled in, and
+    /// C# prefers it.
+    /// </para>
+    /// </remarks>
+    /// <param name="alias">The alias to look up, within this instance's namespace.</param>
+    /// <param name="ct">A token to cancel the operation.</param>
+    /// <returns>
+    /// The metadata of the key the alias holds, with a non-null instance id; or <c>null</c> when
+    /// the alias holds no key in this namespace.
+    /// </returns>
+    /// <exception cref="ArgumentException"><paramref name="alias"/> is invalid.</exception>
+    /// <exception cref="KeyStoreException">The backend failed.</exception>
+    Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default);
+#pragma warning restore RS0026
+
     /// <summary>
     /// Gets public metadata for a specific key instance, so a caller can confirm the alias
     /// still holds the key it thinks it does.
     /// </summary>
     /// <remarks>
     /// Pass a <see cref="KeyInstanceId"/> value, not a bare <c>default</c> literal:
-    /// <c>GetInfoAsync(alias, default)</c> is target-typed to the inherited
-    /// <see cref="IKeyStore.GetInfoAsync(string, CancellationToken)"/> overload — which is the
-    /// right reading of "no instance supplied", but is the alias-only lookup, without the
-    /// instance check. Any expression actually typed as <see cref="KeyInstanceId"/> binds here
-    /// and is validated.
+    /// <c>GetInfoAsync(alias, default)</c> is target-typed to the alias-only
+    /// <see cref="GetInfoAsync(string, CancellationToken)"/> overload — which is the right
+    /// reading of "no instance supplied", but is the alias-only lookup, without the instance
+    /// check. Any expression actually typed as <see cref="KeyInstanceId"/> binds here and is
+    /// validated.
     /// </remarks>
     /// <param name="alias">The alias to look up, within this instance's namespace.</param>
     /// <param name="instanceId">The key instance the caller expects the alias to hold.</param>
@@ -213,15 +249,15 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
 
     /// <summary>
     /// Lists every key in this instance's namespace, each with its alias, key type, public key,
-    /// and <see cref="KeyInstanceId"/>: the request-based replacement for
-    /// <see cref="IKeyStore.ListAsync(CancellationToken)"/>, and the way a caller discovers the
-    /// instance id an alias currently holds.
+    /// and <see cref="KeyInstanceId"/>: the request-based replacement for the removed alias-only
+    /// <c>IKeyStore.ListAsync</c>, and the way a caller discovers every instance id the namespace
+    /// holds.
     /// </summary>
     /// <remarks>
     /// Every returned <see cref="StoredKeyInfo.InstanceId"/> is non-null and is the id the store
     /// minted when it generated or imported that key. Keys in other namespaces are never
     /// listed. The order is unspecified by this interface. Paging is out of scope: the result is
-    /// unbounded, like <see cref="IKeyStore.ListAsync(CancellationToken)"/>.
+    /// unbounded.
     /// </remarks>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>
@@ -255,8 +291,8 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
 
     /// <summary>
     /// Signs a caller-supplied 32-byte digest as-is with a stored secp256k1 key, producing a
-    /// recoverable signature: the request-based replacement for
-    /// <see cref="IKeyStore.SignDigestAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>.
+    /// recoverable signature: the request-based replacement for the removed alias-only
+    /// <c>IKeyStore.SignDigestAsync</c>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -300,8 +336,8 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
 
     /// <summary>
     /// Creates a signer bound to one key instance and one advertised
-    /// <see cref="KeyStoreOperation.Sign"/> algorithm: the request-based replacement for
-    /// <see cref="IKeyStore.CreateSignerAsync(string, CancellationToken)"/>.
+    /// <see cref="KeyStoreOperation.Sign"/> algorithm: the request-based replacement for the
+    /// removed alias-only <c>IKeyStore.CreateSignerAsync</c> and its <c>KeyStoreSigner</c>.
     /// </summary>
     /// <remarks>
     /// Every signing call the returned signer makes is a request-based call against the instance
@@ -372,8 +408,7 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// </summary>
     /// <remarks>
     /// No KDF is applied — apply a NIST SP 800-56A-conformant one before using the result as
-    /// keying material, exactly as with
-    /// <see cref="IKeyStore.DeriveSharedSecretAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>.
+    /// keying material, exactly as with <see cref="ICryptoProvider.DeriveSharedSecret"/>.
     /// </remarks>
     /// <param name="request">The key-agreement request.</param>
     /// <param name="ct">A token to cancel the operation.</param>
