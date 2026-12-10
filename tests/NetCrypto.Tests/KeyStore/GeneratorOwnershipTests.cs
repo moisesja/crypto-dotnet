@@ -171,6 +171,242 @@ public class GeneratorOwnershipTests
             .Should().BeTrue("the stored key signs under the public key it advertises");
     }
 
+    [Theory]
+    [MemberData(nameof(AllPaths))]
+    public async Task AnInterruptWhileRetiringTheGeneratorsInstance_StillWipesTheStoresCopy(Path path)
+    {
+        // PR #121 review P2-1. The generator keeps its instance and, from another thread, holds
+        // that instance's lock once the store has copied it. Retiring the instance (Dispose) then
+        // has to wait for that lock, and the store's thread is interrupted while it waits. The
+        // copy must still be under cleanup ownership at that point and be wiped; a copy already
+        // handed out of the cleanup scope would be orphaned, never stored and never wiped.
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var generator = new ScriptedKeyGenerator();
+        var copies = new CopyRecorder();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var hookDone = new ManualResetEventSlim();
+        Exception? holderFault = null;
+        Thread? holder = null;
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy =>
+            {
+                copies.Record(copy);
+                var kept = generator.Returned.Single();
+                holder = new Thread(() =>
+                {
+                    try
+                    {
+                        kept.WithPrivateKey(_ =>
+                        {
+                            held.Set();
+                            release.Wait(TimeSpan.FromSeconds(30));
+                            return 0;
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        holderFault = ex;
+                    }
+                }) { IsBackground = true };
+                holder.Start();
+                held.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the generator must take its instance's lock");
+                hookDone.Set();
+            },
+        };
+
+        Exception? storeFault = null;
+        var storeThread = new Thread(() =>
+        {
+            try
+            {
+                Through(store, path, "k", source).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                storeFault = ex;
+            }
+        }) { IsBackground = true };
+
+        try
+        {
+            storeThread.Start();
+            hookDone.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the store must make its copy within 10 s");
+            WaitUntilBlocked(storeThread).Should().BeTrue("the store must block retiring the generator's instance");
+            storeThread.Interrupt();
+            storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the interrupted call must finish");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        holderFault.Should().BeNull();
+        storeFault.Should().NotBeNull("the call was interrupted before it could commit");
+        storeFault!.ToString().Should().Contain(nameof(ThreadInterruptedException), "the interrupt is what stopped the call");
+        backend.Keys.Should().BeEmpty("the interrupted call stored nothing");
+        copies.Copies.Should().ContainSingle();
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the interrupted call did not store is wiped");
+        generator.Returned.Single().Dispose();
+    }
+
+    [Fact]
+    public void RequestImport_InterruptedInConsumesCleanup_StillWipesTheStoresCopy()
+    {
+        // PR #121 review, adversarial round 5 F1. On import the store's copy, once validated, has
+        // to leave TransferableKeyMaterial.Consume, whose cleanup takes the material's lock. If
+        // another thread of the caller's holds that lock (reading the material's metadata, say)
+        // and the store's thread is interrupted while it waits, the copy must still be wiped.
+        // The lock is private, so the test reaches it by reflection.
+        var gateField = typeof(TransferableKeyMaterial).GetField(
+            "_gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        gateField.Should().NotBeNull("the test holds the material's own lock");
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = TransferableKeyMaterial.FromKeyPair(source);
+        var gate = gateField!.GetValue(material)!;
+        var copies = new CopyRecorder();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var hookDone = new ManualResetEventSlim();
+        Exception? holderFault = null;
+        Thread? holder = null;
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), new RecordingKeyGenerator(), CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy =>
+            {
+                // Runs inside the reader, which Consume runs with the material's lock released.
+                copies.Record(copy);
+                holder = new Thread(() =>
+                {
+                    try
+                    {
+                        lock (gate)
+                        {
+                            held.Set();
+                            release.Wait(TimeSpan.FromSeconds(30));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        holderFault = ex;
+                    }
+                }) { IsBackground = true };
+                holder.Start();
+                held.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the caller's thread must take the material's lock");
+                hookDone.Set();
+            },
+        };
+
+        Exception? storeFault = null;
+        var storeThread = new Thread(() =>
+        {
+            try
+            {
+                store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material))
+                    .GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                storeFault = ex;
+            }
+        }) { IsBackground = true };
+
+        try
+        {
+            storeThread.Start();
+            hookDone.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the store must make its copy within 10 s");
+            WaitUntilBlocked(storeThread).Should().BeTrue("the store must block in Consume's cleanup");
+            storeThread.Interrupt();
+            storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the interrupted call must finish");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        holderFault.Should().BeNull();
+        storeFault.Should().BeOfType<ThreadInterruptedException>("the interrupt in Consume's cleanup stopped the call");
+        backend.Keys.Should().BeEmpty("the interrupted call stored nothing");
+        copies.Copies.Should().ContainSingle();
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the interrupted call did not store is wiped");
+    }
+
+    public static TheoryData<Path, bool> WrongShapeCases()
+    {
+        var data = new TheoryData<Path, bool>();
+        foreach (var path in Enum.GetValues<Path>())
+        {
+            data.Add(path, true);
+            data.Add(path, false);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(WrongShapeCases))]
+    public void AWrongShapePair_IsRefusedWithoutAllocatingAnythingItsSizeChooses(Path path, bool oversizedPrivate)
+    {
+        // PR #121 review P2-2, adversarial round 5 F4. The shape check must come before the
+        // store allocates anything sized by the generator's output, not merely before the store
+        // reports a copy. The pair is built before the call, so everything the call's thread
+        // allocates is the store's; a 1 MiB half must not cost it anything near 1 MiB.
+        using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var blob = new byte[1024 * 1024];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(blob);
+        var privateHalf = oversizedPrivate ? blob : ed25519.WithPrivateKey(privateKey => privateKey.ToArray());
+        var publicHalf = oversizedPrivate ? ed25519.PublicKey : blob;
+        var malformed = new KeyPair { KeyType = KeyType.Ed25519, PublicKey = publicHalf, PrivateKey = privateHalf };
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateHalf);
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), new FixedPairGenerator(malformed), CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
+        using var material = TransferableKeyMaterial.FromKeyPair(ed25519);
+        var request = path == Path.RequestGenerate
+            ? (object)new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519)
+            : new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material);
+
+        Exception? fault = null;
+        long allocated = 0;
+        var caller = new Thread(() =>
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            try
+            {
+                if (request is KeyGenerateRequest generate)
+                    store.GenerateAsync(generate).GetAwaiter().GetResult();
+                else
+                    store.ImportAsync((KeyImportRequest)request).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                fault = ex;
+            }
+
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        }) { IsBackground = true };
+        caller.Start();
+        caller.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
+
+        fault.Should().BeOfType<KeyStoreException>().Which.Error.Should().Be(KeyStoreError.Unavailable);
+        allocated.Should().BeLessThan(blob.Length / 4,
+            "a pair of the wrong shape is refused before the store allocates anything sized by it");
+        copies.Copies.Should().BeEmpty();
+        CapableStoreTestSupport.ShouldBeWiped(malformed, "the store wipes the generator's instance");
+        backend.Keys.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task RequestImport_WhoseTransferredPublicKeyDoesNotMatch_WipesTheStoresCopy()
     {
@@ -289,6 +525,22 @@ public class GeneratorOwnershipTests
     }
 
     // ---------------------------------------------------------- helpers
+
+    /// <summary>Whether <paramref name="thread"/> is seen blocked for five polls in a row (about 50 ms).</summary>
+    private static bool WaitUntilBlocked(Thread thread)
+    {
+        var deadline = Environment.TickCount64 + 10_000;
+        var consecutive = 0;
+        while (Environment.TickCount64 < deadline)
+        {
+            consecutive = (thread.ThreadState & ThreadState.WaitSleepJoin) != 0 ? consecutive + 1 : 0;
+            if (consecutive >= 5)
+                return true;
+            Thread.Sleep(10);
+        }
+
+        return false;
+    }
 
     private static CapableInMemoryKeyStore NewStore(
         InMemoryKeyStoreBackend backend, IKeyGenerator generator, TimeProvider? clock = null, CopyRecorder? copies = null) =>
@@ -436,6 +688,22 @@ public class GeneratorOwnershipTests
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateCopy);
             }
         });
+    }
+
+    /// <summary>Returns one prepared pair from every generating member, allocating nothing.</summary>
+    private sealed class FixedPairGenerator(KeyPair pair) : IKeyGenerator
+    {
+        public KeyPair Generate(KeyType keyType) => pair;
+
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => pair;
+
+        public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey)
+            => throw new NotSupportedException();
+
+        public KeyPair DeriveX25519FromEd25519(KeyPair ed25519KeyPair) => throw new NotSupportedException();
+
+        public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> ed25519PublicKey)
+            => throw new NotSupportedException();
     }
 
     /// <summary>A real clock that runs <see cref="OnRead"/> on the first read it sees.</summary>

@@ -648,21 +648,36 @@ internally with a valid peer is tracked in [#110](https://github.com/moisesja/cr
 `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` never keep the instance
 the key generator returned, whether it was generated or derived from the imported material. As
 soon as the generator returns a pair, the store copies it, in one borrow, into a pair that only
-the store references, and validates the copy. What it validates is what it stores. Before the
-call returns, it disposes the generator's instance on every path, the successful one included
-(FR-18). A generator may keep its instance and dispose it, write to it, or return it again, and
-none of that reaches a key these members stored. (The legacy `GenerateAsync(alias, keyType)`
+the store references, and validates the copy. What it validates is what it stores. In that borrow,
+before it allocates anything, it checks the pair's key type, and the lengths of both halves
+against the algorithm table for the requested type. A pair of another type or shape is refused
+as `Unavailable` without a copy, so generator output cannot choose the size of the pinned copy
+the store makes under its backend lock. Before the call returns, it disposes the generator's
+instance on every path, the successful one included (FR-18). It does so before it validates the
+copy, while the copy is still under cleanup: disposing waits for the instance's lock, which the
+generator can hold. If that wait is interrupted, the copy is wiped rather than lost, and the
+instance is left with the generator that is holding it. A generator may keep its instance and
+dispose it, write to it, or return it again, and none of that reaches a key these members
+stored. (The legacy `GenerateAsync(alias, keyType)`
 and `ImportAsync(alias, KeyPair)` still store the pair they are given. A pair a legacy member
 stored can be wiped if a generator later returns that same instance to these members.
 [#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
 instance returned again after the store disposed it cannot be copied and is refused as
 `Unavailable`. Request calls on one backend run the generator under that backend's lock, so a
-second call can get the instance only after the first has disposed it, and is refused. Two stores
+second call can get the instance only after the first has disposed it, and is refused. The
+exception is a first call interrupted while retiring the instance: it leaves the instance
+undisposed but stores nothing, so a later call's copy is the only one. Two stores
 over different backends can each copy one instance before either disposes it, and each keep a copy
 of the same key. The store does not track instance identity across backends, and no store can
 detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
-not end up holding it: a copy that fails validation, and a store or backend that the generator
-disposed before the commit.
+not end up holding it, including:
+- a copy that fails validation, or an import whose transferred public key does not match;
+- a thread interrupted while the store retires the generator's instance, or, on import, while the
+  copy leaves the material's own cleanup in `TransferableKeyMaterial.Consume`;
+- the store or backend disposed by the generator before the commit.
+
+The injected `TimeProvider` is read before the generator runs (#114, next paragraphs), so no copy
+exists yet when it throws or disposes the store.
 
 Both members run the generator under the backend lock. It can dispose the store or its backend
 there, because the re-entry guard does not refuse `Dispose`. So both re-check disposal after the
@@ -809,7 +824,13 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   request-based paths, a provider's own cancellation surfaces only when the caller's token was
   cancelled. Each test above fails with its check reverted or moved (issue #48).
 - [ ] Request-based generate and import (issue #39):
-  - A copy that fails validation is wiped: a wrong-type, malformed or mismatched pair.
+  - A pair of the wrong type or the wrong shape (a public or private half of another length,
+    including a 1 MiB one) is refused as `Unavailable` before any store-owned copy is allocated,
+    and the generator's instance is wiped. A copy that fails validation (mismatched halves) is
+    wiped. When the thread is interrupted while it waits to retire the generator's instance,
+    whose lock the generator holds, the copy is still wiped. On import the same holds when the
+    thread is interrupted in the material's cleanup, whose lock another thread holds. A 1 MiB half
+    costs the refusing call's thread far less than 1 MiB of allocation.
   - After a successful generate or import, the generator's instance is wiped, and the stored key
     is the store's copy and still signs.
   - A generator that returns an instance again after the store has disposed it gets
@@ -1609,9 +1630,10 @@ A replay of a request-based mutation is still answered. Cleanup code such as `De
 `finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
 The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
-can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now copy the
-key pair an `IKeyGenerator` returns and dispose the generator's instance before the call returns.
-They refuse the instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
+can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now check the
+shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns,
+unless the call is interrupted while the generator holds that instance's lock. They refuse the
+instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 
 The label rule makes #114 breaking too, because a valid `TimeProvider` whose clock can fail, such
 as one backed by a time service, observes it. The capable store's request-based mutations report
