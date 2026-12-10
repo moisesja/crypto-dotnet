@@ -52,21 +52,31 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         ct.ThrowIfCancellationRequested();
 
         var keyPair = _keyGenerator.Generate(keyType);
-        var info = new StoredKeyInfo
-        {
-            Alias = alias,
-            KeyType = keyType,
-            PublicKey = keyPair.PublicKey
-        };
 
-        if (!_keys.TryAdd(alias, (keyPair, info)))
+        // The freshly generated pair has not escaped until the dictionary holds it, so every
+        // failure before that destroys it rather than orphan it: a duplicate alias, and an
+        // exception such as an interrupted wait for one of the dictionary's own locks (#122).
+        var added = false;
+        try
         {
-            // The freshly generated pair never escaped — destroy it rather than orphan it.
-            keyPair.Dispose();
-            throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+            var info = new StoredKeyInfo
+            {
+                Alias = alias,
+                KeyType = keyType,
+                PublicKey = keyPair.PublicKey
+            };
+
+            added = _keys.TryAdd(alias, (keyPair, info));
+            if (!added)
+                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+
+            return Task.FromResult(info);
         }
-
-        return Task.FromResult(info);
+        finally
+        {
+            if (!added)
+                keyPair?.Dispose();
+        }
     }
 
     /// <inheritdoc />
@@ -227,10 +237,12 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
             return;
         _disposed = true;
 
-        foreach (var alias in _keys.Keys)
-        {
-            if (_keys.TryRemove(alias, out var entry))
-                entry.KeyPair.Dispose();
-        }
+        // Enumerating the dictionary itself takes none of its locks, unlike Keys, TryRemove or
+        // Clear, and a wait for one of those can be ended by an interrupt after the store is
+        // already marked disposed, leaving its keys unwiped for good (#122). KeyPair.Dispose
+        // waits through an interrupt itself. The wiped entries stay in the dictionary; members
+        // check for disposal before they read it.
+        foreach (var entry in _keys)
+            entry.Value.KeyPair.Dispose();
     }
 }
