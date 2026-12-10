@@ -65,10 +65,12 @@ namespace NetCrypto;
 /// they copy the input for the provider, read a stored key, generate a key, or invoke a
 /// provider. All of them except discovery, which does not touch the backend, report a disposed
 /// backend at that check, before the cancellation. Each of them that then takes the backend
-/// lock checks both again once it holds the lock, so a token cancelled while the call waited is
-/// honored too. The exception is the legacy
+/// lock checks again once it holds the lock: store disposal, then backend disposal, then the
+/// token. So a store or backend disposed while the call waited is reported, and a token
+/// cancelled while it waited is honored. The exception is the legacy
 /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/>: it generates the key before
-/// it takes the lock, so it checks the token only before it generates. A token found cancelled
+/// it takes the lock, so it checks the token only before it generates, and under the lock it
+/// re-checks disposal only. A token found cancelled
 /// at either check throws <see cref="OperationCanceledException"/> and the call has no effect;
 /// a <see cref="KeyPair"/> passed to the legacy import stays the caller's. The store's own
 /// checks take precedence, so an invalid request still reports its own fault with a cancelled
@@ -78,7 +80,10 @@ namespace NetCrypto;
 /// store does not stop the call for cancellation. The request-based mutations instead check the
 /// token only inside the backend lock, after the replay lookup and before anything changes, so a
 /// recognized replay is still answered (see the cancellation rule on
-/// <see cref="ICapableKeyStore"/>).
+/// <see cref="ICapableKeyStore"/>). They too re-check store and backend disposal first thing
+/// under the lock, before the replay lookup, so a store or backend disposed while one waited is
+/// reported before any read or change. A transferred import's material is then left unread and
+/// still the caller's.
 /// </para>
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
@@ -227,7 +232,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ObjectDisposedException.ThrowIf(_backend.Disposed, this);
+            ThrowIfDisposed();
 
             var ledgerKey = LedgerKey(KeyMutationKind.Generate, request.OperationId);
             if (_backend.Ledger.TryGetValue(ledgerKey, out var recorded))
@@ -305,7 +310,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ObjectDisposedException.ThrowIf(_backend.Disposed, this);
+            ThrowIfDisposed();
 
             var ledgerKey = LedgerKey(KeyMutationKind.Import, request.OperationId);
             if (_backend.Ledger.TryGetValue(ledgerKey, out var recorded))
@@ -359,7 +364,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ObjectDisposedException.ThrowIf(_backend.Disposed, this);
+            ThrowIfDisposed();
 
             var ledgerKey = LedgerKey(KeyMutationKind.Delete, request.OperationId);
             if (_backend.Ledger.TryGetValue(ledgerKey, out var recorded))
@@ -395,12 +400,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             throw new ArgumentException($"Mutation kind {(int)kind} is not a defined {nameof(KeyMutationKind)}.", nameof(kind));
         KeyStoreIdentifier.Require(operationId.Value, nameof(operationId), "operation id");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             return Task.FromResult(
                 _backend.Ledger.TryGetValue(LedgerKey(kind, operationId), out var recorded) ? recorded.Outcome : null);
         }
@@ -409,18 +414,18 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     // ---------------------------------------------------------------- queries
 
     /// <inheritdoc />
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid alias or instance id, a store disposed before the call, or a backend disposed before the store read the key reports its own fault first.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid alias or instance id, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<StoredKeyInfo?> GetInfoAsync(string alias, KeyInstanceId instanceId, CancellationToken ct = default)
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         KeyStoreIdentifier.Require(instanceId.Value, nameof(instanceId), "key instance id");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (_backend.Keys.TryGetValue(KeyKey(alias), out var entry) && entry.InstanceId == instanceId)
                 return Task.FromResult<StoredKeyInfo?>(entry.Info);
 
@@ -431,7 +436,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     // ---------------------------------------------------------------- operations
 
     /// <inheritdoc />
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, a store disposed before the call, or a backend disposed before the store read the key reports its own fault first.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<byte[]> SignAsync(KeySignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -448,7 +453,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // fast before the snapshot. Under the lock, before the key lookup, it catches a token
         // cancelled while the call waited. Providers take no token, so once one has been
         // invoked, cancellation no longer stops the call.
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         // Snapshot once. A ReadOnlyMemory<byte> is a live window onto the caller's array, so
         // without this "signs the exact supplied bytes" is undefined under concurrent mutation —
@@ -458,7 +463,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             var entry = RequireEntry(request.Alias, request.InstanceId);
             RequireKeyMatchesAlgorithm(entry, spec);
 
@@ -477,7 +482,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <inheritdoc />
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, including any message in it, a store disposed before the call, or a backend disposed before the store read the key reports its own fault first.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, including any message in it, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -550,7 +555,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
         // After the whole message list has been validated, before the header snapshot and the
         // provider's copies.
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         var header = request.Header.ToArray();
         // The producing provider receives its own deep copy. byte[] elements remain mutable even
@@ -575,7 +580,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             var entry = RequireEntry(request.Alias, request.InstanceId);
             RequireKeyMatchesAlgorithm(entry, spec);
 
@@ -618,7 +623,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <inheritdoc />
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, a store disposed before the call, or a backend disposed before the store read the key reports its own fault first.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -632,7 +637,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         RequireWithinBound(request.PeerPublicKey.Length, capability.MaxInputBytes, nameof(request), "peer public key");
 
         // Same placement as SignAsync.
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         // Snapshot for the same reason SignAsync does: the peer key is a live window onto the
         // caller's array, and the provider must see exactly what was bounds-checked.
@@ -641,7 +646,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             var entry = RequireEntry(request.Alias, request.InstanceId);
             RequireKeyMatchesAlgorithm(entry, spec);
 
@@ -675,7 +680,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         RequireDefinedKeyType(keyType, nameof(keyType));
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         // Scope entered before the generator runs, matching the request-based path — a
         // reentrant key generator is refused on both.
@@ -683,7 +688,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         var keyPair = _keyGenerator.Generate(keyType);
         lock (_backend.Gate)
         {
-            ObjectDisposedException.ThrowIf(_backend.Disposed, this);
+            ThrowIfDisposed();
             if (_backend.Keys.ContainsKey(KeyKey(alias)))
             {
                 // The freshly generated pair never escaped — destroy it rather than orphan it.
@@ -710,12 +715,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ArgumentNullException.ThrowIfNull(keyPair);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (_backend.Keys.ContainsKey(KeyKey(alias)))
                 throw new InvalidOperationException($"Key alias '{alias}' already exists.");
 
@@ -731,12 +736,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             return Task.FromResult(_backend.Keys.TryGetValue(KeyKey(alias), out var entry) ? entry.Info : null);
         }
     }
@@ -754,12 +759,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
@@ -776,12 +781,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (digest32.Length != 32)
             throw new ArgumentException($"Digest must be 32 bytes, got {digest32.Length}.", nameof(digest32));
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
             if (entry.KeyPair.KeyType != KeyType.Secp256k1)
@@ -799,12 +804,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
@@ -818,12 +823,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
                 throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
@@ -860,12 +865,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             IReadOnlyList<string> aliases = _backend.Keys.Keys
                 .Where(key => string.Equals(key.Namespace, _namespaceId.Value, StringComparison.Ordinal))
                 .Select(key => key.Alias)
@@ -884,12 +889,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfBackendDisposedOrCancelled(ct);
+        ThrowIfDisposedOrCancelled(ct);
 
         using var operation = OperationScope.Enter();
         lock (_backend.Gate)
         {
-            ThrowIfBackendDisposedOrCancelled(ct);
+            ThrowIfDisposedOrCancelled(ct);
             if (!_backend.Keys.Remove(KeyKey(alias), out var entry))
                 return Task.FromResult(false);
 
@@ -1069,15 +1074,27 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     }
 
     /// <summary>
-    /// Reports a disposed backend before the caller's cancellation, as the mutation paths do.
-    /// Called before the lock and again once the lock is held, so a token cancelled while the
-    /// call waited for the lock is honored.
+    /// Reports a disposed store, then a disposed backend, the same order every entry point uses.
+    /// Every path that takes the backend lock calls this first thing under it, so a store or
+    /// backend disposed while the call waited for the lock is reported before anything is read
+    /// or changed. On the mutation paths that is also before the replay lookup.
     /// </summary>
-    private void ThrowIfBackendDisposedOrCancelled(CancellationToken ct)
+    private void ThrowIfDisposed()
     {
-        // Disposed is written under the lock. Read without it, before the lock, this is only a
-        // fast path; the call made while holding the lock is the authoritative one.
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        // The backend's flag is written under the lock. Read before the lock, this is only a fast
+        // path; the call made while holding the lock is the authoritative one.
         ObjectDisposedException.ThrowIf(_backend.Disposed, this);
+    }
+
+    /// <summary>
+    /// <see cref="ThrowIfDisposed"/>, then the caller's cancellation. Called before the lock and
+    /// again once the lock is held, so a token cancelled while the call waited for the lock is
+    /// honored, and disposal is still reported ahead of it.
+    /// </summary>
+    private void ThrowIfDisposedOrCancelled(CancellationToken ct)
+    {
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
     }
 

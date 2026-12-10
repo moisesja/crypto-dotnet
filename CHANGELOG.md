@@ -64,16 +64,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Earlier versions ignored the token and completed the signing or key agreement. The same fix
   applies to `GetInfoAsync(alias, instanceId)`, to every inherited `IKeyStore` member of that
   store, and to every member of `InMemoryKeyStore`. `KeyStoreSigner` passes its token to the
-  store, so it gets the fix too. `CapableInMemoryKeyStore` checks the token again once it holds
-  its backend lock, so a token cancelled while a call waited for the lock is also honored. The
-  exception is the legacy `GenerateAsync(alias, keyType)`, which generates the key before it
-  takes the lock and so checks the token only before generating. The
-  store's own argument, disposal, capability and input-bound checks still run first, so an
-  invalid request still reports its own fault. A provider call that has started is not
-  interrupted. Cleanup code that passes an already-cancelled token now gets the cancellation
-  instead of the cleanup. For example, `DeleteAsync(alias, requestAborted)` in a `finally` block
-  no longer deletes and wipes the key. Pass `CancellationToken.None` to cleanup that must run.
-  (#48)
+  store, so it gets the fix too. `KeyPairSigner.SignAsync` and `SignDigestAsync` also honor an
+  already-cancelled token, after their disposal and argument checks and before signing.
+  `CapableInMemoryKeyStore` checks the token again once it holds its backend lock, so a token
+  cancelled while a call waited for the lock is also honored. The exception is the legacy
+  `GenerateAsync(alias, keyType)`, which generates the key before it takes the lock and so checks
+  the token only before generating. The store's own argument, disposal, capability and
+  input-bound checks still run first, so an invalid request still reports its own fault. A
+  provider call that has started is not interrupted. Cleanup code that passes an
+  already-cancelled token now gets the cancellation instead of the cleanup. For example,
+  `DeleteAsync(alias, requestAborted)` in a `finally` block no longer deletes and wipes the key.
+  Pass `CancellationToken.None` to cleanup that must run. (#48)
+- `CapableInMemoryKeyStore` now reports a store disposed while a call waited for its backend
+  lock. Before, such a call went ahead once it got the lock, and a signature, a stored key or an
+  executed mutation could come back from a store that `Dispose` had already returned on. Every
+  path that takes the lock, the request-based mutations included, now checks store disposal and
+  then backend disposal first thing under it, ahead of the token. On the mutations this comes
+  before the replay lookup, so the refused call leaves no key, receipt or consumed import
+  material behind. (#48)
 
 ## [1.9.1] - 2026-12-03
 

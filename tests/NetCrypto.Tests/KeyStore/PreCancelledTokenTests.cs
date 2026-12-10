@@ -721,36 +721,97 @@ public class PreCancelledTokenTests
         crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
     }
 
-    // ------------------------------------------------------------ the backend disposed while waiting for the lock
+    // ------------------------------------------------------------ disposed while waiting for the lock
+
+    /// <summary>Every member that takes the backend lock, the request-based mutations included.</summary>
+    private static readonly string[] InLockMembers =
+    [
+        SignRequest, AgreeRequest, GetInfoByInstance, GetMutationOutcome,
+        GenerateRequest, ImportRequest, DeleteRequest,
+        nameof(IKeyStore.GenerateAsync), nameof(IKeyStore.ImportAsync), nameof(IKeyStore.GetInfoAsync),
+        nameof(IKeyStore.SignAsync), nameof(IKeyStore.SignDigestAsync), nameof(IKeyStore.CreateSignerAsync),
+        nameof(IKeyStore.DeriveSharedSecretAsync), nameof(IKeyStore.ListAsync), nameof(IKeyStore.DeleteAsync),
+    ];
+
+    private static readonly string[] Disposals = ["store", "backend"];
+
+    public static TheoryData<string, string> InLockDisposalCases()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var disposed in Disposals)
+        {
+            foreach (var member in InLockMembers)
+                data.Add(disposed, member);
+        }
+
+        return data;
+    }
+
+    public static TheoryData<string> DisposalKinds() => new(Disposals);
 
     [Theory]
-    [MemberData(nameof(LockWaitCases))]
-    public async Task BackendDisposedWhileWaitingForTheLock_ReportsDisposal(string member)
+    [MemberData(nameof(InLockDisposalCases))]
+    public async Task DisposedWhileWaitingForTheLock_ReportsDisposalAheadOfCancellation_AndHasNoEffect(
+        string disposed, string member)
     {
         using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
         using var seeded = await SeedLegacyKeysAsync(fixture.Store);
         var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        using var cts = new CancellationTokenSource();
 
-        // The waiter's token stays live, and the backend is still up when the waiter passes its
-        // check before the lock. The holder disposes the backend while the waiter is blocked, so
-        // only the check made under the lock can see it. Without that check a legacy import would
-        // hand the caller's key pair to a backend whose Dispose has already run, and it would
-        // never be wiped.
+        // The waiter passes its checks before the lock with a live token, store and backend.
+        // While it is blocked on the lock, the test cancels its token and the holder, still
+        // holding the lock, disposes the store (over a shared backend, so the backend lives on)
+        // or the backend. Only the checks made under the lock see either event, and disposal must
+        // win over the cancellation. Without the backend check, a legacy import would hand the
+        // caller's key pair to a backend whose Dispose has already run, and it would never be
+        // wiped.
         var waiterFault = RunAgainstAHeldLock(
             fixture.Capable, fixture.Crypto, holder,
-            () => Call(fixture.Store, member, seeded, CancellationToken.None),
-            onWaiterBlocked: () => { },
-            holderBeforeReturning: fixture.Backend.Dispose);
+            () => Call(fixture.Store, member, seeded, cts.Token),
+            onWaiterBlocked: cts.Cancel,
+            holderBeforeReturning: disposed == "store" ? fixture.DisposeStore : fixture.Backend.Dispose);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
-            "a backend disposed before the store read the key is reported, not worked around");
+            $"a {disposed} disposed while the call waited is reported ahead of the cancellation");
         fixture.Crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
         fixture.Crypto.AgreeCalls.Should().Be(0, "the waiter did not reach the agreement provider");
+        seeded.ImportMaterial.IsConsumed.Should().BeFalse("transferred material that never reached acceptance stays the caller's");
+        seeded.ImportMaterial.ReadCount.Should().Be(0, "a refused import never reads the material");
+        var signature = seeded.ImportPair.WithPrivateKey(
+            privateKey => CapableStoreTestSupport.CryptoProvider.Sign(KeyType.Ed25519, privateKey, Payload));
+        CapableStoreTestSupport.CryptoProvider
+            .Verify(KeyType.Ed25519, seeded.ImportPair.PublicKey, Payload, signature)
+            .Should().BeTrue("the key pair offered to a refused legacy import is still the caller's and still usable");
+
+        if (disposed == "backend")
+        {
+            // Dispose emptied the backend's maps under the lock; nothing the waiter did may have
+            // written to them since.
+            fixture.Backend.Keys.Should().BeEmpty("nothing is stored in a backend after its Dispose has run");
+            fixture.Backend.Ledger.Should().BeEmpty("nothing is recorded in a backend after its Dispose has run");
+        }
+        else
+        {
+            // The backend is alive: read it through a second store in the same namespace.
+            using var observer = new CapableInMemoryKeyStore(
+                fixture.Backend, new KeyStoreNamespaceId("ns"),
+                CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+            (await observer.ListAsync()).Should().BeEquivalentTo(
+                new[] { "ed", "k1", "x", "holder" }, "the refused call neither stored nor deleted a key");
+            (await observer.GetMutationOutcomeAsync(KeyMutationKind.Generate, seeded.GenerateOperationId))
+                .Should().BeNull("a refused generate leaves no receipt");
+            (await observer.GetMutationOutcomeAsync(KeyMutationKind.Import, seeded.ImportOperationId))
+                .Should().BeNull("a refused import leaves no receipt");
+            (await observer.GetMutationOutcomeAsync(KeyMutationKind.Delete, seeded.DeleteOperationId))
+                .Should().BeNull("a refused delete leaves no receipt");
+        }
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "NativeFFI")]
-    public async Task SignBbsAsync_BackendDisposedWhileWaitingForTheLock_ReportsDisposal()
+    [MemberData(nameof(DisposalKinds))]
+    public async Task SignBbsAsync_DisposedWhileWaitingForTheLock_ReportsDisposalAheadOfCancellation(string disposed)
     {
         var crypto = new HostileCryptoProvider();
         var bbs = new HostileBbsProvider();
@@ -758,18 +819,66 @@ public class PreCancelledTokenTests
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto, bbs);
         var holder = await store.SeedAsync("holder", KeyType.P256);
         var (alias, instanceId) = await store.SeedAsync("bbs", KeyType.Bls12381G2);
+        using var cts = new CancellationTokenSource();
 
         var waiterFault = RunAgainstAHeldLock(
             store, crypto, holder,
             () => store.SignBbsAsync(
                 new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
-                    ["message"u8.ToArray()], "header"u8.ToArray()), CancellationToken.None),
-            onWaiterBlocked: () => { },
-            holderBeforeReturning: backend.Dispose);
+                    ["message"u8.ToArray()], "header"u8.ToArray()), cts.Token),
+            onWaiterBlocked: cts.Cancel,
+            holderBeforeReturning: disposed == "store" ? store.Dispose : backend.Dispose);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
-            "a backend disposed before the store read the key is reported, not worked around");
+            $"a {disposed} disposed while the call waited is reported ahead of the cancellation");
         bbs.SignCalls.Should().Be(0, "the waiter did not reach the BBS provider");
+    }
+
+    // ------------------------------------------------------------ cancelled while waiting, for an alias that does not exist
+
+    public static TheoryData<string> KeyLookupCases() => new(
+        SignRequest, AgreeRequest, GetInfoByInstance,
+        nameof(IKeyStore.GetInfoAsync), nameof(IKeyStore.SignAsync), nameof(IKeyStore.SignDigestAsync),
+        nameof(IKeyStore.CreateSignerAsync), nameof(IKeyStore.DeriveSharedSecretAsync), nameof(IKeyStore.DeleteAsync));
+
+    [Theory]
+    [MemberData(nameof(KeyLookupCases))]
+    public async Task CancelledWhileWaitingForTheLock_UnknownAlias_ReportsCancellation_NotAMissingKey(string member)
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
+        using var missing = Seeded.Missing(peer.PublicKey);
+        using var cts = new CancellationTokenSource();
+
+        var waiterFault = CallWhileAnotherCallHoldsTheLock(
+            fixture.Capable, fixture.Crypto, holder, ct => Call(fixture.Store, member, missing, ct), cts);
+
+        // The token is re-checked under the lock before the alias is looked up, so the caller
+        // learns about its own cancellation, not about a missing key (or a null or false result).
+        waiterFault.Should().BeOfType<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cts.Token, "the waiter's own token was cancelled while it waited");
+    }
+
+    [Fact]
+    [Trait("Category", "NativeFFI")]
+    public async Task SignBbsAsync_CancelledWhileWaitingForTheLock_UnknownAlias_ReportsCancellation_NotAMissingKey()
+    {
+        var crypto = new HostileCryptoProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto, new HostileBbsProvider());
+        var holder = await store.SeedAsync("holder", KeyType.P256);
+        using var cts = new CancellationTokenSource();
+
+        var waiterFault = CallWhileAnotherCallHoldsTheLock(
+            store, crypto, holder,
+            ct => store.SignBbsAsync(
+                new KeyBbsSignRequest("missing", NewInstanceId(), KeyStoreAlgorithms.BbsBls12381Sha256,
+                    ["message"u8.ToArray()], "header"u8.ToArray()), ct),
+            cts);
+
+        waiterFault.Should().BeOfType<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cts.Token, "the waiter's own token was cancelled while it waited");
     }
 
     // ------------------------------------------------------------ an already-cancelled call does not queue for the lock
@@ -828,6 +937,134 @@ public class PreCancelledTokenTests
         waiterFault.Should().BeOfType<OperationCanceledException>()
             .Which.CancellationToken.Should().Be(cts.Token, "the waiter's own token was already cancelled");
         bbs.SignCalls.Should().Be(0, "the cancelled call did not reach the BBS provider");
+    }
+
+    // ------------------------------------------------------------ KeyPairSigner
+
+    [Fact]
+    public async Task KeyPairSigner_SignAsync_PreCancelled_ThrowsBeforeTheProvider()
+    {
+        var crypto = new HostileCryptoProvider();
+        using var signer = new KeyPairSigner(CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519), crypto);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await ShouldBeCancelledBy(() => signer.SignAsync(Payload, cts.Token), cts.Token);
+        crypto.SignCalls.Should().Be(0, "a token cancelled before the call stops it before the provider");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignDigestAsync_PreCancelled_Throws()
+    {
+        using var signer = new KeyPairSigner(
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), CapableStoreTestSupport.CryptoProvider);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await ShouldBeCancelledBy(() => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token), cts.Token);
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignAsync_DisposedSigner_PreCancelled_ReportsDisposal()
+    {
+        var signer = new KeyPairSigner(
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), CapableStoreTestSupport.CryptoProvider);
+        signer.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignAsync(Payload, cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>("the signer's disposal is reported before the cancellation");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignDigestAsync_DisposedSigner_PreCancelled_ReportsDisposal()
+    {
+        var signer = new KeyPairSigner(
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), CapableStoreTestSupport.CryptoProvider);
+        signer.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>("the signer's disposal is reported before the cancellation");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignDigestAsync_ShortDigest_PreCancelled_ReportsTheDigest()
+    {
+        using var signer = new KeyPairSigner(
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), CapableStoreTestSupport.CryptoProvider);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignDigestAsync(new byte[31], cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("digest32");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignDigestAsync_NotSecp256k1_PreCancelled_ReportsUnsupported()
+    {
+        using var signer = new KeyPairSigner(
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519), CapableStoreTestSupport.CryptoProvider);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token);
+
+        await act.Should().ThrowExactlyAsync<NotSupportedException>(
+            "a key that cannot do recoverable signing is reported before the cancellation");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_SignAsync_CancelledWhileTheProviderRuns_StillReturnsTheSignature()
+    {
+        using var cts = new CancellationTokenSource();
+        var crypto = new HostileCryptoProvider { ObserveKey = _ => cts.Cancel() };
+        using var signer = new KeyPairSigner(CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519), crypto);
+
+        var signature = await signer.SignAsync(Payload, cts.Token);
+
+        cts.IsCancellationRequested.Should().BeTrue("the provider cancelled the token while it held the call");
+        CapableStoreTestSupport.CryptoProvider
+            .Verify(KeyType.Ed25519, signer.PublicKey.Span, Payload, signature)
+            .Should().BeTrue("a signing call that has started is not interrupted");
+    }
+
+    // KeyStoreSigner adds no token check of its own: it hands the token to its store, so the
+    // store's order applies and the store's disposal is reported before the cancellation.
+
+    [Fact]
+    public async Task KeyStoreSigner_SignAsync_OverADisposedStore_PreCancelled_ReportsTheStoresDisposal()
+    {
+        var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        await store.GenerateAsync("k", KeyType.Secp256k1);
+        var signer = await store.CreateSignerAsync("k");
+        store.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignAsync(Payload, cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>("the store reports its disposal before the cancellation");
+    }
+
+    [Fact]
+    public async Task KeyStoreSigner_SignDigestAsync_OverADisposedStore_PreCancelled_ReportsTheStoresDisposal()
+    {
+        var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        await store.GenerateAsync("k", KeyType.Secp256k1);
+        var signer = (IRecoverableDigestSigner)await store.CreateSignerAsync("k");
+        store.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>("the store reports its disposal before the cancellation");
     }
 
     // ------------------------------------------------------------ KeyStoreSigner inherits it
@@ -895,6 +1132,9 @@ public class PreCancelledTokenTests
     private const string AgreeRequest = "DeriveSharedSecretAsync(KeyAgreementRequest)";
     private const string GetInfoByInstance = "GetInfoAsync(alias, instanceId)";
     private const string GetMutationOutcome = "GetMutationOutcomeAsync";
+    private const string GenerateRequest = "GenerateAsync(KeyGenerateRequest)";
+    private const string ImportRequest = "ImportAsync(KeyImportRequest)";
+    private const string DeleteRequest = "DeleteAsync(KeyDeleteRequest)";
 
     private static readonly string[] LegacyMembers =
     [
@@ -923,6 +1163,12 @@ public class PreCancelledTokenTests
             seeded.Ed25519.Alias, seeded.Ed25519.InstanceId!.Value, ct),
         GetMutationOutcome => ((CapableInMemoryKeyStore)store).GetMutationOutcomeAsync(
             KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId(), ct),
+        GenerateRequest => ((CapableInMemoryKeyStore)store).GenerateAsync(
+            new KeyGenerateRequest(seeded.GenerateOperationId, "generated-request", KeyType.Ed25519), ct),
+        ImportRequest => ((CapableInMemoryKeyStore)store).ImportAsync(
+            new KeyImportRequest(seeded.ImportOperationId, "imported-request", seeded.ImportMaterial), ct),
+        DeleteRequest => ((CapableInMemoryKeyStore)store).DeleteAsync(
+            new KeyDeleteRequest(seeded.DeleteOperationId, seeded.Ed25519.Alias, seeded.Ed25519.InstanceId!.Value), ct),
         nameof(IKeyStore.GenerateAsync) => store.GenerateAsync("generated", KeyType.Ed25519, ct),
         nameof(IKeyStore.ImportAsync) => store.ImportAsync("imported", seeded.ImportPair, ct),
         nameof(IKeyStore.GetInfoAsync) => store.GetInfoAsync(seeded.Ed25519.Alias, ct),
@@ -1194,7 +1440,47 @@ public class PreCancelledTokenTests
         /// <summary>The caller's key pair for an import; never seeded.</summary>
         internal KeyPair ImportPair { get; } = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
 
-        public void Dispose() => ImportPair.Dispose();
+        /// <summary>The caller's material for a request-based import; never seeded.</summary>
+        internal TransferableKeyMaterial ImportMaterial { get; } = NewMaterial();
+
+        /// <summary>The idempotency keys the request-based mutation cases use, so receipts can be checked.</summary>
+        internal KeyOperationId GenerateOperationId { get; } = CapableStoreTestSupport.NewOperationId();
+
+        internal KeyOperationId ImportOperationId { get; } = CapableStoreTestSupport.NewOperationId();
+
+        internal KeyOperationId DeleteOperationId { get; } = CapableStoreTestSupport.NewOperationId();
+
+        /// <summary>
+        /// Infos naming aliases and instances that no store holds, for the cases that must report
+        /// the cancellation before they look a key up.
+        /// </summary>
+        internal static Seeded Missing(byte[] peerPublicKey) => new()
+        {
+            Ed25519 = MissingInfo("missing-ed", KeyType.Ed25519),
+            Secp256k1 = MissingInfo("missing-k1", KeyType.Secp256k1),
+            X25519 = MissingInfo("missing-x", KeyType.X25519),
+            PeerPublicKey = peerPublicKey,
+        };
+
+        public void Dispose()
+        {
+            ImportPair.Dispose();
+            ImportMaterial.Dispose();
+        }
+
+        private static StoredKeyInfo MissingInfo(string alias, KeyType keyType) => new()
+        {
+            Alias = alias,
+            KeyType = keyType,
+            PublicKey = new byte[32],
+            InstanceId = NewInstanceId(),
+        };
+
+        private static TransferableKeyMaterial NewMaterial()
+        {
+            using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+            return TransferableKeyMaterial.FromKeyPair(pair);
+        }
     }
 
     /// <summary>Delegates to the real generator and counts <see cref="Generate"/> calls.</summary>
