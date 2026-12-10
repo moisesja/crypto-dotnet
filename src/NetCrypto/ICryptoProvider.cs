@@ -259,8 +259,9 @@ public interface IBbsCryptoProvider
     /// <exception cref="ArgumentException">
     /// <paramref name="publicKey"/> or <paramref name="signature"/> has the wrong length.
     /// <paramref name="messages"/> contains a <see langword="null"/> element. Either list reports
-    /// a negative count or exceeds the maximum supported encoded byte array length. An index
-    /// in <paramref name="revealedIndices"/> repeats or follows a greater index.
+    /// a negative count or exceeds the maximum supported encoded byte array length; an index list
+    /// that exceeds it is reported before any message is read. An index in
+    /// <paramref name="revealedIndices"/> repeats or follows a greater index.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// An index in <paramref name="revealedIndices"/> falls outside <paramref name="messages"/>.
@@ -319,7 +320,9 @@ public interface IBbsCryptoProvider
     /// <c>false</c>, without calling the native library, for a proof that covers more than
     /// <see cref="DefaultBbsCryptoProvider.MaxProofMessageCount"/> messages (4096 by default;
     /// issue #56). It also returns <c>false</c> for unequal revealed message and index counts
-    /// before encoding either list.
+    /// before encoding either list. An index list too long to encode is the exception, whatever
+    /// the counts: it throws the <see cref="ArgumentException"/> below, naming
+    /// <paramref name="revealedIndices"/>, at the index that crosses the limit.
     /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>

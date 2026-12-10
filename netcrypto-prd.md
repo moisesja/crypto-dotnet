@@ -310,11 +310,22 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   validation order for both proof operations.
 - [ ] **Representable BBS list encodings (issues #43 and #50).** The default provider bounds
   the encoded messages and indices by `Array.MaxLength`, including the count and length fields.
-  It rejects an oversized message list as it reads the first message that crosses that limit,
-  before allocating the encoded buffer. An oversized encoding throws `ArgumentException`
-  naming `revealedMessages` in `VerifyProof`, `messages` in the other operations, or
-  `revealedIndices` for the index encoding. The separate `MaxProofMessageCount` verification
-  limit still applies.
+  It rejects an oversized message or index list at the read of the first element that crosses
+  that limit. Nothing after that element is read, and no encoded buffer is allocated. Earlier
+  faults at that element keep their precedence: an exception from the caller's indexer, an
+  index out of range, and an index out of order are reported as before. The size is
+  checked last. An oversized encoding throws `ArgumentException` naming `revealedMessages` in
+  `VerifyProof`, `messages` in the other operations, or `revealedIndices` for the index list.
+  `DeriveProof` reports an oversized index list before reading any message. `VerifyProof`
+  reports it even when the counts differ, instead of returning `false`. With equal counts, the
+  message list is reported, because it is read first and is at least as long. Tests call
+  `Sign`, `Verify`, `DeriveProof` and `VerifyProof` and assert the exact exception type, the
+  public parameter, the read that crosses the limit, and acceptance of a list that ends exactly
+  at the limit. Message tests use the real limit, with one reused 1 MiB array. Index tests use
+  a lowered limit set through the test-only internal `MaxEncodedLength`, because at the real
+  limit an index list crosses only after a 2 GiB snapshot. A separate test pins the default to
+  `Array.MaxLength`. Each test fails when its guard is disconnected. The separate
+  `MaxProofMessageCount` verification limit still applies.
 - [ ] **Lists are read once.** `default(ArraySegment<T>)` is an empty list for `Sign`, `Verify`, `DeriveProof` and `VerifyProof`; a list reporting `Count == 0` is empty whatever its enumerator would yield, and its enumerator and elements are never read; a list whose `Count` changes between reads is read at its first answer; `DeriveProof` discloses the index it validated when the list would answer differently on a second read; a negative `Count` throws `ArgumentException` naming `messages`, `revealedMessages` or `revealedIndices` as the case may be. For **each of the six list parameters** the suite counts one read of `Count`, one indexed read per element and no enumeration, and a list that shrinks after its first read is used as first read (with eight messages, so a proof buffer sized from a second read would be too small). A list claiming `int.MaxValue` elements and delivering none surfaces its own exception after allocating less than 1 MiB, in all six positions. Each fails with the single read reverted.
 - [ ] **A bad element stops the read.** Over consistent 100,000-element lists, a null message
   at position *k* is rejected after exactly *k* + 1 element reads in `Sign`, `Verify`,

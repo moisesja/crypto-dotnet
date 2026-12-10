@@ -47,9 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- BBS operations reject message and disclosure-index encodings that exceed the managed
-  byte array limit with an `ArgumentException` naming the public argument.
-  `VerifyProof` names `revealedMessages` for a null element or oversized encoding. (#43, #50)
+- BBS operations reject message and disclosure-index lists whose encoding would exceed the
+  managed byte array limit. They throw `ArgumentException` naming the public argument at the
+  first element that crosses the limit, before the encoded buffer is allocated.
+  `VerifyProof` names `revealedMessages` for a null element or an oversized message list.
+  It now throws for an oversized `revealedIndices`. Previously, when the counts differed, it
+  read the whole list and returned `false`. (#43, #50)
 
 ## [1.9.1] - 2026-12-03
 

@@ -48,3 +48,8 @@ encoding sizes. This follow-up starts from `61723a5` in an isolated worktree.
 - [Issue #50](https://github.com/moisesja/crypto-dotnet/issues/50) now requires
   the public method's own parameter name. Derived proof-output sizing remains
   part of #50.
+- The [external review of PR #108](https://github.com/moisesja/crypto-dotnet/pull/108#pullrequestreview-6271192990)
+  found that no caller could reach the index size check in `EncodeIndices`. It also found
+  that the five committed tests could not detect wrong attribution. The scratch-only
+  public-call checks above are replaced by committed tests. See
+  [the PR #108 follow-up](todo20261209-pr108-review-fixes.md).

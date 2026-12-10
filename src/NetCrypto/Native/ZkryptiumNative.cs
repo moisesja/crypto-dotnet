@@ -91,13 +91,6 @@ internal static partial class ZkryptiumNative
 
     // --- Managed helpers for encoding/decoding ---
 
-    internal static int GetEncodedSize(long size, string paramName)
-    {
-        if (size > Array.MaxLength)
-            throw new ArgumentException("The encoded list exceeds the maximum supported byte array length.", paramName);
-        return (int)size;
-    }
-
     /// <summary>
     /// Encode an ordered list of messages into the flat wire format expected by the FFI layer.
     /// Layout: [u32 count][u32 len_0][bytes_0][u32 len_1][bytes_1]...
@@ -105,7 +98,8 @@ internal static partial class ZkryptiumNative
     /// </summary>
     internal static byte[] EncodeMessages(byte[][] messages, int encodedSize)
     {
-        // The provider validated the snapshot and its size together while reading the caller's list.
+        // The provider's reader checked each message and the encoded size, against its
+        // MaxEncodedLength, as it read the caller's list.
         var buf = new byte[encodedSize];
         var offset = 0;
 
@@ -128,9 +122,11 @@ internal static partial class ZkryptiumNative
     /// Layout: [u32 count][u32 idx_0][u32 idx_1]...
     /// All u32 values are little-endian.
     /// </summary>
-    internal static byte[] EncodeIndices(int[] indices, string paramName)
+    internal static byte[] EncodeIndices(int[] indices)
     {
-        var buf = new byte[GetEncodedSize(sizeof(uint) * (1L + indices.Length), paramName)];
+        // The provider's reader stopped the caller's list at the index whose encoding would pass
+        // its MaxEncodedLength, so this size is at most Array.MaxLength and the int does not wrap.
+        var buf = new byte[sizeof(uint) * (1 + indices.Length)];
         var offset = 0;
 
         BitConverter.TryWriteBytes(buf.AsSpan(offset), (uint)indices.Length);
