@@ -1229,14 +1229,18 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    delete paths of both reference stores, their cleanups, `InMemoryKeyStore.Dispose` and
    `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`, so an interrupt cannot skip their wipe
    either. `InMemoryKeyStore.Dispose` also wipes without taking any of its dictionary's internal
-   locks, since an interrupt could end a wait for one after the store was already marked disposed,
-   and its `GenerateAsync` wipes the generated pair whenever the call throws and the dictionary
-   does not hold that pair under the alias, an interrupted wait for those locks included. The cost: an interrupt
-   no longer frees a thread from these waits. A thread disposing a pair while another thread
-   holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's call into
-   its crypto provider), or a backend whose injected generator, provider or clock does not return,
-   waits for it even when interrupted. That includes a store's generate or import retiring a
-   pair its key generator returned and still holds.
+   locks, since an interrupt could end a wait for one after the store was already marked disposed.
+   It detaches the dictionary with an atomic swap and then wipes each pair, so the disposed store
+   keeps no reference to them, even while a signer it created keeps the store reachable. Its
+   `GenerateAsync` wipes the generated pair whenever the call throws and the dictionary does not
+   hold that pair under the alias, an interrupted wait for those locks included. The cost: an
+   interrupt no longer frees a thread from these waits. A thread disposing a pair while another
+   thread holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's
+   call into its crypto provider), or disposing a backend while another thread runs an operation
+   whose injected generator, provider or clock does not return, waits for it even when
+   interrupted. That includes a store's generate or import retiring a pair its key generator
+   returned and still holds. A backend disposed on the thread that runs the operation, by that
+   injected code itself, is disposed at once, inside the operation.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
@@ -1275,7 +1279,8 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   request-based delete interrupted while another thread holds the stored pair's lock wipes the
   pair and records the delete. The legacy `InMemoryKeyStore.Dispose` finishes, with every key
   wiped, while another thread holds every internal lock of its dictionary and an interrupt is
-  pending. Its `GenerateAsync`, interrupted while it waits for one of those locks before storing,
+  pending; afterwards none of its 64 pairs survives a full collection while a signer it created
+  is kept alive. Its `GenerateAsync`, interrupted while it waits for one of those locks before storing,
   wipes the pair it generated; interrupted while it waits for one after storing (to grow the
   table), it leaves the stored pair intact, and the key still signs. Each test fails with its fix
   reverted (issue #122).

@@ -59,10 +59,13 @@ public sealed class InMemoryKeyStoreBackend : IDisposable
     /// so it needs no wiping.
     /// </summary>
     /// <remarks>
-    /// Waits for an operation in progress on any store over this backend to finish first.
-    /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is
-    /// interrupted while it waits, this call still wipes every key and returns, and the interrupt
-    /// stays pending on the thread, as if it had arrived just after the call returned.
+    /// When another thread is running an operation on a store over this backend, this call waits
+    /// for that operation to finish first. <see cref="Thread.Interrupt"/> does not end that wait
+    /// or skip the wipe: if the thread is interrupted while it waits, this call still wipes every
+    /// key and returns, and the interrupt stays pending on the thread, as if it had arrived just
+    /// after the call returned. Called on the thread that is running such an operation, for
+    /// example by an injected key generator or time provider, it does not wait: it disposes the
+    /// backend inside that operation.
     /// </remarks>
     public void Dispose()
     {
