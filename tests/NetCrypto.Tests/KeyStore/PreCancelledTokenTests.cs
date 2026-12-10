@@ -645,6 +645,51 @@ public class PreCancelledTokenTests
     }
 
     [Fact]
+    public async Task Legacy_GenerateAsync_DuplicateAlias_WipesOnlyTheRefusedPair()
+    {
+        // The other way legacy generate can refuse a key it already made: the alias exists. The
+        // refused pair must be wiped, and the pair the store did keep must not be: a disposal
+        // that ran whether or not the pair was stored would wipe every generated key on insert.
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        var stored = await fixture.Store.GenerateAsync("k", KeyType.Ed25519);
+
+        var act = () => fixture.Store.GenerateAsync("k", KeyType.Ed25519);
+
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        var generated = fixture.Generator.LastGenerated!;
+        var borrow = () => generated.WithPrivateKey(privateKey => privateKey.Length);
+        borrow.Should().Throw<ObjectDisposedException>("the store wiped the key pair it generated but did not keep");
+        (await fixture.Store.ListAsync()).Should().BeEquivalentTo(new[] { "k" }, "the refused generate added nothing");
+        var signature = await fixture.Store.SignAsync("k", Payload);
+        CapableStoreTestSupport.CryptoProvider
+            .Verify(KeyType.Ed25519, stored.PublicKey, Payload, signature)
+            .Should().BeTrue("the key pair the store kept is still intact and still signs");
+    }
+
+    [Fact]
+    public async Task Legacy_GenerateAsync_InterruptedWhileWaitingForTheLock_WipesTheGeneratedPair()
+    {
+        // Any failure between generation and storage must wipe the pair, not only the ones the
+        // store raises itself. An interrupt delivered while the call is blocked on the lock
+        // surfaces as ThreadInterruptedException, which is not an InvalidOperationException.
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var generatedBefore = fixture.Generator.GenerateCalls;
+
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            () => fixture.Store.GenerateAsync("generated", KeyType.Ed25519, CancellationToken.None),
+            onWaiterBlocked: waiter => waiter.Interrupt());
+
+        waiterFault.Should().BeOfType<ThreadInterruptedException>("the interrupt reached the call while it waited for the lock");
+        fixture.Generator.GenerateCalls.Should().Be(generatedBefore + 1, "the waiter generated exactly one pair before it blocked");
+        var generated = fixture.Generator.LastGenerated!;
+        var borrow = () => generated.WithPrivateKey(privateKey => privateKey.Length);
+        borrow.Should().Throw<ObjectDisposedException>("the store wiped the key pair it generated but did not keep");
+        (await fixture.Store.ListAsync()).Should().BeEquivalentTo(new[] { "holder" }, "the interrupted generate added nothing");
+    }
+
+    [Fact]
     public async Task Legacy_GenerateAsync_UndefinedKeyType_PreCancelled_ReportsTheKeyType()
     {
         // Capable store only: InMemoryKeyStore does not validate the key type.
@@ -762,6 +807,7 @@ public class PreCancelledTokenTests
         using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
         using var seeded = await SeedLegacyKeysAsync(fixture.Store);
         var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var generatedBefore = fixture.Generator.GenerateCalls;
         using var cts = new CancellationTokenSource();
 
         // The waiter passes its checks before the lock with a live token, store and backend.
@@ -774,7 +820,7 @@ public class PreCancelledTokenTests
         var waiterFault = RunAgainstAHeldLock(
             fixture.Capable, fixture.Crypto, holder,
             () => Call(fixture.Store, member, seeded, cts.Token),
-            onWaiterBlocked: cts.Cancel,
+            onWaiterBlocked: _ => cts.Cancel(),
             holderBeforeReturning: disposed == "store" ? fixture.DisposeStore : fixture.Backend.Dispose);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
@@ -788,6 +834,19 @@ public class PreCancelledTokenTests
         CapableStoreTestSupport.CryptoProvider
             .Verify(KeyType.Ed25519, seeded.ImportPair.PublicKey, Payload, signature)
             .Should().BeTrue("the key pair offered to a refused legacy import is still the caller's and still usable");
+
+        if (member is nameof(IKeyStore.GenerateAsync) or GenerateExistingAlias)
+        {
+            // Legacy generate makes its key before it takes the lock, so the refused call was
+            // holding a freshly generated pair that never reached the backend. Nothing else will
+            // ever dispose that pair, so the store must have wiped it rather than abandon it.
+            fixture.Generator.GenerateCalls.Should().Be(
+                generatedBefore + 1, "the last pair handed out is the one the waiter generated");
+            var generated = fixture.Generator.LastGenerated!;
+            var borrow = () => generated.WithPrivateKey(privateKey => privateKey.Length);
+            borrow.Should().Throw<ObjectDisposedException>(
+                "the store wiped the key pair it generated but did not keep");
+        }
 
         if (disposed == "backend")
         {
@@ -831,7 +890,7 @@ public class PreCancelledTokenTests
             () => store.SignBbsAsync(
                 new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
                     ["message"u8.ToArray()], "header"u8.ToArray()), cts.Token),
-            onWaiterBlocked: cts.Cancel,
+            onWaiterBlocked: _ => cts.Cancel(),
             holderBeforeReturning: disposed == "store" ? store.Dispose : backend.Dispose);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
@@ -873,7 +932,7 @@ public class PreCancelledTokenTests
             conflicting
                 ? () => CallConflicting(fixture.Capable, member, seeded, cts.Token)
                 : () => Call(fixture.Store, member, seeded, cts.Token),
-            onWaiterBlocked: cts.Cancel,
+            onWaiterBlocked: _ => cts.Cancel(),
             holderBeforeReturning: fixture.DisposeStore);
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
@@ -919,7 +978,7 @@ public class PreCancelledTokenTests
             store, crypto, holder,
             () => store.SignAsync(
                 new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256P1363, Payload), CancellationToken.None),
-            onWaiterBlocked: () =>
+            onWaiterBlocked: _ =>
             {
                 disposer.Start();
                 WaitUntilBlocked(disposer).Should().BeTrue("Dispose must block on the lock the holder has, within 10 s");
@@ -1357,20 +1416,20 @@ public class PreCancelledTokenTests
         (string Alias, KeyInstanceId InstanceId) holder,
         Func<CancellationToken, Task> waiterCall,
         CancellationTokenSource cts)
-        => RunAgainstAHeldLock(store, crypto, holder, () => waiterCall(cts.Token), onWaiterBlocked: cts.Cancel);
+        => RunAgainstAHeldLock(store, crypto, holder, () => waiterCall(cts.Token), onWaiterBlocked: _ => cts.Cancel());
 
     /// <summary>
     /// The general form of <see cref="CallWhileAnotherCallHoldsTheLock"/>: once the waiter is
-    /// blocked on the lock, runs <paramref name="onWaiterBlocked"/> on the test thread, then
-    /// releases the holder, which runs <paramref name="holderBeforeReturning"/> on its own thread
-    /// while it still holds the lock.
+    /// blocked on the lock, runs <paramref name="onWaiterBlocked"/> on the test thread (it is
+    /// given the blocked waiter's thread), then releases the holder, which runs
+    /// <paramref name="holderBeforeReturning"/> on its own thread while it still holds the lock.
     /// </summary>
     private static Exception? RunAgainstAHeldLock(
         CapableInMemoryKeyStore store,
         HostileCryptoProvider crypto,
         (string Alias, KeyInstanceId InstanceId) holder,
         Func<Task> waiterCall,
-        Action onWaiterBlocked,
+        Action<Thread> onWaiterBlocked,
         Action? holderBeforeReturning = null)
     {
         var entered = new ManualResetEventSlim();
@@ -1425,7 +1484,7 @@ public class PreCancelledTokenTests
             WaitUntilBlocked(waiterThread)
                 .Should().BeTrue("the waiter must block on the store's lock within 10 s");
 
-            onWaiterBlocked();
+            onWaiterBlocked(waiterThread);
         }
         finally
         {
@@ -1652,10 +1711,16 @@ public class PreCancelledTokenTests
 
         internal int GenerateCalls { get; private set; }
 
+        /// <summary>
+        /// The pair most recently handed out, kept so a test can check that a store which refused
+        /// to keep it also wiped it.
+        /// </summary>
+        internal KeyPair? LastGenerated { get; private set; }
+
         public KeyPair Generate(KeyType keyType)
         {
             GenerateCalls++;
-            return _inner.Generate(keyType);
+            return LastGenerated = _inner.Generate(keyType);
         }
 
         public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)

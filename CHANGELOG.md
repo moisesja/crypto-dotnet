@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking change.** Members that used to ignore their cancellation token now throw
+  `OperationCanceledException` for a token that is already cancelled, instead of completing:
+  - every legacy `IKeyStore` member of `InMemoryKeyStore` and `CapableInMemoryKeyStore`;
+  - the signing, BBS, agreement and instance-checked `GetInfoAsync` members of
+    `CapableInMemoryKeyStore`;
+  - `KeyPairSigner`'s signing methods, and `KeyStoreSigner` through its store.
+
+  This follows from honoring the documented token (see Fixed). A replay of a request-based
+  mutation is still answered. Cleanup code is where it bites. For example, `DeleteAsync(alias, HttpContext.RequestAborted)` in a `finally` block no
+  longer deletes and wipes the key once the request has been aborted. Pass
+  `CancellationToken.None` in cleanup paths that must run. (#48)
 - **Breaking change.** BBS `DeriveProof` now requires strictly ascending
   `revealedIndices` and throws `ArgumentException` naming that parameter for
   descending or repeated indices. Earlier versions accepted descending indices
@@ -39,6 +50,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The legacy `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` no longer leaves a generated
+  private key unwiped in memory. Before, the call made the key first and then threw, leaving it
+  unwiped, in three cases:
+  - a backend that was already disposed when the call started;
+  - a backend disposed before the call got the backend lock;
+  - an exception such as an interrupted wait for the lock.
+
+  Now it refuses an already-disposed backend before generating anything. It also wipes the pair it
+  generated whenever it fails before storing it. A store disposed in that window, which this
+  release now reports, gets the same wipe. (#48)
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
@@ -88,10 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GenerateAsync(alias, keyType)`, which generates the key before it takes the lock and so checks
   the token only before generating. The store's own argument, disposal, capability and
   input-bound checks still run first, so an invalid request still reports its own fault. A
-  provider call that has started is not interrupted. Cleanup code that passes an
-  already-cancelled token now gets the cancellation instead of the cleanup. For example,
-  `DeleteAsync(alias, requestAborted)` in a `finally` block no longer deletes and wipes the key.
-  Pass `CancellationToken.None` to cleanup that must run. (#48)
+  provider call that has started is not interrupted. Cleanup code that passed an
+  already-cancelled token changes too; see the breaking change under Changed. (#48)
 - `CapableInMemoryKeyStore` now reports a store disposed while a call waited for its backend
   lock. Before, such a call went ahead once it got the lock, and a signature, a stored key or an
   executed mutation could come back from a store that `Dispose` had already returned on. Every

@@ -70,8 +70,8 @@ namespace NetCrypto;
 /// cancelled while it waited is honored. The exception is the legacy
 /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/>: it generates the key before
 /// it takes the lock, so it checks the token only before it generates, and under the lock it
-/// re-checks disposal only. A token found cancelled
-/// at either check throws <see cref="OperationCanceledException"/> and the call has no effect;
+/// re-checks disposal only. A token found cancelled at either check throws
+/// <see cref="OperationCanceledException"/> and the call has no effect;
 /// a <see cref="KeyPair"/> passed to the legacy import stays the caller's. The store's own
 /// checks take precedence, so an invalid request still reports its own fault with a cancelled
 /// token. A fault that only the stored key or the provider can reveal — an alias that holds no
@@ -84,6 +84,15 @@ namespace NetCrypto;
 /// under the lock, before the replay lookup, so a store or backend disposed while one waited is
 /// reported before any read or change. A transferred import's material is then left unread and
 /// still the caller's.
+/// </para>
+/// <para>
+/// <b>Keys the legacy generate does not keep.</b> The legacy
+/// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> generates its key pair before
+/// it takes the lock. The pair stays the method's to wipe until the backend stores it. Any
+/// failure between generation and storage disposes it, so its private key is wiped rather than
+/// abandoned. That covers a store or backend disposed in that window (for example while the call
+/// waits for the lock), an alias that already exists, and an exception such as an interrupted
+/// wait.
 /// </para>
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
@@ -712,20 +721,30 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // reentrant key generator is refused on both.
         using var operation = OperationScope.Enter();
         var keyPair = _keyGenerator.Generate(keyType);
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposed();
-            if (_backend.Keys.ContainsKey(KeyKey(alias)))
-            {
-                // The freshly generated pair never escaped — destroy it rather than orphan it.
-                keyPair.Dispose();
-                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
-            }
 
-            var instanceId = NewInstanceId();
-            var info = NewInfo(alias, keyPair, instanceId);
-            _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-            return Task.FromResult(info);
+        // The freshly generated pair has not escaped, so it is this method's to wipe until the
+        // backend stores it. Every failure before insertion destroys it rather than orphan it:
+        // a duplicate alias, and a store or backend disposed while the call waited for the lock.
+        var stored = false;
+        try
+        {
+            lock (_backend.Gate)
+            {
+                ThrowIfDisposed();
+                if (_backend.Keys.ContainsKey(KeyKey(alias)))
+                    throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+
+                var instanceId = NewInstanceId();
+                var info = NewInfo(alias, keyPair, instanceId);
+                _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
+                stored = true;
+                return Task.FromResult(info);
+            }
+        }
+        finally
+        {
+            if (!stored)
+                keyPair?.Dispose();
         }
     }
 
@@ -1186,8 +1205,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // The backend's flag is written under the lock. Read before the lock, this is only a fast
-        // path; the call made while holding the lock is the authoritative one.
+        // The backend's flag is written under the lock and is volatile. Read before the lock, it
+        // makes a disposed backend fail fast and decides that an already-cancelled call reports
+        // disposal. Read under the lock, it decides for a call that waited.
         ObjectDisposedException.ThrowIf(_backend.Disposed, this);
     }
 
