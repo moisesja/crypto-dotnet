@@ -31,17 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - NetCrypto now depends directly on `Microsoft.Bcl.Cryptography` 10.0.16, so the package
   requires `>= 10.0.16`. Advisory [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
-  (CVE-2026-128145, high, denial of service) covers 10.0.0 through 10.0.15.
+  (CVE-2026-128145, high, denial of service) covers 10.0.0 through 10.0.15 and 11.0.0.
   `Microsoft.IdentityModel.Tokens` 8.19.1 asks only for `>= 10.0.2`, as does 8.25.0, the latest
   release. NuGet therefore resolved 10.0.2 for NetCrypto and for its consumers, and NuGet
   audit failed the warnings-as-errors build.
   The floor clears the audit but changes no code that runs. Neither NetCrypto nor
   `Microsoft.IdentityModel.Tokens` references that assembly on `net10.0`, and its `net10.0`
-  method bodies are identical in 10.0.2 and 10.0.16. The code the advisory fixes runs from the
-  .NET 10 shared framework, which the same advisory covers. Framework-dependent applications
-  must run on .NET runtime 10.0.16 or later. Self-contained applications must be republished
-  with an SDK that bundles runtime 10.0.16 (SDK 10.0.405 or 10.0.116); NuGet audit does not
-  check the runtime pack. (#119)
+  method bodies are identical in 10.0.2 and 10.0.16. Framework-dependent applications need
+  a patched runtime on the host (10.0.16 or later in .NET 10, 11.0.1 or later in .NET 11).
+  For self-contained applications, update any `RuntimeFrameworkVersion` pin, republish with
+  the patched runtime for the target platform, and redeploy. For a standard self-contained
+  publish, verify the `Microsoft.NETCore.App` version under `runtimeOptions.includedFrameworks`
+  in the application's published `.runtimeconfig.json`. (#119)
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
