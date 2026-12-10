@@ -724,7 +724,7 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   or import of an alias that already exists reports the disposal, not the duplicate alias. A
   legacy generate that does not store its key has wiped the pair it generated: a generator that
   keeps the pair sees `WithPrivateKey` throw `ObjectDisposedException`. That holds whether the
-  generate was refused for a disposed store, a disposed backend, a duplicate alias or an
+  generate failed because of a disposed store, a disposed backend, a duplicate alias or an
   interrupted wait. The pair it did store still signs. A
   store that owns its backend is marked disposed before its `Dispose` waits for the lock to
   dispose that backend. So a call waiting for the lock reports the disposal whichever of the two
@@ -1489,6 +1489,12 @@ Definition of done = every checkbox in this document checked, plus: README writt
 For `1.10.0`, the maintainer approved the breaking BBS derivation change as a
 one-release exception to align proof derivation with the strictly ascending
 disclosure indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
+
+The maintainer also chose to label one consequence of honoring the documented cancellation
+token a breaking change in `1.10.0`. A call that passes an already-cancelled token to a
+reference key store or to `KeyPairSigner` now throws `OperationCanceledException` instead of
+completing. Cleanup code such as `DeleteAsync` in a `finally` block is where this shows.
+([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
 ---
 

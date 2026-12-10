@@ -37,12 +37,14 @@ public sealed class InMemoryKeyStoreBackend : IDisposable
     internal readonly Dictionary<(string Namespace, string Alias), StoredEntry> Keys = new();
     internal readonly Dictionary<(string Namespace, KeyMutationKind Kind, string OperationId), LedgerEntry> Ledger = new();
 
-    // Written under Gate, but also read without it. A store checks it before taking the lock, so
-    // that a disposed backend fails fast and so that an already-cancelled call reports disposal,
-    // not cancellation. For that call the unlocked read alone decides which it reports, so it
-    // must see a completed Dispose; volatile gives it the same cross-thread publication as the
-    // store's own disposed flag. Disposal while a call waits for the lock is decided again under
-    // Gate.
+    // Written under Gate, but also read without it. Most store members check it before taking the
+    // lock (the request-based mutations check only the store's own flag there). That makes a
+    // disposed backend fail fast and an already-cancelled call report disposal rather than
+    // cancellation; for that call the unlocked read alone decides which it reports. Volatile keeps
+    // that read from being cached or reordered, as for the store's own disposed flag. It does not
+    // make a racing Dispose visible sooner: a caller that saw Dispose complete learned it through
+    // synchronization that already publishes the write. Disposal while a call waits for the lock
+    // is decided again under Gate.
     internal volatile bool Disposed;
 
     /// <summary>Creates an empty backend.</summary>
