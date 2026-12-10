@@ -453,6 +453,9 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
     [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
+    [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
+    [InlineData(InvalidGeneratorOutput.OversizedPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPublic)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output)
     {
         var generator = new InvalidOutputGenerator(output);
@@ -472,8 +475,10 @@ public class CapableKeyStoreHardeningTests
         thrown.InnerException.Should().BeAssignableTo<Exception>();
         (await store.ListAsync()).Should().BeEmpty();
 
-        // Issue #39: the store copies the generator's pair, wipes the generator's instance, and
-        // validates the copy, so a rejected pair leaves no unwiped key behind on either side.
+        // Issue #39: the store checks the generator's pair's type and both lengths, against the
+        // algorithm table, before it allocates anything. A pair of the right shape is copied, the
+        // generator's instance is wiped, and the copy is validated. A rejected pair leaves no
+        // unwiped key behind on either side.
         if (output == InvalidGeneratorOutput.Null)
         {
             thrown.InnerException.Should().BeOfType<InvalidOperationException>()
@@ -489,16 +494,15 @@ public class CapableKeyStoreHardeningTests
         }
         else
         {
+            // PR #121 review P2-2: a pair of the wrong type or the wrong shape is refused before
+            // the store allocates its own pinned copy, so a generator's output cannot choose the
+            // size of that allocation. The type check alone refuses valid Ed25519 bytes under an
+            // X25519 label.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>();
             if (output == InvalidGeneratorOutput.MislabelledSameBytes)
-            {
-                // Valid Ed25519 bytes under an X25519 label: only the key-type check refuses it.
-                thrown.InnerException.Should().BeOfType<InvalidOperationException>()
-                    .Which.Message.Should().Contain("returned X25519");
-            }
-
+                thrown.InnerException!.Message.Should().Contain("returned X25519");
             CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
-            copies.Copies.Should().ContainSingle("the store made its own copy before it refused the pair");
-            CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
+            copies.Copies.Should().BeEmpty("a pair of the wrong type or shape is refused before any copy is allocated");
         }
     }
 
@@ -508,12 +512,19 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.Disposed)]
     [InlineData(InvalidGeneratorOutput.MalformedSameType)]
     [InlineData(InvalidGeneratorOutput.MislabelledSameBytes)]
+    [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
+    [InlineData(InvalidGeneratorOutput.OversizedPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPublic)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnImport(InvalidGeneratorOutput output)
     {
+        var generator = new InvalidOutputGenerator(output);
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), new InvalidOutputGenerator(output),
-            CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
         using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         var material = TransferableKeyMaterial.FromKeyPair(pair);
 
@@ -528,6 +539,15 @@ public class CapableKeyStoreHardeningTests
             // Issue #39, round 4 R4-2: only the key-type check refuses a mislabelled pair.
             thrown.InnerException.Should().BeOfType<InvalidOperationException>()
                 .Which.Message.Should().Contain("returned X25519");
+        }
+
+        if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
+            or InvalidGeneratorOutput.ShortPublic)
+        {
+            // PR #121 review P2-2: refused before the store allocates a copy.
+            thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+            copies.Copies.Should().BeEmpty("a pair of the wrong shape is refused before any copy is allocated");
         }
 
         material.IsConsumed.Should().BeTrue();
@@ -838,6 +858,15 @@ public class CapableKeyStoreHardeningTests
 
         /// <summary>Well-formed Ed25519 key bytes under an X25519 label.</summary>
         MislabelledSameBytes,
+
+        /// <summary>An Ed25519 pair whose private field holds a 1 MiB blob.</summary>
+        OversizedPrivate,
+
+        /// <summary>An Ed25519 pair whose public field holds a 1 MiB blob.</summary>
+        OversizedPublic,
+
+        /// <summary>An Ed25519 pair whose public key is one byte short.</summary>
+        ShortPublic,
     }
 
     private sealed class InvalidOutputGenerator(InvalidGeneratorOutput output) : IKeyGenerator
@@ -869,6 +898,31 @@ public class CapableKeyStoreHardeningTests
                     PublicKey = new byte[32],
                     PrivateKey = [0x01],
                 };
+
+            if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
+                or InvalidGeneratorOutput.ShortPublic)
+            {
+                using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+                var blob = new byte[1024 * 1024];
+                RandomNumberGenerator.Fill(blob);
+                var privateHalf = output == InvalidGeneratorOutput.OversizedPrivate
+                    ? blob
+                    : ed25519.WithPrivateKey(privateKey => privateKey.ToArray());
+                var publicHalf = output switch
+                {
+                    InvalidGeneratorOutput.OversizedPublic => blob,
+                    InvalidGeneratorOutput.ShortPublic => ed25519.PublicKey[..31],
+                    _ => ed25519.PublicKey,
+                };
+                try
+                {
+                    return new KeyPair { KeyType = KeyType.Ed25519, PublicKey = publicHalf, PrivateKey = privateHalf };
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(privateHalf);
+                }
+            }
 
             if (output == InvalidGeneratorOutput.MislabelledSameBytes)
             {

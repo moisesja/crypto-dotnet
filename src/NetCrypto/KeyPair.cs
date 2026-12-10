@@ -140,6 +140,23 @@ public sealed class KeyPair : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lends the key type and both halves, as read-only spans over the backing buffers, in one
+    /// borrow under this pair's lock, without copying either. Internal and observe-only: the
+    /// callback must not write through the spans or let them escape, the same rules as
+    /// <see cref="WithPrivateKey{T}"/>. It lets a caller check the lengths of key material it does
+    /// not trust before it allocates anything sized by them.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The key pair has been disposed.</exception>
+    internal T WithKeyMaterial<T>(KeyMaterialReader<T> read)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return read(KeyType, _publicKey, _privateKey);
+        }
+    }
+
     // Provider callbacks receive an isolated span. Only the algorithm determines its size,
     // including when this pair was stored through an unvalidated legacy import.
     internal byte[] WithProviderKey(KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use)

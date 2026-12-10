@@ -171,6 +171,89 @@ public class GeneratorOwnershipTests
             .Should().BeTrue("the stored key signs under the public key it advertises");
     }
 
+    [Theory]
+    [MemberData(nameof(AllPaths))]
+    public async Task AnInterruptWhileRetiringTheGeneratorsInstance_StillWipesTheStoresCopy(Path path)
+    {
+        // PR #121 review P2-1. The generator keeps its instance and, from another thread, holds
+        // that instance's lock once the store has copied it. Retiring the instance (Dispose) then
+        // has to wait for that lock, and the store's thread is interrupted while it waits. The
+        // copy must still be under cleanup ownership at that point and be wiped; a copy already
+        // handed out of the cleanup scope would be orphaned, never stored and never wiped.
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var generator = new ScriptedKeyGenerator();
+        var copies = new CopyRecorder();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var hookDone = new ManualResetEventSlim();
+        Exception? holderFault = null;
+        Thread? holder = null;
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy =>
+            {
+                copies.Record(copy);
+                var kept = generator.Returned.Single();
+                holder = new Thread(() =>
+                {
+                    try
+                    {
+                        kept.WithPrivateKey(_ =>
+                        {
+                            held.Set();
+                            release.Wait(TimeSpan.FromSeconds(30));
+                            return 0;
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        holderFault = ex;
+                    }
+                }) { IsBackground = true };
+                holder.Start();
+                held.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the generator must take its instance's lock");
+                hookDone.Set();
+            },
+        };
+
+        Exception? storeFault = null;
+        var storeThread = new Thread(() =>
+        {
+            try
+            {
+                Through(store, path, "k", source).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                storeFault = ex;
+            }
+        }) { IsBackground = true };
+
+        try
+        {
+            storeThread.Start();
+            hookDone.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the store must make its copy within 10 s");
+            WaitUntilBlocked(storeThread).Should().BeTrue("the store must block retiring the generator's instance");
+            storeThread.Interrupt();
+            storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the interrupted call must finish");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        holderFault.Should().BeNull();
+        storeFault.Should().NotBeNull("the call was interrupted before it could commit");
+        storeFault!.ToString().Should().Contain(nameof(ThreadInterruptedException), "the interrupt is what stopped the call");
+        backend.Keys.Should().BeEmpty("the interrupted call stored nothing");
+        copies.Copies.Should().ContainSingle();
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the interrupted call did not store is wiped");
+        generator.Returned.Single().Dispose();
+    }
+
     [Fact]
     public async Task RequestImport_WhoseTransferredPublicKeyDoesNotMatch_WipesTheStoresCopy()
     {
@@ -274,6 +357,22 @@ public class GeneratorOwnershipTests
     }
 
     // ---------------------------------------------------------- helpers
+
+    /// <summary>Whether <paramref name="thread"/> is seen blocked for five polls in a row (about 50 ms).</summary>
+    private static bool WaitUntilBlocked(Thread thread)
+    {
+        var deadline = Environment.TickCount64 + 10_000;
+        var consecutive = 0;
+        while (Environment.TickCount64 < deadline)
+        {
+            consecutive = (thread.ThreadState & ThreadState.WaitSleepJoin) != 0 ? consecutive + 1 : 0;
+            if (consecutive >= 5)
+                return true;
+            Thread.Sleep(10);
+        }
+
+        return false;
+    }
 
     private static CapableInMemoryKeyStore NewStore(
         InMemoryKeyStoreBackend backend, IKeyGenerator generator, TimeProvider? clock = null, CopyRecorder? copies = null) =>
