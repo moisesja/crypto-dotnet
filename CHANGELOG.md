@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
+- The native lockfile moves `serde`, `serde_core` and `serde_derive` from 1.0.229, which
+  crates.io yanked, to 1.0.230, so that audit passes with warnings denied. No other
+  locked crate changes. (#108)
 - secp256k1 key generation, restoration and ordinary signing now dispose the temporary
   backend key on exit, clearing the scalar it owns. Recoverable signing already uses this
   cleanup. With the pinned NBitcoin.Secp256k1 4.0.0, every successful ordinary or recoverable
