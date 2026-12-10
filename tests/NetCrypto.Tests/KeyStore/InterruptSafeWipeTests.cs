@@ -474,30 +474,37 @@ public class InterruptSafeWipeTests
         // PR #124 review P2-1. A signer the store created references the store, so a signer that
         // outlives the store keeps the store reachable. Dispose must release the store's
         // references to its key pairs, not only wipe them; the first #122 revision left every
-        // entry in the dictionary, and 64 of 64 pairs survived a full collection.
+        // entry in the dictionary, and 64 of 64 pairs survived a full collection. Here the signer
+        // is the only thing that keeps the disposed store alive.
         const int count = 64;
-        var (store, signer, pairs) = await ImportPairsAndCreateASigner(count);
+        var (signer, store, pairs) = await ImportPairsCreateASignerAndDispose(count);
 
-        store.Dispose();
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
 
+        store.IsAlive.Should().BeTrue("the signer keeps the disposed store reachable");
         pairs.Count(pair => pair.IsAlive).Should().Be(0, "a disposed store keeps none of its key pairs reachable");
+
+        // Members that race Dispose read the dictionary the store holds afterwards, so it must be a
+        // usable empty one, not the original and not null.
+        var held = DictionaryOf((InMemoryKeyStore)store.Target!);
+        held.Should().NotBeNull("a call racing Dispose reads this dictionary");
+        held.Should().BeEmpty("Dispose detached the dictionary that held the pairs");
         GC.KeepAlive(signer);
-        GC.KeepAlive(store);
     }
 
-    // Not inlined, so no local of the test method can keep a pair reachable.
+    // Not inlined, so no local of the test method can keep the store or a pair reachable.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static async Task<(InMemoryKeyStore Store, ISigner Signer, WeakReference[] Pairs)> ImportPairsAndCreateASigner(int count)
+    private static async Task<(ISigner Signer, WeakReference Store, WeakReference[] Pairs)> ImportPairsCreateASignerAndDispose(int count)
     {
         var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
         var pairs = new WeakReference[count];
         for (var i = 0; i < count; i++)
             pairs[i] = await ImportOne(store, $"k{i}");
         var signer = await store.CreateSignerAsync("k0");
-        return (store, signer, pairs);
+        store.Dispose();
+        return (signer, new WeakReference(store), pairs);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

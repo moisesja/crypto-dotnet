@@ -245,8 +245,8 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         // ended by an interrupt after the store is already marked disposed, leaving its keys
         // unwiped for good (#122). So the dictionary is detached with an atomic swap, which waits
         // for nothing, and wiped by enumerating it, which takes no lock; KeyPair.Dispose waits
-        // through an interrupt itself. The store then holds no reference to a disposed pair, so a
-        // signer that outlives the store does not keep the pairs alive (PR #124 review).
+        // through an interrupt itself. The store then holds no reference to the pairs it wiped, so
+        // a signer that outlives the store does not keep them alive (PR #124 review).
         var keys = Interlocked.Exchange(ref _keys, new ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>());
         foreach (var entry in keys)
             entry.Value.KeyPair.Dispose();

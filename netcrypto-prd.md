@@ -1231,16 +1231,20 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    either. `InMemoryKeyStore.Dispose` also wipes without taking any of its dictionary's internal
    locks, since an interrupt could end a wait for one after the store was already marked disposed.
    It detaches the dictionary with an atomic swap and then wipes each pair, so the disposed store
-   keeps no reference to them, even while a signer it created keeps the store reachable. Its
+   keeps no reference to the pairs it wiped, even while a signer it created keeps the store
+   reachable. (A legacy generate whose generator disposes the store, or that races `Dispose`, can
+   still store its pair unwiped after that; this predates #122, and #118 removes the legacy
+   surface.) Its
    `GenerateAsync` wipes the generated pair whenever the call throws and the dictionary does not
    hold that pair under the alias, an interrupted wait for those locks included. The cost: an
    interrupt no longer frees a thread from these waits. A thread disposing a pair while another
    thread holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's
-   call into its crypto provider), or disposing a backend while another thread runs an operation
-   whose injected generator, provider or clock does not return, waits for it even when
-   interrupted. That includes a store's generate or import retiring a pair its key generator
-   returned and still holds. A backend disposed on the thread that runs the operation, by that
-   injected code itself, is disposed at once, inside the operation.
+   call into its crypto provider), or disposing a backend while another thread holds the
+   backend's lock and does not release it (for example while it runs an injected generator,
+   provider or clock that does not return), waits for it even when interrupted. That includes a
+   store's generate or import retiring a pair its key generator returned and still holds. A
+   backend disposed on the thread that already holds its lock, by injected code a store runs under
+   it, does not wait for that lock.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
