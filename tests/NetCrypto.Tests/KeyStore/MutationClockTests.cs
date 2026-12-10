@@ -52,6 +52,12 @@ public class MutationClockTests
         /// the caller's, while the caller's token is live.
         /// </summary>
         CancellationOfAnotherToken,
+
+        /// <summary>
+        /// Throws an <see cref="OperationCanceledException"/> carrying the caller's own token while
+        /// that token is live: a claim of cancellation the caller did not make.
+        /// </summary>
+        CancellationCarryingTheCallersLiveToken,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -296,16 +302,44 @@ public class MutationClockTests
 
     // ---------------------------------------------------------- what passes through
 
-    [Theory]
-    [MemberData(nameof(AllMutations))]
-    public async Task ACancellationTheCallerRequested_PassesThrough_AndTheMutationHasNoEffect(Mutation mutation)
+    /// <summary>Which token the clock's cancellation carries.</summary>
+    public enum CarriedToken
     {
+        TheCallers,
+        None,
+        AnotherCancelledToken,
+    }
+
+    public static TheoryData<Mutation, CarriedToken> AllMutationsAndCarriedTokens()
+    {
+        var data = new TheoryData<Mutation, CarriedToken>();
+        foreach (var mutation in Enum.GetValues<Mutation>())
+        {
+            foreach (var carried in Enum.GetValues<CarriedToken>())
+                data.Add(mutation, carried);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMutationsAndCarriedTokens))]
+    public async Task ACancellationTheCallerRequested_PassesThrough_AndTheMutationHasNoEffect(
+        Mutation mutation, CarriedToken carried)
+    {
+        // Adversarial round 2, T1: what decides is whether the caller's token is cancelled, not
+        // which token the exception carries.
         using var h = await Harness.CreateAsync(mutation);
         using var cts = new CancellationTokenSource();
         h.Clock.Fault = () =>
         {
             cts.Cancel();
-            return new OperationCanceledException(cts.Token);
+            return carried switch
+            {
+                CarriedToken.TheCallers => new OperationCanceledException(cts.Token),
+                CarriedToken.None => new OperationCanceledException("the clock's tokenless cancellation"),
+                _ => new OperationCanceledException(new CancellationToken(canceled: true)),
+            };
         };
 
         var act = () => h.RunAsync(h.Store, cts.Token);
@@ -317,13 +351,52 @@ public class MutationClockTests
     }
 
     [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task ATokenCancelledWhileTheClockRuns_IsNotCheckedAgain_AndTheMutationTakesEffect(Mutation mutation)
+    {
+        // Adversarial round 2, T3: the token is checked once, before the clock. A clock that
+        // cancels the caller's token and returns does not stop the mutation, which then records
+        // its outcome (FR-7b rule 6 allows either, and this is the documented one).
+        using var h = await Harness.CreateAsync(mutation);
+        using var cts = new CancellationTokenSource();
+        h.Clock.OnRead = cts.Cancel;
+
+        await h.RunAsync(h.Store, cts.Token);
+
+        cts.IsCancellationRequested.Should().BeTrue("the clock cancelled the caller's token");
+        (await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId))
+            .Should().NotBeNull("the mutation went ahead and recorded its outcome");
+    }
+
+    [Fact]
+    public async Task EachReceipt_RecordsTheClockReadOfItsOwnCall()
+    {
+        // Adversarial round 2, T4: two mutations on one store with a moving clock each record
+        // their own reading, so the store does not reuse a reading across calls.
+        using var h = await Harness.CreateAsync(Mutation.Generate);
+        h.Clock.Step = TimeSpan.FromMinutes(1);
+        var first = new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "first", KeyType.Ed25519);
+        var second = new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "second", KeyType.Ed25519);
+
+        await h.Store.GenerateAsync(first);
+        await h.Store.GenerateAsync(second);
+
+        h.Clock.Reads.Should().Be(2, "each call read the clock");
+        (await h.Store.GetMutationOutcomeAsync(KeyMutationKind.Generate, first.OperationId))!.RecordedAt
+            .Should().Be(ScriptedClock.FixedTime);
+        (await h.Store.GetMutationOutcomeAsync(KeyMutationKind.Generate, second.OperationId))!.RecordedAt
+            .Should().Be(ScriptedClock.FixedTime + TimeSpan.FromMinutes(1), "the second call recorded its own reading");
+    }
+
+    [Theory]
     [MemberData(nameof(AllMutationsAndDisposalTargets))]
     public async Task AClockThatDisposesTheStoreOrBackend_AndThrowsObjectDisposed_PassesThrough_AndTheMutationHasNoEffect(
         Mutation mutation, string disposed)
     {
-        // For (Delete, "backend") the effect check cannot see anything: the backend's own Dispose
-        // has already wiped and dropped every key, so that row pins the classification and the
-        // empty ledger only. It also passes against the code before #114.
+        // For (Delete, "backend") the backend's own Dispose has already wiped and dropped every key,
+        // so that row pins the classification, the empty ledger, and that the call put no key
+        // back into the disposed backend. It also passes against the code before #114, which
+        // could not put the key back either.
         using var h = await Harness.CreateAsync(mutation);
         h.Clock.Fault = () =>
         {
@@ -350,9 +423,13 @@ public class MutationClockTests
         Mutation mutation, WrappedFault fault)
     {
         using var h = await Harness.CreateAsync(mutation);
+
+        // A live token of the caller's own, so only the caller's token can decide the claim.
+        using var callerCts = new CancellationTokenSource();
         h.Clock.Fault = fault switch
         {
             WrappedFault.FabricatedCancellation => () => new OperationCanceledException("the clock's own cancellation"),
+            WrappedFault.CancellationCarryingTheCallersLiveToken => () => new OperationCanceledException(callerCts.Token),
             WrappedFault.ItsOwnDisposal => () => new ObjectDisposedException(nameof(ScriptedClock)),
             WrappedFault.IdempotencyConflict => () =>
                 new KeyStoreException(KeyStoreError.IdempotencyConflict, "the clock's own conflict"),
@@ -368,8 +445,6 @@ public class MutationClockTests
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),
         };
 
-        // A live token of the caller's own, so only the caller's token can decide the claim.
-        using var callerCts = new CancellationTokenSource();
         var act = () => h.RunAsync(h.Store, callerCts.Token);
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>(
@@ -531,6 +606,13 @@ public class MutationClockTests
                         .WhoseValue.KeyPair.Should().BeSameAs(StoredPair, "the key is still stored");
                     StoredPair!.Invoking(p => p.PublicKey).Should().NotThrow("the stored key was not wiped");
                     break;
+
+                case Mutation.Delete:
+                    // Adversarial round 2, T2: the disposed backend wiped every key. Nothing the
+                    // failed call did may put the key back, or leave it unwiped.
+                    Backend.Keys.Should().BeEmpty("a disposed backend holds no key");
+                    CapableStoreTestSupport.ShouldBeWiped(StoredPair!, "the backend's disposal wiped the key");
+                    break;
             }
 
             Backend.Ledger.Should().NotContainKey(
@@ -588,6 +670,11 @@ public class MutationClockTests
         /// <summary>The first read, counting from 1, that fails; <c>null</c> for none.</summary>
         internal int? FailFromRead { get; set; }
 
+        /// <summary>How far the clock moves between successful reads; zero by default.</summary>
+        internal TimeSpan Step { get; set; }
+
+        private int _successfulReads;
+
         /// <summary>The exception the last faulting read threw.</summary>
         internal Exception? LastThrown { get; private set; }
 
@@ -610,7 +697,7 @@ public class MutationClockTests
                 throw LastThrown;
             }
 
-            return FixedTime;
+            return FixedTime + (Step * _successfulReads++);
         }
     }
 
