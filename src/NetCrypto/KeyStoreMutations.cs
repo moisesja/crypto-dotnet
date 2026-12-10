@@ -96,8 +96,10 @@ public abstract record KeyMutationOutcome
     public KeyMutationKind Kind { get; }
 
     /// <summary>
-    /// When the store committed the mutation, by the store's own clock, read as part of the
-    /// commit — not the time the receipt was read.
+    /// The store's own clock reading for the mutation, taken while it was being committed — not
+    /// the time the receipt was read. <see cref="CapableInMemoryKeyStore"/> takes it under its
+    /// commit lock before the mutation changes anything, so it can precede the change by as long
+    /// as generating or deriving the key takes.
     /// </summary>
     public DateTimeOffset RecordedAt { get; }
 }

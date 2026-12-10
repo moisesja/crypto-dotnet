@@ -56,8 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   catches the clock's own exception type must catch `KeyStoreException` instead. Two exceptions
   still pass through: `OperationCanceledException` when the caller's token is cancelled, and
   `ObjectDisposedException` when the store or its backend is disposed. Each mutation now reads the
-  clock before it changes anything, so a clock failure has no effect and records no receipt, and a
-  retry under the same operation id is a fresh attempt:
+  clock before it changes anything. A clock that throws without disposing the store or its backend
+  leaves the mutation with no effect and no receipt, and a retry under the same operation id is a
+  fresh attempt:
   - import leaves the material unread, so the caller can retry with it. Before, the material was
     spent on a call that stored nothing.
   - delete leaves the key stored. Before, it deleted and wiped the key, wrote no receipt, and a
@@ -120,10 +121,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` reports `ObjectDisposedException`, and
-  itself removes and records nothing, when its `TimeProvider` disposes the store or its backend
-  during the call. Before, it went ahead and returned a result from a disposed store. A disposed
-  backend has still wiped every key it held, as any backend disposal does. (#114)
+- `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` removes and records nothing when its
+  `TimeProvider` disposes the store or its backend during the call. It reports
+  `ObjectDisposedException` when the clock then returns or throws `ObjectDisposedException`, and
+  classifies any other exception the clock throws as in the breaking change above. Before, it went
+  ahead and returned a result from a disposed store. A disposed backend has still wiped every key
+  it held, as any backend disposal does. (#114)
 
 - BBS operations reject message and disclosure-index lists whose encoding would exceed the
   managed byte array limit. They throw `ArgumentException` naming the public argument at the
