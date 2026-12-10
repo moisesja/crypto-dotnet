@@ -731,9 +731,8 @@ agreement paths classify a provider's (#46):
 | the re-entry refusal, for a clock that calls back into the store | `Unavailable` |
 | anything else | `Unavailable` |
 
-The two pass-through conditions are checked by exception filters. They do not see a cancellation
-or disposal that the clock performs in a `finally` block still pending when it throws. Every `Unavailable` keeps the original as
-`InnerException` and has a null `RetryAfter`. The clock
+The two pass-through conditions are checked by exception filters. Every `Unavailable` keeps the
+original as `InnerException` and has a null `RetryAfter`. The clock
 takes no caller input, so nothing it throws is an argument fault. The key-generator wrappers on
 the generate and import paths (#39) differ on the two pass-through rows: they report a
 generator's `OperationCanceledException` or `ObjectDisposedException` as `Unavailable` in every
@@ -868,9 +867,7 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     not the caller's, or the caller's token while it is live), the clock's own disposal, a
     `KeyStoreException` from the clock and a clock that calls back into the store give
     `Unavailable`. So does any other exception the clock throws after it cancelled the caller's
-    token or disposed the store or backend, and a cancellation or disposal exception whose
-    condition the clock brings about only in a `finally` block still pending when it throws. An
-    `ArgumentException` from the clock, and a `KeyStoreException(Unavailable)` with a retry hint,
+    token or disposed the store or backend. An `ArgumentException` from the clock, and a `KeyStoreException(Unavailable)` with a retry hint,
     give a new `Unavailable` with a null `RetryAfter`. In none of these cases does the mutation
     itself change anything or record a receipt. When the clock disposed the backend, the delete's
     target stays wiped and the backend holds no key.

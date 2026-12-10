@@ -92,6 +92,9 @@ public class MutationClockTests
         /// <see cref="KeyStoreError.Unavailable"/>, carrying a retry hint.
         /// </summary>
         UnavailableWithARetryHint,
+
+        /// <summary>Throws an <see cref="ArgumentNullException"/> naming <c>request</c>.</summary>
+        NullArgumentNamingTheRequest,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -554,8 +557,9 @@ public class MutationClockTests
                 return new TimeoutException("the time service timed out");
             },
 
-            // Adversarial round 4, F4: the pass-through conditions are judged as the exception
-            // leaves the clock, before the clock's own finally blocks run.
+            // Adversarial round 4, F4: exception filters check the pass-through conditions. With
+            // this clock the throw and the finally that cancels or disposes are in one method with
+            // no catch between them, so the filters run before that finally and see neither.
             WrappedFault.CancellationOnlyInFinally => () =>
             {
                 h.Clock.Finally = callerCts.Cancel;
@@ -571,6 +575,7 @@ public class MutationClockTests
             // shortcut that would keep the clock's own retry hint.
             WrappedFault.ArgumentFaultNamingTheRequest => () =>
                 new ArgumentOutOfRangeException("request", "the clock's own argument fault"),
+            WrappedFault.NullArgumentNamingTheRequest => () => new ArgumentNullException("request"),
             WrappedFault.UnavailableWithARetryHint => () =>
                 new KeyStoreException(KeyStoreError.Unavailable, "the time service is down", TimeSpan.FromSeconds(5), null),
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),

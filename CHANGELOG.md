@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's exception as
   `InnerException` and a null `RetryAfter`. Earlier versions let it escape unchanged. Code that
   catches the clock's own exception type must catch `KeyStoreException` instead. Two exceptions
-  still pass through, judged as they leave the clock: `OperationCanceledException` when the
+  still pass through, checked by exception filters: `OperationCanceledException` when the
   caller's token is cancelled, and `ObjectDisposedException` when the store or its backend is
   disposed. Each mutation now reads the clock before it changes anything. A clock that throws
   without disposing anything leaves the mutation with no effect and no receipt, and a retry under

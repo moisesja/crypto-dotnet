@@ -179,10 +179,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// the backend lock and before the mutation changes anything. A replay, an already-cancelled
     /// call and a duplicate alias do not read it. An exception it throws is reported as
     /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and the
-    /// original as the inner exception. Two pass through instead, judged as the exception leaves
-    /// the clock: an <see cref="OperationCanceledException"/> when the caller's token is
-    /// cancelled, and an <see cref="ObjectDisposedException"/> when this store or its backend is
-    /// disposed. Either way the mutation itself changes nothing and records no receipt.
+    /// original as the inner exception. Two pass through instead, checked by exception filters:
+    /// an <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
+    /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either way the mutation itself changes nothing and records no receipt.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>
@@ -1318,9 +1317,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// The classification mirrors <see cref="RouteToProvider"/> (#46). An
     /// <see cref="OperationCanceledException"/> passes through only when the caller's token is
     /// cancelled, and an <see cref="ObjectDisposedException"/> only when this store or its backend
-    /// is disposed. Exception filters check both, so they do not see a cancellation or disposal
-    /// the clock performs in a <c>finally</c> block still pending when it throws. Everything else is <see cref="KeyStoreError.Unavailable"/> with the original as
-    /// the inner exception and no retry hint. That includes a <see cref="KeyStoreException"/> the
+    /// is disposed. Exception filters check both. Everything else is
+    /// <see cref="KeyStoreError.Unavailable"/> with the original as the inner exception and no
+    /// retry hint. That includes a <see cref="KeyStoreException"/> the
     /// clock throws: its classification and retry hint describe the clock, not this store. The
     /// clock takes no caller input, so nothing it throws is an argument fault.
     /// </remarks>
