@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The legacy `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` now wipes any key pair it
+  generated but does not store. That happens when the alias already exists, and when the store or
+  its backend is disposed while the call waits for the backend lock. Before, a backend disposed in
+  that window left the generated private key unwiped in memory, and this release's new check for
+  a store disposed in that window would have done the same. (#48)
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)

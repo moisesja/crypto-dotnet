@@ -70,7 +70,9 @@ namespace NetCrypto;
 /// cancelled while it waited is honored. The exception is the legacy
 /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/>: it generates the key before
 /// it takes the lock, so it checks the token only before it generates, and under the lock it
-/// re-checks disposal only. A token found cancelled
+/// re-checks disposal only. A key pair it generated but does not store is disposed, so its
+/// private key is wiped. That covers a store or backend disposed while the call waited, and an
+/// alias that already exists. A token found cancelled
 /// at either check throws <see cref="OperationCanceledException"/> and the call has no effect;
 /// a <see cref="KeyPair"/> passed to the legacy import stays the caller's. The store's own
 /// checks take precedence, so an invalid request still reports its own fault with a cancelled
@@ -686,20 +688,30 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // reentrant key generator is refused on both.
         using var operation = OperationScope.Enter();
         var keyPair = _keyGenerator.Generate(keyType);
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposed();
-            if (_backend.Keys.ContainsKey(KeyKey(alias)))
-            {
-                // The freshly generated pair never escaped — destroy it rather than orphan it.
-                keyPair.Dispose();
-                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
-            }
 
-            var instanceId = NewInstanceId();
-            var info = NewInfo(alias, keyPair, instanceId);
-            _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-            return Task.FromResult(info);
+        // The freshly generated pair has not escaped, so it is this method's to wipe until the
+        // backend stores it. Every failure before insertion destroys it rather than orphan it:
+        // a duplicate alias, and a store or backend disposed while the call waited for the lock.
+        var stored = false;
+        try
+        {
+            lock (_backend.Gate)
+            {
+                ThrowIfDisposed();
+                if (_backend.Keys.ContainsKey(KeyKey(alias)))
+                    throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+
+                var instanceId = NewInstanceId();
+                var info = NewInfo(alias, keyPair, instanceId);
+                _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
+                stored = true;
+                return Task.FromResult(info);
+            }
+        }
+        finally
+        {
+            if (!stored)
+                keyPair?.Dispose();
         }
     }
 

@@ -645,6 +645,23 @@ public class PreCancelledTokenTests
     }
 
     [Fact]
+    public async Task Legacy_GenerateAsync_DuplicateAlias_WipesTheGeneratedPair()
+    {
+        // The other way legacy generate can refuse a key it already made: the alias exists. The
+        // pair must be wiped on this path too, now that every refusal shares one disposal.
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        await fixture.Store.GenerateAsync("k", KeyType.Ed25519);
+
+        var act = () => fixture.Store.GenerateAsync("k", KeyType.Ed25519);
+
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        var generated = fixture.Generator.LastGenerated!;
+        var borrow = () => generated.WithPrivateKey(privateKey => privateKey.Length);
+        borrow.Should().Throw<ObjectDisposedException>("the store wiped the key pair it generated but did not keep");
+        (await fixture.Store.ListAsync()).Should().BeEquivalentTo(new[] { "k" }, "the refused generate added nothing");
+    }
+
+    [Fact]
     public async Task Legacy_GenerateAsync_UndefinedKeyType_PreCancelled_ReportsTheKeyType()
     {
         // Capable store only: InMemoryKeyStore does not validate the key type.
@@ -788,6 +805,17 @@ public class PreCancelledTokenTests
         CapableStoreTestSupport.CryptoProvider
             .Verify(KeyType.Ed25519, seeded.ImportPair.PublicKey, Payload, signature)
             .Should().BeTrue("the key pair offered to a refused legacy import is still the caller's and still usable");
+
+        if (member is nameof(IKeyStore.GenerateAsync) or GenerateExistingAlias)
+        {
+            // Legacy generate makes its key before it takes the lock, so the refused call was
+            // holding a freshly generated pair that never reached the backend. Nothing else will
+            // ever dispose that pair, so the store must have wiped it rather than abandon it.
+            var generated = fixture.Generator.LastGenerated!;
+            var borrow = () => generated.WithPrivateKey(privateKey => privateKey.Length);
+            borrow.Should().Throw<ObjectDisposedException>(
+                "the store wiped the key pair it generated but did not keep");
+        }
 
         if (disposed == "backend")
         {
@@ -1652,10 +1680,16 @@ public class PreCancelledTokenTests
 
         internal int GenerateCalls { get; private set; }
 
+        /// <summary>
+        /// The pair most recently handed out, kept so a test can check that a store which refused
+        /// to keep it also wiped it.
+        /// </summary>
+        internal KeyPair? LastGenerated { get; private set; }
+
         public KeyPair Generate(KeyType keyType)
         {
             GenerateCalls++;
-            return _inner.Generate(keyType);
+            return LastGenerated = _inner.Generate(keyType);
         }
 
         public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey)
