@@ -663,9 +663,11 @@ mutation before the replay lookup. Most lock-taking members then check the token
 so a token cancelled while the call waited is honored. Four members take that token check
 differently. The three request-based mutations take it after the replay lookup. The legacy
 `GenerateAsync` generates its key before it takes the lock, so it checks the token only before
-generating and re-checks only disposal under the lock. A key pair it generated but does not
-store is disposed, so its private key is wiped (FR-18). That covers a store or backend disposed
-while the call waited, and an alias that already exists. A cancelled token throws
+generating and re-checks only disposal under the lock. The pair it generated stays its to wipe
+until the backend stores it. Any failure between generation and storage disposes it, so its
+private key is wiped rather than abandoned (FR-18). That covers a store or backend disposed in
+that window, an alias that already exists, and an exception such as an interrupted wait for the
+lock. A cancelled token throws
 `OperationCanceledException`, and the call has no effect. A `KeyPair` handed to the legacy import
 stays the caller's, and transferred import material stays unread. So the store's own checks take
 precedence over cancellation. Faults that only the stored key or the provider can
@@ -720,8 +722,10 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   lock, the mutations included, and the call stores no key, writes no receipt and reads no
   import material. A store disposed while a replay waits answers no replay. A legacy generate
   or import of an alias that already exists reports the disposal, not the duplicate alias. A
-  legacy generate refused for either reason has wiped the key pair it generated: a generator
-  that keeps the pair sees `WithPrivateKey` throw `ObjectDisposedException`. A
+  legacy generate that does not store its key has wiped the pair it generated: a generator that
+  keeps the pair sees `WithPrivateKey` throw `ObjectDisposedException`. That holds whether the
+  generate was refused for a disposed store, a disposed backend, a duplicate alias or an
+  interrupted wait. The pair it did store still signs. A
   store that owns its backend is marked disposed before its `Dispose` waits for the lock to
   dispose that backend. So a call waiting for the lock reports the disposal whichever of the two
   gets the lock first.
