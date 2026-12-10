@@ -58,6 +58,15 @@ public class MutationClockTests
         /// that token is live: a claim of cancellation the caller did not make.
         /// </summary>
         CancellationCarryingTheCallersLiveToken,
+
+        /// <summary>Cancels the caller's token, then throws a <see cref="TimeoutException"/>.</summary>
+        FailureAfterCancellingTheCaller,
+
+        /// <summary>Disposes the store, then throws a <see cref="TimeoutException"/>.</summary>
+        FailureAfterDisposingTheStore,
+
+        /// <summary>Disposes the backend, then throws a <see cref="TimeoutException"/>.</summary>
+        FailureAfterDisposingTheBackend,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -364,27 +373,69 @@ public class MutationClockTests
         await h.RunAsync(h.Store, cts.Token);
 
         cts.IsCancellationRequested.Should().BeTrue("the clock cancelled the caller's token");
-        (await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId))
-            .Should().NotBeNull("the mutation went ahead and recorded its outcome");
+        var receipt = await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId);
+        receipt.Should().NotBeNull("the mutation went ahead and recorded its outcome");
+
+        // Adversarial round 3, F6: the effect itself, not only a receipt.
+        switch (mutation)
+        {
+            case Mutation.Generate:
+                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was generated and stored");
+                break;
+            case Mutation.Import:
+                h.Material!.IsConsumed.Should().BeTrue("the material was accepted");
+                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was imported and stored");
+                break;
+            case Mutation.Delete:
+                receipt.Should().BeOfType<KeyDeletionOutcome>().Which.Deleted.Should().BeTrue("the key was deleted");
+                h.Backend.Keys.Should().NotContainKey((Namespace, Alias), "the key is gone");
+                CapableStoreTestSupport.ShouldBeWiped(h.StoredPair!, "the delete destroyed the key material");
+                break;
+        }
     }
 
-    [Fact]
-    public async Task EachReceipt_RecordsTheClockReadOfItsOwnCall()
+    [Theory]
+    [MemberData(nameof(AllMutations))]
+    public async Task EachReceipt_RecordsTheClockReadOfItsOwnCall(Mutation mutation)
     {
-        // Adversarial round 2, T4: two mutations on one store with a moving clock each record
-        // their own reading, so the store does not reuse a reading across calls.
-        using var h = await Harness.CreateAsync(Mutation.Generate);
-        h.Clock.Step = TimeSpan.FromMinutes(1);
-        var first = new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "first", KeyType.Ed25519);
-        var second = new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "second", KeyType.Ed25519);
+        // Adversarial rounds 2 (T4) and 3 (F7): two mutations of one kind on one store, with a
+        // moving clock, each record their own reading, so no mutation reuses an earlier reading.
+        using var h = await Harness.CreateAsync(mutation);
+        var first = CapableStoreTestSupport.NewOperationId();
+        var second = CapableStoreTestSupport.NewOperationId();
+        using var firstKey = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var secondKey = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var instances = new Dictionary<string, KeyInstanceId>();
+        if (mutation == Mutation.Delete)
+        {
+            // Seeded through a store with its own clock, so the clock under test is not read.
+            using var seeder = CapableStoreTestSupport.NewStore(h.Backend, Namespace);
+            instances["first"] = (await seeder.SeedAsync("first", KeyType.Ed25519)).InstanceId;
+            instances["second"] = (await seeder.SeedAsync("second", KeyType.Ed25519)).InstanceId;
+        }
 
-        await h.Store.GenerateAsync(first);
-        await h.Store.GenerateAsync(second);
+        h.Clock.Step = TimeSpan.FromMinutes(1);
+        foreach (var (operationId, alias, key) in new[] { (first, "first", firstKey), (second, "second", secondKey) })
+        {
+            switch (mutation)
+            {
+                case Mutation.Generate:
+                    await h.Store.GenerateAsync(new KeyGenerateRequest(operationId, alias, KeyType.Ed25519));
+                    break;
+                case Mutation.Import:
+                    using (var material = TransferableKeyMaterial.FromKeyPair(key))
+                        await h.Store.ImportAsync(new KeyImportRequest(operationId, alias, material));
+                    break;
+                case Mutation.Delete:
+                    await h.Store.DeleteAsync(new KeyDeleteRequest(operationId, alias, instances[alias]));
+                    break;
+            }
+        }
 
         h.Clock.Reads.Should().Be(2, "each call read the clock");
-        (await h.Store.GetMutationOutcomeAsync(KeyMutationKind.Generate, first.OperationId))!.RecordedAt
+        (await h.Store.GetMutationOutcomeAsync(h.Kind, first))!.RecordedAt
             .Should().Be(ScriptedClock.FixedTime);
-        (await h.Store.GetMutationOutcomeAsync(KeyMutationKind.Generate, second.OperationId))!.RecordedAt
+        (await h.Store.GetMutationOutcomeAsync(h.Kind, second))!.RecordedAt
             .Should().Be(ScriptedClock.FixedTime + TimeSpan.FromMinutes(1), "the second call recorded its own reading");
     }
 
@@ -442,6 +493,25 @@ public class MutationClockTests
             },
             WrappedFault.CancellationOfAnotherToken => () =>
                 new OperationCanceledException(new CancellationToken(canceled: true)),
+
+            // Adversarial round 3, F4 and F5: only an OperationCanceledException or an
+            // ObjectDisposedException can pass through, so a cancelled token or a disposed store
+            // or backend does not let any other exception escape raw or turn it into either.
+            WrappedFault.FailureAfterCancellingTheCaller => () =>
+            {
+                callerCts.Cancel();
+                return new TimeoutException("the time service timed out");
+            },
+            WrappedFault.FailureAfterDisposingTheStore => () =>
+            {
+                h.Store.Dispose();
+                return new TimeoutException("the time service timed out");
+            },
+            WrappedFault.FailureAfterDisposingTheBackend => () =>
+            {
+                h.Backend.Dispose();
+                return new TimeoutException("the time service timed out");
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),
         };
 
