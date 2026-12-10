@@ -80,6 +80,18 @@ public class MutationClockTests
         /// store only in its own <c>finally</c> block.
         /// </summary>
         DisposalOnlyInFinally,
+
+        /// <summary>
+        /// Throws an <see cref="ArgumentOutOfRangeException"/> naming <c>request</c>: the clock takes
+        /// no caller input, so this is not an argument fault of the caller's.
+        /// </summary>
+        ArgumentFaultNamingTheRequest,
+
+        /// <summary>
+        /// Throws a <see cref="KeyStoreException"/> already classified as
+        /// <see cref="KeyStoreError.Unavailable"/>, carrying a retry hint.
+        /// </summary>
+        UnavailableWithARetryHint,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -125,7 +137,7 @@ public class MutationClockTests
         thrown.RetryAfter.Should().BeNull("the store has no retry delay to offer");
         thrown.InnerException.Should().BeSameAs(h.Clock.LastThrown, "the clock's exception is kept for diagnosis");
         thrown.Message.Should().Be(
-            "The time provider failed to supply the mutation's commit time. The mutation was not applied.",
+            "The time provider failed to supply the mutation's receipt time. The mutation was not applied.",
             "the message is a claim about the call, and it holds because the clock is read before any change");
         h.Clock.Reads.Should().Be(1, "the call reached the clock, and read it once");
         await h.ShouldHaveHadNoEffectAsync();
@@ -554,6 +566,13 @@ public class MutationClockTests
                 h.Clock.Finally = h.Store.Dispose;
                 return new ObjectDisposedException(nameof(ScriptedClock));
             },
+
+            // Adversarial round 5, F2 and F3: no argument mapping, and no "already Unavailable"
+            // shortcut that would keep the clock's own retry hint.
+            WrappedFault.ArgumentFaultNamingTheRequest => () =>
+                new ArgumentOutOfRangeException("request", "the clock's own argument fault"),
+            WrappedFault.UnavailableWithARetryHint => () =>
+                new KeyStoreException(KeyStoreError.Unavailable, "the time service is down", TimeSpan.FromSeconds(5), null),
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),
         };
 

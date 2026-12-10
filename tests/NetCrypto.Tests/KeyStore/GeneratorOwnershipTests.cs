@@ -471,6 +471,68 @@ public class GeneratorOwnershipTests
         ShouldHaveCommittedNothing(backend, disposed);
     }
 
+    public static TheoryData<Path, string> GeneratorPassThroughCandidates()
+    {
+        var data = new TheoryData<Path, string>();
+        foreach (var path in Enum.GetValues<Path>())
+        {
+            data.Add(path, "cancels the caller's token");
+            data.Add(path, "disposes the store");
+            data.Add(path, "disposes the backend");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(GeneratorPassThroughCandidates))]
+    public async Task AGeneratorsCancellationOrDisposal_IsUnavailable_EvenWhenItIsTrue(Path path, string what)
+    {
+        // Issue #114 records, in FR-7b, that the generator wrappers (#39) differ from the clock's on
+        // the two pass-through rows: a generator's OperationCanceledException or
+        // ObjectDisposedException is Unavailable even when the caller's token is cancelled or the
+        // store or backend is disposed. Adversarial round 5, F4, asked for that claim to be pinned.
+        var generator = new ScriptedKeyGenerator();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = NewStore(backend, generator);
+        using var cts = new CancellationTokenSource();
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = path == Path.RequestImport ? TransferableKeyMaterial.FromKeyPair(source) : null;
+        Exception generatorFailure = what == "cancels the caller's token"
+            ? new OperationCanceledException(cts.Token)
+            : new ObjectDisposedException("the generator's session");
+        generator.During = () =>
+        {
+            switch (what)
+            {
+                case "cancels the caller's token":
+                    cts.Cancel();
+                    break;
+                case "disposes the store":
+                    store.Dispose();
+                    break;
+                default:
+                    backend.Dispose();
+                    break;
+            }
+
+            throw generatorFailure;
+        };
+        var operationId = CapableStoreTestSupport.NewOperationId();
+        Func<Task> act = path == Path.RequestGenerate
+            ? () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519), cts.Token)
+            : () => store.ImportAsync(new KeyImportRequest(operationId, "k", material!), cts.Token);
+
+        var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>(
+            $"the generator {what} and then throws, and the generator wrappers do not pass that through")).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeSameAs(generatorFailure, "the generator's exception is kept for diagnosis");
+        backend.Keys.Should().BeEmpty("nothing was committed");
+        backend.Ledger.Should().BeEmpty("no receipt was recorded");
+        foreach (var pair in generator.Returned)
+            pair.Dispose();
+    }
+
     [Theory]
     [MemberData(nameof(DisposalTargets))]
     public async Task AClockThatDisposesTheStoreOrBackend_GetsDisposal_BeforeTheGeneratorRunsOrTheMaterialIsRead(
