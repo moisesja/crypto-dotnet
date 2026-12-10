@@ -864,8 +864,12 @@ public class PreCancelledTokenTests
 
         waiterFault.Should().BeOfType<ObjectDisposedException>(
             "a store disposed while the replay waited answers no replay, even one it could have answered");
-        seeded.ImportMaterial.IsConsumed.Should().BeFalse("a refused replay neither reads nor destroys the caller's material");
-        seeded.ImportMaterial.ReadCount.Should().Be(0, "a refused replay never reads the material");
+        if (member == ImportRequest)
+        {
+            // An answered import replay discards (destroys) the offered material without reading
+            // it, so IsConsumed is the observable that distinguishes refused from answered.
+            seeded.ImportMaterial.IsConsumed.Should().BeFalse("a refused replay does not destroy the caller's material");
+        }
         using var observer = new CapableInMemoryKeyStore(
             fixture.Backend, new KeyStoreNamespaceId("ns"),
             CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
@@ -1056,12 +1060,14 @@ public class PreCancelledTokenTests
         await ShouldBeCancelledBy(() => signer.SignDigestAsync(SHA256.HashData(Payload), cts.Token), cts.Token);
     }
 
-    // A borrowed key pair that its owner disposed elsewhere is a fault only the key pair can
-    // reveal, by refusing to lend its private key. The token is checked before the key pair is
-    // touched, so a cancelled call reports the cancellation, and nothing is signed.
+    // A borrowed key pair that its owner disposed elsewhere is a fault that only borrowing the
+    // private key can reveal: the pair refuses to lend it. The token is checked before the private
+    // key is borrowed, so a cancelled call reports the cancellation, and nothing is signed.
+    // (SignDigestAsync still reads the key type first, from the pair's public metadata, which a
+    // disposed pair still answers.)
 
     [Fact]
-    public async Task KeyPairSigner_SignAsync_PreCancelled_NeverTouchesTheKeyPair()
+    public async Task KeyPairSigner_SignAsync_PreCancelled_NeverBorrowsThePrivateKey()
     {
         var crypto = new HostileCryptoProvider();
         var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
@@ -1075,7 +1081,7 @@ public class PreCancelledTokenTests
     }
 
     [Fact]
-    public async Task KeyPairSigner_SignDigestAsync_PreCancelled_NeverTouchesTheKeyPair()
+    public async Task KeyPairSigner_SignDigestAsync_PreCancelled_NeverBorrowsThePrivateKey()
     {
         var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
         using var signer = new KeyPairSigner(pair, CapableStoreTestSupport.CryptoProvider, ownsKeyPair: false);

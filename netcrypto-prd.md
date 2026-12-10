@@ -407,10 +407,11 @@ call that has started is not interrupted.
 
 `KeyPairSigner` honors its token the same way on both signing methods. It checks the token
 after the signer's disposal check, and for `SignDigestAsync` after the digest-length and
-key-type checks too, before the key pair is touched or signing begins. A token cancelled by then
-throws `OperationCanceledException`, and nothing is signed. A fault only the key pair can reveal
-is not reached with a cancelled token: a key pair its owner disposed elsewhere, or a key of the
-wrong length or type for signing. `KeyStoreSigner` adds no check of its own.
+key-type checks too. The key type comes from the key pair's public metadata. The check comes
+before the private key is borrowed or signing begins. A token cancelled by then throws
+`OperationCanceledException`, and nothing is signed. A fault that only borrowing the private key
+can reveal is not reached with a cancelled token. One example is a key pair its owner disposed
+elsewhere. `KeyStoreSigner` adds no check of its own.
 It passes its token to the store on both signing paths, so the store's order applies, including
 the store's disposal reported before the cancellation.
 
@@ -420,7 +421,7 @@ the store's disposal reported before the cancellation.
 - [ ] A test-double `IKeyStore` proves `KeyStoreSigner` never reads private key material (signature delegated; only alias + public key held).
 - [ ] `IKeyStore.DeriveSharedSecretAsync` returns a Z byte-for-byte identical to `ICryptoProvider.DeriveSharedSecret` for the extractable equivalent, across **X25519, P-256, P-384, P-521**, without exposing the private scalar; a non-ECDH stored key throws `ArgumentException`, an unknown alias throws `KeyNotFoundException`.
 - [ ] A token cancelled before the call makes every `InMemoryKeyStore` member throw `OperationCanceledException`. The call has no effect, and the provider and key generator are not invoked. An imported `KeyPair` stays usable, and an unknown alias reports the cancellation rather than `KeyNotFoundException`. An invalid argument or a disposed store still reports its own exception. `KeyStoreSigner` surfaces the cancellation on both signing paths. Each test fails with the check reverted (issue #48).
-- [ ] A token cancelled before the call makes `KeyPairSigner.SignAsync` and `SignDigestAsync` throw `OperationCanceledException` carrying that token, without invoking the provider and without touching the key pair: a borrowed key pair its owner disposed elsewhere still reports the cancellation. A disposed signer, a digest that is not 32 bytes, and a key that is not secp256k1 are still reported first. A token cancelled while the provider runs does not stop a successful call. `KeyStoreSigner` over a disposed store reports the store's `ObjectDisposedException` rather than the cancellation. Each test fails with its check reverted or moved (issue #48).
+- [ ] A token cancelled before the call makes `KeyPairSigner.SignAsync` and `SignDigestAsync` throw `OperationCanceledException` carrying that token, without invoking the provider and without borrowing the private key: a borrowed key pair its owner disposed elsewhere still reports the cancellation. A disposed signer, a digest that is not 32 bytes, and a key that is not secp256k1 are still reported first. A token cancelled while the provider runs does not stop a successful call. `KeyStoreSigner` over a disposed store reports the store's `ObjectDisposedException` rather than the cancellation. Each test fails with its check reverted or moved (issue #48).
 
 ### FR-7b — Capability-bearing key-custody surface (`ICapableKeyStore`, 1.6.0, issue #26)
 
@@ -654,8 +655,10 @@ paths. Discovery is the exception, because it never touches the backend: it chec
 store's own disposal before the token.
 
 Every path that takes the backend lock, the three mutations included, checks first thing under
-it: store disposal, then backend disposal, then the token. For the non-mutating members this
-repeats their check before the lock. The mutations check only store disposal before the lock. A store or backend disposed
+it: store disposal, then backend disposal, then the token. Every member except the three
+request-based mutations made the same checks before the lock, so this repeats them; the legacy
+mutations are among those members. The request-based mutations check only store disposal before
+the lock. A store or backend disposed
 while the call waited is therefore reported before anything is read or changed, and on a
 mutation before the replay lookup. A token cancelled while the call waited is honored. Two
 paths take that token check differently. The mutations take it after the replay lookup. The
@@ -714,8 +717,10 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   while the call waits for the lock. That second case is checked on every path that takes the
   lock, the mutations included, and the call stores no key, writes no receipt and reads no
   import material. A store disposed while a replay waits answers no replay. A legacy generate
-  or import of an alias that already exists reports the disposal, not the duplicate alias. This
-  holds whether or not the store owns its backend.
+  or import of an alias that already exists reports the disposal, not the duplicate alias. A
+  store that owns its backend is marked disposed before its `Dispose` waits for the lock to
+  dispose that backend. So a call waiting for the lock reports the disposal whichever of the two
+  gets the lock first.
 - [ ] A token cancelled while the provider runs does not stop a successful call. On the
   request-based paths, a provider's own cancellation surfaces only when the caller's token was
   cancelled. Each test above fails with its check reverted or moved (issue #48).
