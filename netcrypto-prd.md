@@ -1221,10 +1221,14 @@ extends the FR-1/FR-7 surface of `KeyPair`, `InMemoryKeyStore`, and `KeyPairSign
    arrived just after the call returned. The
    delete paths of both reference stores, their cleanups, `InMemoryKeyStore.Dispose` and
    `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`, so an interrupt cannot skip their wipe
-   either. The cost:
-   an interrupt no longer frees a thread from these waits. A thread disposing a pair whose
-   `WithPrivateKey` callback does not return, or a backend whose injected generator, provider or
-   clock does not return, waits for it even when interrupted.
+   either. `InMemoryKeyStore.Dispose` also wipes without taking any of its dictionary's internal
+   locks, since an interrupt could end a wait for one after the store was already marked disposed,
+   and its `GenerateAsync` wipes the generated pair on every failure before the dictionary holds
+   it, an interrupted wait for those locks included. The cost: an interrupt no longer frees a
+   thread from these waits. A thread disposing a pair while another call holds the pair's lock
+   and does not return (a `WithPrivateKey` callback, or a store's call into its crypto provider),
+   or a backend whose injected generator, provider or clock does not return, waits for it even
+   when interrupted.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
@@ -1256,10 +1260,15 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   still waiting after the interrupt, and once the lock is free: the backing arrays are zero (or
   the stored pairs are disposed), the terminal state holds, the call has not thrown, and the
   interrupt is still pending on the thread. For `KeyPair.Dispose` and the material's `Dispose`
-  and `Discard`, the same holds for an interrupt already pending when the call starts. After an
+  and `Discard`, the same holds for an interrupt already pending when the call starts, and for
+  a thread interrupted again each time it goes back to waiting. After an
   interrupted `Consume` cleanup, the reader's result or exception
-  is what the call produced, and a later `Consume` throws exactly `ObjectDisposedException`.
-  Each test fails with its site reverted to a plain `lock` (issue #122).
+  is what the call produced, and a later `Consume` throws exactly `ObjectDisposedException`. A
+  request-based delete interrupted while another thread holds the stored pair's lock wipes the
+  pair and records the delete. The legacy `InMemoryKeyStore.Dispose` finishes, with every key
+  wiped, while another thread holds every internal lock of its dictionary and an interrupt is
+  pending; its `GenerateAsync`, interrupted while it waits for one of those locks, wipes the
+  pair it generated. Each test fails with its fix reverted (issue #122).
 - [ ] Ordinary and recoverable secp256k1 signing wipe private key material from
   backend-owned buffers on return and exception. Tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).

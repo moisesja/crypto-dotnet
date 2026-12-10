@@ -75,13 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a retry was refused as a read already in progress, and `Dispose` left the wipe to a cleanup
     that never ran. `Consume` also threw the interrupt in place of the reader's result;
   - a `CapableInMemoryKeyStore` disposing the backend it owns had already marked itself
-    disposed, so none of its keys were ever wiped.
+    disposed, so none of its keys were ever wiped;
+  - `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` of a pair whose lock another thread
+    held removed the key without wiping it and wrote no receipt, and a retry reported
+    `Deleted: false`. Only a pair stored by the legacy generate or import can be held that way.
 
   The stores' delete and dispose paths and `KeyPairSigner.Dispose` wipe through `KeyPair.Dispose`,
-  so an interrupt cannot skip their wipe either. An interrupt no longer frees a thread from these
-  waits: a thread disposing
-  a pair whose `WithPrivateKey` callback does not return, or a backend whose injected code does
-  not return, now waits for it. (#122)
+  so an interrupt cannot skip their wipe either. The legacy `InMemoryKeyStore` had the same gap
+  in its own dictionary: its `Dispose` waited for the dictionary's internal locks after marking
+  itself disposed, and its `GenerateAsync` left the generated pair unwiped when a wait for one
+  was interrupted. `Dispose` now wipes without taking those locks, and `GenerateAsync` wipes the
+  pair on every failure before it is stored. An interrupt no longer frees a thread from these
+  waits: a thread disposing a pair while another call holds the pair's lock and does not return
+  (a `WithPrivateKey` callback, or a store's call into its crypto provider), or a backend whose
+  injected code does not return, now waits for it. (#122)
 
 ### Security
 
