@@ -32,7 +32,8 @@ namespace NetCrypto;
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 {
-    private readonly ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)> _keys = new();
+    // Not readonly: Dispose swaps in an empty dictionary to drop its references to the pairs.
+    private ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)> _keys = new();
     private readonly IKeyGenerator _keyGenerator;
     private readonly ICryptoProvider _cryptoProvider;
     private volatile bool _disposed;
@@ -240,12 +241,14 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
             return;
         _disposed = true;
 
-        // Enumerating the dictionary itself takes none of its locks, unlike Keys, TryRemove or
-        // Clear, and a wait for one of those can be ended by an interrupt after the store is
-        // already marked disposed, leaving its keys unwiped for good (#122). KeyPair.Dispose
-        // waits through an interrupt itself. The wiped entries stay in the dictionary; a call
-        // that sees the store disposed never reads them.
-        foreach (var entry in _keys)
+        // Keys, TryRemove and Clear take the dictionary's internal locks, and a wait for one can be
+        // ended by an interrupt after the store is already marked disposed, leaving its keys
+        // unwiped for good (#122). So the dictionary is detached with an atomic swap, which waits
+        // for nothing, and wiped by enumerating it, which takes no lock; KeyPair.Dispose waits
+        // through an interrupt itself. The store then holds no reference to a disposed pair, so a
+        // signer that outlives the store does not keep the pairs alive (PR #124 review).
+        var keys = Interlocked.Exchange(ref _keys, new ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>());
+        foreach (var entry in keys)
             entry.Value.KeyPair.Dispose();
     }
 }
