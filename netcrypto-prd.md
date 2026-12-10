@@ -643,7 +643,8 @@ or invokes a provider. A member that then waits for the backend lock checks the 
 once it holds the lock, so a token cancelled while the call waited is honored too. The legacy
 `GenerateAsync` is the exception: it generates the key before it takes the lock, so it checks
 only before generating. At each point a disposed backend is reported before the cancellation,
-as on the mutation paths. A cancelled token throws `OperationCanceledException`, and the call
+as on the mutation paths. Discovery is the exception here, because it never touches the backend:
+it checks only the store's own disposal before the token. A cancelled token throws `OperationCanceledException`, and the call
 has no effect. A `KeyPair` handed to the legacy import stays the caller's. So the store's own
 checks take precedence over cancellation. Faults that only the stored key or the provider can
 reveal are not reached: an unknown alias or stale instance, a stored key that cannot perform
@@ -689,8 +690,10 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   cancelled while the call waits for the backend lock is honored the same way, on every member
   that re-checks it. The store's own faults still take precedence: an over-bound input, an
   unadvertised algorithm, an invalid alias, instance id, digest or key type, a null key pair,
-  and a disposed store or shared backend. A token cancelled while the provider runs does not
-  stop a successful call. On the request-based paths, a provider's own cancellation surfaces
+  a store disposed before the call, and a shared backend disposed before the store reads the
+  key, including while the call waits for the lock. An already-cancelled call returns while
+  another call holds the lock instead of queueing behind it. A token cancelled while the
+  provider runs does not stop a successful call. On the request-based paths, a provider's own cancellation surfaces
   only when the caller's token was cancelled. Each test fails with its check reverted or moved
   (issue #48).
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called

@@ -721,6 +721,115 @@ public class PreCancelledTokenTests
         crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
     }
 
+    // ------------------------------------------------------------ the backend disposed while waiting for the lock
+
+    [Theory]
+    [MemberData(nameof(LockWaitCases))]
+    public async Task BackendDisposedWhileWaitingForTheLock_ReportsDisposal(string member)
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+
+        // The waiter's token stays live, and the backend is still up when the waiter passes its
+        // check before the lock. The holder disposes the backend while the waiter is blocked, so
+        // only the check made under the lock can see it. Without that check a legacy import would
+        // hand the caller's key pair to a backend whose Dispose has already run, and it would
+        // never be wiped.
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            () => Call(fixture.Store, member, seeded, CancellationToken.None),
+            onWaiterBlocked: () => { },
+            holderBeforeReturning: fixture.Backend.Dispose);
+
+        waiterFault.Should().BeOfType<ObjectDisposedException>(
+            "a backend disposed before the store read the key is reported, not worked around");
+        fixture.Crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
+        fixture.Crypto.AgreeCalls.Should().Be(0, "the waiter did not reach the agreement provider");
+    }
+
+    [Fact]
+    [Trait("Category", "NativeFFI")]
+    public async Task SignBbsAsync_BackendDisposedWhileWaitingForTheLock_ReportsDisposal()
+    {
+        var crypto = new HostileCryptoProvider();
+        var bbs = new HostileBbsProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto, bbs);
+        var holder = await store.SeedAsync("holder", KeyType.P256);
+        var (alias, instanceId) = await store.SeedAsync("bbs", KeyType.Bls12381G2);
+
+        var waiterFault = RunAgainstAHeldLock(
+            store, crypto, holder,
+            () => store.SignBbsAsync(
+                new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
+                    ["message"u8.ToArray()], "header"u8.ToArray()), CancellationToken.None),
+            onWaiterBlocked: () => { },
+            holderBeforeReturning: backend.Dispose);
+
+        waiterFault.Should().BeOfType<ObjectDisposedException>(
+            "a backend disposed before the store read the key is reported, not worked around");
+        bbs.SignCalls.Should().Be(0, "the waiter did not reach the BBS provider");
+    }
+
+    // ------------------------------------------------------------ an already-cancelled call does not queue for the lock
+
+    public static TheoryData<string> PreLockCases()
+    {
+        var data = LockWaitCases();
+        data.Add(nameof(IKeyStore.GenerateAsync));
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(PreLockCases))]
+    public async Task PreCancelled_ReturnsWhileAnotherCallHoldsTheLock(string member)
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var generated = fixture.Generator.GenerateCalls;
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var (finishedWhileHeld, waiterFault) = CallWhileTheLockIsHeld(
+            fixture.Capable, fixture.Crypto, holder, () => Call(fixture.Store, member, seeded, cts.Token));
+
+        finishedWhileHeld.Should().BeTrue(
+            "an already-cancelled call is refused before it takes the lock, so it does not queue behind the holder");
+        waiterFault.Should().BeOfType<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cts.Token, "the waiter's own token was already cancelled");
+        fixture.Crypto.SignCalls.Should().Be(1, "only the call holding the lock reached the signing provider");
+        fixture.Crypto.AgreeCalls.Should().Be(0, "the cancelled call did not reach the agreement provider");
+        fixture.Generator.GenerateCalls.Should().Be(generated, "the cancelled call generated nothing");
+    }
+
+    [Fact]
+    [Trait("Category", "NativeFFI")]
+    public async Task SignBbsAsync_PreCancelled_ReturnsWhileAnotherCallHoldsTheLock()
+    {
+        var crypto = new HostileCryptoProvider();
+        var bbs = new HostileBbsProvider();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto, bbs);
+        var holder = await store.SeedAsync("holder", KeyType.P256);
+        var (alias, instanceId) = await store.SeedAsync("bbs", KeyType.Bls12381G2);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var (finishedWhileHeld, waiterFault) = CallWhileTheLockIsHeld(
+            store, crypto, holder,
+            () => store.SignBbsAsync(
+                new KeyBbsSignRequest(alias, instanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
+                    ["message"u8.ToArray()], "header"u8.ToArray()), cts.Token));
+
+        finishedWhileHeld.Should().BeTrue(
+            "an already-cancelled call is refused before it takes the lock, so it does not queue behind the holder");
+        waiterFault.Should().BeOfType<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cts.Token, "the waiter's own token was already cancelled");
+        bbs.SignCalls.Should().Be(0, "the cancelled call did not reach the BBS provider");
+    }
+
     // ------------------------------------------------------------ KeyStoreSigner inherits it
 
     [Fact]
@@ -843,6 +952,21 @@ public class PreCancelledTokenTests
         (string Alias, KeyInstanceId InstanceId) holder,
         Func<CancellationToken, Task> waiterCall,
         CancellationTokenSource cts)
+        => RunAgainstAHeldLock(store, crypto, holder, () => waiterCall(cts.Token), onWaiterBlocked: cts.Cancel);
+
+    /// <summary>
+    /// The general form of <see cref="CallWhileAnotherCallHoldsTheLock"/>: once the waiter is
+    /// blocked on the lock, runs <paramref name="onWaiterBlocked"/> on the test thread, then
+    /// releases the holder, which runs <paramref name="holderBeforeReturning"/> on its own thread
+    /// while it still holds the lock.
+    /// </summary>
+    private static Exception? RunAgainstAHeldLock(
+        CapableInMemoryKeyStore store,
+        HostileCryptoProvider crypto,
+        (string Alias, KeyInstanceId InstanceId) holder,
+        Func<Task> waiterCall,
+        Action onWaiterBlocked,
+        Action? holderBeforeReturning = null)
     {
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
@@ -851,6 +975,85 @@ public class PreCancelledTokenTests
         {
             // Only the first provider call parks: a waiter that wrongly gets through must run on
             // and fail its assertions, not block behind a holder that is already gone.
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(30));
+                holderBeforeReturning?.Invoke();
+            }
+        };
+
+        Exception? holderFault = null;
+        Exception? waiterFault = null;
+        var holderThread = new Thread(() =>
+        {
+            try
+            {
+                store.SignAsync(
+                    new KeySignRequest(holder.Alias, holder.InstanceId, KeyStoreAlgorithms.Es256P1363, Payload),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                holderFault = ex;
+            }
+        }) { IsBackground = true };
+        var waiterThread = new Thread(() =>
+        {
+            try
+            {
+                waiterCall().GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                waiterFault = ex;
+            }
+        }) { IsBackground = true };
+
+        try
+        {
+            holderThread.Start();
+            entered.Wait(TimeSpan.FromSeconds(10))
+                .Should().BeTrue("the holder must reach the provider, and so hold the store's lock, within 10 s");
+
+            waiterThread.Start();
+            WaitUntilBlocked(waiterThread)
+                .Should().BeTrue("the waiter must block on the store's lock within 10 s");
+
+            onWaiterBlocked();
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holderThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the holder must finish once released");
+        waiterThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the waiter must finish once the lock is free");
+        holderFault.Should().BeNull("the call holding the lock had an uncancelled token and must succeed");
+        return waiterFault;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="waiterCall"/> while another call holds the store's lock, and reports
+    /// whether it finished <em>before</em> the holder was released, plus what it threw.
+    /// </summary>
+    /// <remarks>
+    /// A call refused before it takes the lock returns at once. One that queues for the lock
+    /// cannot finish until the holder lets go, so the 10 s join times out and reports
+    /// <c>false</c>. The holder is released in a <c>finally</c> either way, and every wait is
+    /// bounded (L15).
+    /// </remarks>
+    private static (bool FinishedWhileHeld, Exception? Fault) CallWhileTheLockIsHeld(
+        CapableInMemoryKeyStore store,
+        HostileCryptoProvider crypto,
+        (string Alias, KeyInstanceId InstanceId) holder,
+        Func<Task> waiterCall)
+    {
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var armed = 1;
+        crypto.ObserveKey = _ =>
+        {
             if (Interlocked.Exchange(ref armed, 0) == 1)
             {
                 entered.Set();
@@ -877,7 +1080,7 @@ public class PreCancelledTokenTests
         {
             try
             {
-                waiterCall(cts.Token).GetAwaiter().GetResult();
+                waiterCall().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
@@ -885,6 +1088,7 @@ public class PreCancelledTokenTests
             }
         }) { IsBackground = true };
 
+        bool finishedWhileHeld;
         try
         {
             holderThread.Start();
@@ -892,10 +1096,7 @@ public class PreCancelledTokenTests
                 .Should().BeTrue("the holder must reach the provider, and so hold the store's lock, within 10 s");
 
             waiterThread.Start();
-            WaitUntilBlocked(waiterThread)
-                .Should().BeTrue("the waiter must block on the store's lock within 10 s");
-
-            cts.Cancel();
+            finishedWhileHeld = waiterThread.Join(TimeSpan.FromSeconds(10));
         }
         finally
         {
@@ -905,7 +1106,7 @@ public class PreCancelledTokenTests
         holderThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the holder must finish once released");
         waiterThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the waiter must finish once the lock is free");
         holderFault.Should().BeNull("the call holding the lock had an uncancelled token and must succeed");
-        return waiterFault;
+        return (finishedWhileHeld, waiterFault);
     }
 
     /// <summary>

@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store, and to every member of `InMemoryKeyStore`. `KeyStoreSigner` passes its token to the
   store, so it gets the fix too. `CapableInMemoryKeyStore` checks the token again once it holds
   its backend lock, so a token cancelled while a call waited for the lock is also honored. The
+  exception is the legacy `GenerateAsync(alias, keyType)`, which generates the key before it
+  takes the lock and so checks the token only before generating. The
   store's own argument, disposal, capability and input-bound checks still run first, so an
   invalid request still reports its own fault. A provider call that has started is not
   interrupted. Cleanup code that passes an already-cancelled token now gets the cancellation
