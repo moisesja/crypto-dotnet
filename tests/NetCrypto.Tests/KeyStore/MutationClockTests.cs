@@ -5,7 +5,8 @@ namespace NetCrypto.Tests.KeyStore;
 /// <summary>
 /// Issue #114, FR-7b rule 5: a request mutation that takes effect records its outcome. Each of the
 /// three request mutations reads the injected clock at most once, under the backend lock, after its
-/// replay lookup, token check and duplicate-alias check, and before it changes anything. A clock
+/// replay lookup, its token check and, on generate and import, its duplicate-alias check, and
+/// before it changes anything. A clock
 /// that throws leaves the mutation with no effect and no receipt, so a retry under the same
 /// operation id is a fresh attempt. What the clock throws is classified the way the store
 /// classifies a provider's exception (#46): cancellation the caller requested and disposal of this
@@ -67,6 +68,18 @@ public class MutationClockTests
 
         /// <summary>Disposes the backend, then throws a <see cref="TimeoutException"/>.</summary>
         FailureAfterDisposingTheBackend,
+
+        /// <summary>
+        /// Throws an <see cref="OperationCanceledException"/> carrying the caller's live token, and
+        /// cancels that token only in its own <c>finally</c> block.
+        /// </summary>
+        CancellationOnlyInFinally,
+
+        /// <summary>
+        /// Throws an <see cref="ObjectDisposedException"/> while the store is live, and disposes the
+        /// store only in its own <c>finally</c> block.
+        /// </summary>
+        DisposalOnlyInFinally,
     }
 
     public static TheoryData<Mutation> AllMutations() => new(Enum.GetValues<Mutation>());
@@ -111,6 +124,9 @@ public class MutationClockTests
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.RetryAfter.Should().BeNull("the store has no retry delay to offer");
         thrown.InnerException.Should().BeSameAs(h.Clock.LastThrown, "the clock's exception is kept for diagnosis");
+        thrown.Message.Should().Be(
+            "The time provider failed to supply the mutation's commit time. The mutation was not applied.",
+            "the message is a claim about the call, and it holds because the clock is read before any change");
         h.Clock.Reads.Should().Be(1, "the call reached the clock, and read it once");
         await h.ShouldHaveHadNoEffectAsync();
     }
@@ -214,8 +230,21 @@ public class MutationClockTests
         using var h = await Harness.CreateAsync(mutation);
         h.Clock.FailFromRead = 2;
 
+        // Adversarial round 4, F3: what the backend and the material look like at the moment of
+        // the read, so the test checks "before it changes anything" and not only the outcome.
+        bool? nothingChangedYet = null;
+        h.Clock.OnRead = () => nothingChangedYet ??= mutation switch
+        {
+            Mutation.Generate => h.Generator.GenerateCalls == 0 && h.Backend.Keys.Count == 0,
+            Mutation.Import => !h.Material!.IsConsumed && h.Material.ReadCount == 0 && h.Backend.Keys.Count == 0,
+            _ => h.Backend.Keys.ContainsKey((Namespace, Alias))
+                && !h.Backend.Ledger.ContainsKey((Namespace, KeyMutationKind.Delete, h.OperationId.Value))
+                && IsUnwiped(h.StoredPair!),
+        };
+
         await h.RunAsync(h.Store);
 
+        nothingChangedYet.Should().BeTrue("the clock was read before the mutation changed anything");
         h.Clock.Reads.Should().Be(1, "the mutation reads the clock once, and a later read would fail");
         var receipt = await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId);
         receipt.Should().NotBeNull("the mutation took effect and recorded its outcome");
@@ -512,6 +541,19 @@ public class MutationClockTests
                 h.Backend.Dispose();
                 return new TimeoutException("the time service timed out");
             },
+
+            // Adversarial round 4, F4: the pass-through conditions are judged as the exception
+            // leaves the clock, before the clock's own finally blocks run.
+            WrappedFault.CancellationOnlyInFinally => () =>
+            {
+                h.Clock.Finally = callerCts.Cancel;
+                return new OperationCanceledException(callerCts.Token);
+            },
+            WrappedFault.DisposalOnlyInFinally => () =>
+            {
+                h.Clock.Finally = h.Store.Dispose;
+                return new ObjectDisposedException(nameof(ScriptedClock));
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(fault)),
         };
 
@@ -557,6 +599,19 @@ public class MutationClockTests
     }
 
     // ---------------------------------------------------------- helpers
+
+    private static bool IsUnwiped(KeyPair pair)
+    {
+        try
+        {
+            _ = pair.PublicKey;
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// A backend, a store over it whose clock and generator the test controls, and one request
@@ -743,6 +798,9 @@ public class MutationClockTests
         /// <summary>How far the clock moves between successful reads; zero by default.</summary>
         internal TimeSpan Step { get; set; }
 
+        /// <summary>Run in the clock's own <c>finally</c> block on every read, when set.</summary>
+        internal Action? Finally { get; set; }
+
         private int _successfulReads;
 
         /// <summary>The exception the last faulting read threw.</summary>
@@ -752,22 +810,30 @@ public class MutationClockTests
 
         public override DateTimeOffset GetUtcNow()
         {
-            Reads++;
-            OnRead?.Invoke();
-            if (Fault is { } fault)
+            try
             {
-                var thrown = fault();
-                LastThrown = thrown;
-                throw thrown;
-            }
+                Reads++;
+                OnRead?.Invoke();
+                if (Fault is { } fault)
+                {
+                    var thrown = fault();
+                    LastThrown = thrown;
+                    throw thrown;
+                }
 
-            if (FailFromRead is { } first && Reads >= first)
+                if (FailFromRead is { } first && Reads >= first)
+                {
+                    LastThrown = new ClockFailureException();
+                    throw LastThrown;
+                }
+
+                return FixedTime + (Step * _successfulReads++);
+            }
+            finally
             {
-                LastThrown = new ClockFailureException();
-                throw LastThrown;
+                // Runs after the store's exception filters have judged a thrown exception.
+                Finally?.Invoke();
             }
-
-            return FixedTime + (Step * _successfulReads++);
         }
     }
 
