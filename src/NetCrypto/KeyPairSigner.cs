@@ -12,10 +12,12 @@ namespace NetCrypto;
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
 /// For a signing algorithm, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, even if a custom provider accepts that representation.
-/// Both signing methods check their cancellation token once, after the disposal and argument
-/// checks and before signing begins. A token cancelled by then throws
-/// <see cref="OperationCanceledException"/>, and nothing is signed. A signing call that has
-/// started is not interrupted.
+/// Both signing methods check their cancellation token once, after the signer's own disposal and
+/// argument checks and before the key pair is touched or signing begins. A token cancelled by then
+/// throws <see cref="OperationCanceledException"/>, and nothing is signed. A fault only the key
+/// pair can reveal is not reached with a cancelled token: a key pair its owner disposed
+/// elsewhere, or a key of the wrong length or type for signing. A signing call that has started
+/// is not interrupted.
 /// </remarks>
 public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposable
 {
@@ -75,7 +77,8 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <inheritdoc />
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
-    /// signing began. A disposed signer reports that first.</exception>
+    /// signing began. A disposed signer reports that first; a fault only the key pair can reveal
+    /// is not reached.</exception>
     public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -90,7 +93,8 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not
-    /// secp256k1 are reported first.</exception>
+    /// secp256k1 are reported first; a fault only the key pair can reveal is not
+    /// reached.</exception>
     public Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

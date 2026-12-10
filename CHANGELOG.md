@@ -80,8 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   executed mutation could come back from a store that `Dispose` had already returned on. Every
   path that takes the lock, the request-based mutations included, now checks store disposal and
   then backend disposal first thing under it, ahead of the token. On the mutations this comes
-  before the replay lookup, so the refused call leaves no key, receipt or consumed import
-  material behind. (#48)
+  before the replay lookup, so the refused call answers no replay and leaves no key, receipt or
+  consumed import material behind. This applies to calls still waiting for the lock. A call that
+  already holds the lock when `Dispose` runs still completes. (#48)
 
 ## [1.9.1] - 2026-12-03
 
