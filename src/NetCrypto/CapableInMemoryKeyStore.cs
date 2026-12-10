@@ -1153,8 +1153,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <summary>
     /// Checks the shape of a pair the key generator returned, copies it into a pair that only
-    /// this store references, disposes the generator's instance (see the remarks for the one
-    /// exception), and then validates the copy.
+    /// this store references, disposes the generator's instance, and then validates the copy.
     /// Returns the copy, which the caller owns. Throws the validation failure unwrapped; the
     /// caller classifies it.
     /// </summary>

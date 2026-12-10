@@ -32,6 +32,12 @@ public class InterruptSafeWipeTests
         WhileWaiting,
 
         /// <summary>
+        /// The thread is interrupted while it waits, and again each time it is waiting once more:
+        /// a call that survives only the first interrupt still skips its wipe.
+        /// </summary>
+        Repeatedly,
+
+        /// <summary>
         /// An interrupt is already pending when the call starts: how a re-raised interrupt reaches
         /// the next wipe, for example the next pair in a store's disposal loop.
         /// </summary>
@@ -350,6 +356,160 @@ public class InterruptSafeWipeTests
         CapableStoreTestSupport.ShouldBeWiped(copies[1], "the generate that was refused wiped its copy");
     }
 
+    [Fact]
+    public async Task RequestDelete_Interrupted_WhileAnotherThreadHoldsTheStoredPairsLock_WipesItAndRecordsTheDelete()
+    {
+        // Delete wipes through KeyPair.Dispose. Only a pair the legacy import stored is reachable
+        // by another thread, which can then hold its lock. Before #122 the interrupt removed the
+        // key without wiping it and wrote no receipt, so a retry reported Deleted: false.
+        var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var store = CapableStoreTestSupport.NewStore();
+        await store.ImportAsync("k", pair);
+        var instanceId = (await store.GetInfoAsync("k"))!.InstanceId!.Value;
+        var operationId = CapableStoreTestSupport.NewOperationId();
+        KeyDeleteResult? result = null;
+
+        var deleter = RunInterruptedWhileHeld(
+            whileHeld => pair.WithPrivateKey(_ =>
+            {
+                whileHeld();
+                return 0;
+            }),
+            () => result = store.DeleteAsync(new KeyDeleteRequest(operationId, "k", instanceId)).GetAwaiter().GetResult(),
+            Timing.WhileWaiting);
+
+        deleter.Fault.Should().BeNull("an interrupt while the delete wipes the key must not stop it");
+        deleter.InterruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
+        result.Should().Be(new KeyDeleteResult(Deleted: true, Replayed: false));
+        CapableStoreTestSupport.ShouldBeWiped(pair, "delete destroys the key material");
+        var receipt = await store.GetMutationOutcomeAsync(KeyMutationKind.Delete, operationId);
+        receipt.Should().BeOfType<KeyDeletionOutcome>().Which.Deleted.Should().BeTrue("the delete was recorded");
+        (await store.DeleteAsync(new KeyDeleteRequest(operationId, "k", instanceId)))
+            .Should().Be(new KeyDeleteResult(Deleted: true, Replayed: true), "a retry replays the recorded delete");
+    }
+
+    // ---------------------------------------------------------- the legacy InMemoryKeyStore
+
+    [Fact]
+    public async Task LegacyStoreDispose_TakesNoneOfItsDictionarysLocks_SoAPendingInterruptCannotStopTheWipe()
+    {
+        // The legacy store keeps its keys in a ConcurrentDictionary. A wait for one of its internal
+        // locks can be ended by an interrupt, and Dispose used to take them (Keys, TryRemove)
+        // after marking the store disposed, so an interrupt left every key unwiped for good. Here
+        // another thread holds all of them and an interrupt is already pending.
+        var generator = new RecordingKeyGenerator();
+        var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
+        await store.GenerateAsync("a", KeyType.Ed25519);
+        await store.GenerateAsync("b", KeyType.P256);
+        var locks = DictionaryLocksOf(store);
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Exception? holderFault = null;
+        var holder = new Thread(() =>
+        {
+            var taken = 0;
+            try
+            {
+                foreach (var gate in locks)
+                {
+                    Monitor.Enter(gate);
+                    taken++;
+                }
+
+                held.Set();
+                release.Wait(Bound);
+            }
+            catch (Exception ex)
+            {
+                holderFault = ex;
+            }
+            finally
+            {
+                for (var i = taken - 1; i >= 0; i--)
+                    Monitor.Exit(locks[i]);
+            }
+        }) { IsBackground = true };
+        var disposer = new Worker(store.Dispose, interruptFirst: true);
+
+        try
+        {
+            holder.Start();
+            held.Wait(Bound).Should().BeTrue("the holder must take every lock of the store's dictionary");
+            disposer.Start();
+            disposer.Thread.Join(Bound).Should().BeTrue("Dispose must not wait for the dictionary's locks");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holder.Join(Bound).Should().BeTrue();
+        holderFault.Should().BeNull();
+        disposer.Fault.Should().BeNull("a pending interrupt must not make Dispose throw");
+        disposer.InterruptPendingAfterwards.Should().BeTrue("the interrupt is left pending");
+        generator.Returned.Should().HaveCount(2);
+        foreach (var stored in generator.Returned)
+            CapableStoreTestSupport.ShouldBeWiped(stored, "disposing the store wipes every stored key");
+    }
+
+    [Fact]
+    public void LegacyStoreGenerate_InterruptedWhileWaitingForItsDictionary_WipesTheGeneratedPair()
+    {
+        // The pair the generator made is the call's to wipe until the dictionary holds it. An
+        // interrupt that ends the wait for the dictionary's lock used to orphan it unwiped.
+        var generator = new RecordingKeyGenerator();
+        using var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
+        var locks = DictionaryLocksOf(store);
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Exception? holderFault = null;
+        var holder = new Thread(() =>
+        {
+            var taken = 0;
+            try
+            {
+                foreach (var gate in locks)
+                {
+                    Monitor.Enter(gate);
+                    taken++;
+                }
+
+                held.Set();
+                release.Wait(Bound);
+            }
+            catch (Exception ex)
+            {
+                holderFault = ex;
+            }
+            finally
+            {
+                for (var i = taken - 1; i >= 0; i--)
+                    Monitor.Exit(locks[i]);
+            }
+        }) { IsBackground = true };
+        var caller = new Worker(() => store.GenerateAsync("k", KeyType.Ed25519).GetAwaiter().GetResult());
+
+        try
+        {
+            holder.Start();
+            held.Wait(Bound).Should().BeTrue("the holder must take every lock of the store's dictionary");
+            caller.Start();
+            WaitUntilBlocked(caller.Thread).Should().BeTrue("the generate must wait to add its key");
+            caller.Thread.Interrupt();
+            caller.Thread.Join(Bound).Should().BeTrue("an interrupt ends the wait to add the key");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        holder.Join(Bound).Should().BeTrue();
+        holderFault.Should().BeNull();
+        caller.Fault.Should().BeOfType<ThreadInterruptedException>("the generate stopped before it stored anything");
+        generator.Returned.Should().ContainSingle();
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a generated pair the store did not keep is wiped");
+    }
+
     // ---------------------------------------------------------- harness
 
     /// <summary>
@@ -388,8 +548,17 @@ public class InterruptSafeWipeTests
             held.Wait(Bound).Should().BeTrue("the holder must take the lock");
             worker.Start();
             WaitUntilBlocked(worker.Thread).Should().BeTrue("the call must wait for the lock the holder has");
-            if (timing == Timing.WhileWaiting)
+            if (timing != Timing.AlreadyPending)
                 worker.Thread.Interrupt();
+            if (timing == Timing.Repeatedly)
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    WaitUntilBlocked(worker.Thread).Should().BeTrue("the call must go back to waiting after an interrupt");
+                    worker.Thread.Interrupt();
+                }
+            }
+
             worker.Thread.Join(StillWaiting).Should().BeFalse(
                 "an interrupt must not end the wait while the lock is held: the call would skip its wipe");
         }
@@ -448,13 +617,18 @@ public class InterruptSafeWipeTests
 
     private sealed class ReaderFault() : Exception("The test reader failed.");
 
-    /// <summary>Whether <paramref name="thread"/> is seen blocked for five polls in a row (about 50 ms).</summary>
+    /// <summary>
+    /// Whether <paramref name="thread"/> is seen blocked for five polls in a row (about 50 ms).
+    /// False at once if the thread has finished, as a call that throws out of its wait does.
+    /// </summary>
     private static bool WaitUntilBlocked(Thread thread)
     {
         var deadline = Environment.TickCount64 + 10_000;
         var consecutive = 0;
         while (Environment.TickCount64 < deadline)
         {
+            if (!thread.IsAlive)
+                return false;
             consecutive = (thread.ThreadState & ThreadState.WaitSleepJoin) != 0 ? consecutive + 1 : 0;
             if (consecutive >= 5)
                 return true;
@@ -470,6 +644,27 @@ public class InterruptSafeWipeTests
         var field = typeof(TransferableKeyMaterial).GetField("_gate", BindingFlags.NonPublic | BindingFlags.Instance);
         field.Should().NotBeNull("the test holds the material's own lock");
         return field!.GetValue(material)!;
+    }
+
+    /// <summary>
+    /// The internal lock objects of the legacy store's <c>ConcurrentDictionary</c>, by reflection on
+    /// runtime internals. If the runtime renames them, this fails loudly rather than letting the
+    /// tests pass without holding anything.
+    /// </summary>
+    private static object[] DictionaryLocksOf(InMemoryKeyStore store)
+    {
+        var keysField = typeof(InMemoryKeyStore).GetField("_keys", BindingFlags.NonPublic | BindingFlags.Instance);
+        keysField.Should().NotBeNull("the test reaches the store's dictionary");
+        var dictionary = keysField!.GetValue(store)!;
+        var tablesField = dictionary.GetType().GetField("_tables", BindingFlags.NonPublic | BindingFlags.Instance);
+        tablesField.Should().NotBeNull("the test reaches the dictionary's lock table");
+        var tables = tablesField!.GetValue(dictionary)!;
+        var locks = tables.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)
+            .Where(f => f.FieldType == typeof(object[]))
+            .Select(f => (object[])f.GetValue(tables)!)
+            .SingleOrDefault();
+        locks.Should().NotBeNullOrEmpty("the test holds the dictionary's own locks");
+        return locks!;
     }
 
     private static byte[] BackingArray(object owner, string name)

@@ -226,7 +226,9 @@ public sealed class KeyPair : IDisposable
     /// <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <remarks>
-    /// Waits for an in-flight <see cref="WithPrivateKey{T}"/> borrow to return before wiping.
+    /// Waits until no other call holds this pair's per-instance lock (for example a
+    /// <see cref="WithPrivateKey{T}"/> borrow, or a key store's call into its crypto provider) and
+    /// then wipes.
     /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is
     /// interrupted while it waits, this call still wipes the material and returns, and the
     /// interrupt stays pending on the thread, as if it had arrived just after the call returned.
