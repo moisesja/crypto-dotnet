@@ -34,10 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CVE-2026-128145, high, denial of service) covers 10.0.0 through 10.0.15.
   `Microsoft.IdentityModel.Tokens` 8.19.1 asks only for `>= 10.0.2`, as does 8.25.0, the latest
   release. NuGet therefore resolved 10.0.2 for NetCrypto and for its consumers, and NuGet
-  audit failed the warnings-as-errors build. On `net10.0` that package's assembly forwards
-  20 of its 21 public types, `AesGcm` among them, to the shared framework, which the same
-  advisory covers. The package floor does not patch the runtime: applications must also run
-  on .NET runtime 10.0.16 or later. (#119)
+  audit failed the warnings-as-errors build.
+  The floor clears the audit but changes no code that runs. Neither NetCrypto nor
+  `Microsoft.IdentityModel.Tokens` references that assembly on `net10.0`, and its `net10.0`
+  method bodies are identical in 10.0.2 and 10.0.16. The code the advisory fixes runs from the
+  .NET 10 shared framework, which the same advisory covers. Framework-dependent applications
+  must run on .NET runtime 10.0.16 or later. Self-contained applications must be republished
+  with an SDK that bundles runtime 10.0.16 (SDK 10.0.405 or 10.0.116); NuGet audit does not
+  check the runtime pack. (#119)
 - CI audits the native zkryptium lockfile on pushes, pull requests and a weekly
   schedule. Releases require the same Rust dependency audit and promote NuGet
   audit warnings to errors during packaging. (#53)
