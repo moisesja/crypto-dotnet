@@ -48,7 +48,7 @@ internal static class CapableStoreTestSupport
 /// <remarks>
 /// Thread-safe: the lock-wait tests generate on background threads.
 /// </remarks>
-internal sealed class CountingKeyGenerator : IKeyGenerator
+internal sealed class RecordingKeyGenerator : IKeyGenerator
 {
     private readonly IKeyGenerator _inner = CapableStoreTestSupport.KeyGenerator;
     private readonly object _gate = new();

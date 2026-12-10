@@ -64,20 +64,13 @@ public enum KeyStoreError
 /// still surface as parameter-named <see cref="ArgumentException"/> /
 /// <see cref="ArgumentNullException"/> before any backend work (NFR-3): a caller's own mistake
 /// is not a backend condition and must not be retried as one. Likewise, the legacy
-/// <see cref="IKeyStore"/> members keep their documented BCL exceptions unchanged, such as an
-/// argument fault, an alias that already exists or holds no key, disposal and cancellation.
+/// <see cref="IKeyStore"/> members keep their documented BCL exceptions unchanged — adopting
+/// <see cref="ICapableKeyStore"/> changes no existing behavior.
 /// </para>
 /// <para>
-/// No exception type of the backend that performs the operation (for
-/// <see cref="CapableInMemoryKeyStore"/>, its key generator and cryptographic providers) escapes a
-/// member that <see cref="ICapableKeyStore"/> adds to <see cref="IKeyStore"/>. A wrapped exception is retained as
-/// <see cref="Exception.InnerException"/> for diagnosis. Use the outer <see cref="Error"/> and
-/// <see cref="RetryAfter"/> for error handling and retry policy. A store may report a backend
-/// failure in a legacy member the same way. <see cref="CapableInMemoryKeyStore"/> does so for a
-/// key-generator failure in its legacy
-/// <see cref="CapableInMemoryKeyStore.GenerateAsync(string, KeyType, CancellationToken)"/>. Its
-/// legacy signing and key agreement keep their documented exceptions and otherwise let an
-/// injected provider's own exception through, as <see cref="InMemoryKeyStore"/> does.
+/// No backend exception type escapes a capable-store member. A wrapped exception is retained
+/// as <see cref="Exception.InnerException"/> for diagnosis. Use the outer
+/// <see cref="Error"/> and <see cref="RetryAfter"/> for error handling and retry policy.
 /// </para>
 /// </remarks>
 public sealed class KeyStoreException : Exception

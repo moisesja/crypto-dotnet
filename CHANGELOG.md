@@ -41,24 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signing operation leaves two complete copies of the private key in uncleared backend-owned
   managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5.
   Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107). (#38, #101)
-- `CapableInMemoryKeyStore` now copies each key pair its generator returns into one that only
-  the store references, as soon as the generator returns it. It wipes the generator's instance
-  and validates and stores only the copy. This applies to both `GenerateAsync` overloads and to
-  `ImportAsync(KeyImportRequest)`. Earlier versions validated and stored the generator's
-  instance. A generator that kept it could dispose it and leave the store holding a wiped key. It
-  could also return it again, making two aliases share one key and letting a later refused call
-  wipe the key already stored. The store also no longer leaves a key unwiped when it does not
-  store it:
-  - The legacy `GenerateAsync(alias, keyType)` generates its key before it takes the backend
-    lock. It left that key unwiped when the store or backend was disposed while the call waited
-    for the lock, a case the in-lock store check below (#48) also reaches, and when the waiting
-    thread was interrupted.
-  - `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` left it unwiped when
-    an injected `TimeProvider` threw before the commit.
-  - When the generator or the `TimeProvider` disposed the store or its backend during the call,
-    the call still committed the key and reported success. With the backend disposed, the key went
-    into a backend whose `Dispose` had already run, and nothing ever wiped it. They now throw
-    `ObjectDisposedException` and commit nothing. (#39)
 
 ### Internal
 
@@ -101,20 +83,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the replay lookup, so the refused call answers no replay and leaves no key, receipt or
   consumed import material behind. This applies to calls still waiting for the lock. A call that
   already holds the lock when `Dispose` runs still completes. (#48)
-- `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)`, the inherited `IKeyStore` overload,
-  now checks its key generator as `GenerateAsync(KeyGenerateRequest)` does. An exception from
-  the generator surfaces as `KeyStoreException(Unavailable)` with the original as
-  `InnerException`. Earlier versions let it escape unchanged, for example a native-library load
-  failure for a BLS key type. A `null` result, which used to throw `NullReferenceException`, is
-  rejected the same way. So is a pair that is disposed, malformed or of another key type, or
-  whose public half does not belong to its private half. Earlier versions stored such a pair and
-  returned its public key. A rejected pair is disposed. Argument faults, a duplicate alias,
-  disposal and cancellation keep their exceptions and are still reported first. Code that caught
-  a generator's own exception type from this overload must catch `KeyStoreException` and read
-  `InnerException`. A generator that calls a store member on the same thread is now reported
-  the same way, with the re-entry `InvalidOperationException` as `InnerException`. The store now
-  disposes the pair the generator returned as soon as it has copied it, whether or not the call
-  then succeeds, so a generator must not use that instance after returning it. (#39)
 
 ## [1.9.1] - 2026-12-03
 

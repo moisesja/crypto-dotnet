@@ -3,7 +3,8 @@ using FluentAssertions;
 namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
-/// Issue #39, adversarial round 1. The store must own the key it keeps. A key generator is
+/// Issue #39, adversarial rounds 1 and 2, request-based generate and import. The store must own
+/// the key it keeps. A key generator is
 /// injected code: it may keep the pair it returned, dispose it later or return it again, and it
 /// (or the injected time provider) may dispose the store or its backend while the call runs
 /// under the backend lock. None of that may leave the store holding a wiped key, wipe a key the
@@ -16,7 +17,6 @@ public class GeneratorOwnershipTests
     public enum Path
     {
         RequestGenerate,
-        LegacyGenerate,
         RequestImport,
     }
 
@@ -43,7 +43,8 @@ public class GeneratorOwnershipTests
         backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(
             copies.Copies[0], "the store keeps the copy that only it references");
 
-        var signature = await store.SignAsync("k", Payload);
+        var signature = await store.SignAsync(
+            new KeySignRequest("k", info.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, info.PublicKey, Payload, signature)
             .Should().BeTrue("the stored copy is the validated key");
     }
@@ -70,11 +71,12 @@ public class GeneratorOwnershipTests
             "the instance came back disposed, because the store wiped it after copying it")).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<ObjectDisposedException>();
-        (await store.GetInfoAsync("b")).Should().BeNull("a rejected pair is not stored");
+        backend.Keys.Should().NotContainKey(("ns", "b"), "a rejected pair is not stored");
         backend.Keys[("ns", "a")].KeyPair.Should().NotBeSameAs(
             generator.Returned[0], "the first alias holds the store's copy, not the generator's instance");
 
-        var signature = await store.SignAsync("a", Payload);
+        var signature = await store.SignAsync(
+            new KeySignRequest("a", first.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, first.PublicKey, Payload, signature)
             .Should().BeTrue("the key stored under the first alias was neither shared nor wiped");
     }
@@ -90,7 +92,6 @@ public class GeneratorOwnershipTests
             data.Add(Path.RequestGenerate, "clock", disposed);
             data.Add(Path.RequestImport, "generator", disposed);
             data.Add(Path.RequestImport, "clock", disposed);
-            data.Add(Path.LegacyGenerate, "generator", disposed);
         }
 
         return data;
@@ -135,10 +136,7 @@ public class GeneratorOwnershipTests
         }
         else
         {
-            using var observer = new CapableInMemoryKeyStore(
-                backend, new KeyStoreNamespaceId("ns"),
-                CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
-            (await observer.ListAsync()).Should().BeEmpty("a disposed store commits nothing");
+            backend.Keys.Should().BeEmpty("a disposed store commits nothing");
             backend.Ledger.Should().BeEmpty("a disposed store records no receipt");
         }
     }
@@ -150,7 +148,7 @@ public class GeneratorOwnershipTests
     {
         // Round 1 T1: the request overload checks the alias under the lock before it generates,
         // so a duplicate alias costs no key and leaves nothing to wipe.
-        var generator = new CountingKeyGenerator();
+        var generator = new RecordingKeyGenerator();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = NewStore(backend, generator);
         await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
@@ -180,8 +178,6 @@ public class GeneratorOwnershipTests
             case Path.RequestGenerate:
                 return (await store.GenerateAsync(
                     new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), alias, KeyType.Ed25519))).Info;
-            case Path.LegacyGenerate:
-                return await store.GenerateAsync(alias, KeyType.Ed25519);
             case Path.RequestImport:
                 using (var owned = material is null ? TransferableKeyMaterial.FromKeyPair(source) : null)
                 {

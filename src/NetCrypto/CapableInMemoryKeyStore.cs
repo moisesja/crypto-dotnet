@@ -695,32 +695,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <inheritdoc />
     /// <remarks>
-    /// <para>
     /// Scoped to <see cref="NamespaceId"/> like every other member, and it still mints a
     /// <see cref="KeyInstanceId"/> so the returned info carries one. It is <b>not</b> idempotent
     /// — the legacy signature has nowhere to put an operation id — so use
     /// <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/> where a retry is
     /// possible.
-    /// </para>
-    /// <para>
-    /// It treats the key generator as <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/>
-    /// does. It copies the pair the generator returned into one that only the store references,
-    /// disposes the generator's instance at once, and validates and stores only the copy. A
-    /// generator failure or an unusable pair is reported as a <see cref="KeyStoreException"/> with
-    /// <see cref="KeyStoreError.Unavailable"/> and the original exception as its
-    /// <see cref="Exception.InnerException"/>, before anything is stored. A generator that keeps
-    /// its instance, and disposes it, writes to it or returns it again, cannot change a key the
-    /// store holds. A copy the store does not store, for any reason, is disposed. Because the key
-    /// is generated before the call takes the backend lock, a failing generator is reported even
-    /// for an alias that already exists.
-    /// </para>
     /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="alias"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="alias"/> is empty, contains a control character or an unpaired surrogate, or is longer than the store's alias bound; or <paramref name="keyType"/> is not a defined <see cref="KeyType"/>.</exception>
-    /// <exception cref="ObjectDisposedException">The store or its backend is disposed, including when either was disposed while the call generated the key or waited for the backend lock, in which case the generated pair is disposed.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled when the call checked it, before it generates the key. The token is not checked again. An invalid argument, or a store or backend already disposed, reports its own fault first.</exception>
-    /// <exception cref="InvalidOperationException"><paramref name="alias"/> already exists in this store's namespace, and the generated pair is disposed; or the call was made on a thread that is already running an operation of a <see cref="CapableInMemoryKeyStore"/>, such as from a provider or key generator one invoked.</exception>
-    /// <exception cref="KeyStoreException"><see cref="KeyStoreError.Unavailable"/>: the key generator threw, returned <c>null</c>, or returned a pair that is disposed, malformed or of another key type, or whose public half is not derived from its private half. Nothing is stored, the pair the generator returned and the store's copy of it are disposed, and the generator's exception or the validation failure is the <see cref="Exception.InnerException"/>.</exception>
     public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default)
     {
         KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
@@ -731,35 +711,21 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // Scope entered before the generator runs, matching the request-based path — a
         // reentrant key generator is refused on both.
         using var operation = OperationScope.Enter();
-        // The store's own validated copy, made before the lock; the generator's instance is
-        // already wiped, so nothing a generator can hold is touched under the backend lock.
-        var keyPair = GenerateValidatedKeyPair(keyType, out var publicKey);
-
-        // Every path that does not store the copy wipes it (FR-18): the store or the backend
-        // disposed while the call waited for the lock (the in-lock store check from #48 and the
-        // backend check both throw here), a duplicate alias, or the waiting thread interrupted in
-        // Monitor.Enter. The finally encloses the lock statement itself so that last case is
-        // covered too; a dispose placed inside the lock could not see it.
-        var stored = false;
-        try
+        var keyPair = _keyGenerator.Generate(keyType);
+        lock (_backend.Gate)
         {
-            lock (_backend.Gate)
+            ThrowIfDisposed();
+            if (_backend.Keys.ContainsKey(KeyKey(alias)))
             {
-                ThrowIfDisposed();
-                if (_backend.Keys.ContainsKey(KeyKey(alias)))
-                    throw new InvalidOperationException($"Key alias '{alias}' already exists.");
-
-                var instanceId = NewInstanceId();
-                var info = NewInfo(alias, keyType, publicKey, instanceId);
-                _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-                stored = true;
-                return Task.FromResult(info);
-            }
-        }
-        finally
-        {
-            if (!stored)
+                // The freshly generated pair never escaped — destroy it rather than orphan it.
                 keyPair.Dispose();
+                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
+            }
+
+            var instanceId = NewInstanceId();
+            var info = NewInfo(alias, keyPair, instanceId);
+            _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
+            return Task.FromResult(info);
         }
     }
 
@@ -1098,7 +1064,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <summary>
     /// Runs the injected key generator and returns the store's own validated copy of what it
-    /// returned (NFR-6, FR-7b rule 11). Both <c>GenerateAsync</c> overloads call it.
+    /// returned (NFR-6, FR-7b rule 11), for <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/>.
     /// </summary>
     /// <remarks>
     /// Rejects a generator that throws, and a result that is <c>null</c>, of another key type,
@@ -1144,10 +1110,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// validation: dispose it, return it again so two aliases share one key, or write through a
     /// span it is lent. So the store copies first, in one borrow, and validates only the copy:
     /// what it validates is what it stores. The generator's instance is disposed at once, on
-    /// every path; disposing it can never wipe a key the store holds. The copy is made before the
-    /// caller takes the backend lock where it can be (the legacy generate), so the generator's
-    /// own pair lock is never taken under the backend lock there. A pair the generator disposed
-    /// before the copy cannot be borrowed, and that <see cref="ObjectDisposedException"/>
+    /// every path; disposing it can never wipe a key the store holds. A pair the generator
+    /// disposed before the copy cannot be borrowed, and that <see cref="ObjectDisposedException"/>
     /// reaches the caller's classification like any other validation failure.
     /// </remarks>
     private KeyPair OwnValidatedCopy(KeyPair returned, KeyType expectedType, out byte[] publicKey)
