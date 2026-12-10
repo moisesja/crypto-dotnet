@@ -701,7 +701,8 @@ duplicate alias do not read it.
 Then it checks store disposal, backend disposal and the caller's token again, in the order every
 entry point uses. The clock is injected code that can dispose either under the lock, and it may run
 long enough for the caller to cancel. Nothing has changed yet, so a token cancelled while the clock
-ran is honored with `OperationCanceledException` (rule 6). Whatever the clock does, the mutation
+ran is honored with `OperationCanceledException` (rule 6), if the store and backend are still live;
+a clock that also disposed either one gets `ObjectDisposedException`. Whatever the clock does, the mutation
 itself changes nothing and records nothing unless the clock returns a time, the store and backend
 are still live, and the caller's token is not cancelled.
 

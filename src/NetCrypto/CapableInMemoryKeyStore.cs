@@ -82,7 +82,7 @@ namespace NetCrypto;
 /// recognized replay is still answered (see the cancellation rule on
 /// <see cref="ICapableKeyStore"/>). They check it twice there: before they read the injected
 /// clock, and again once it has returned, so a token cancelled while the clock ran is honored
-/// too. They too re-check store and backend disposal first thing
+/// too, if the store and backend are still live. They too re-check store and backend disposal first thing
 /// under the lock, before the replay lookup, so a store or backend disposed while one waited is
 /// reported before any read or change. A transferred import's material is then left unread and
 /// still the caller's.
@@ -185,8 +185,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// an <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
     /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either
     /// way the mutation itself changes nothing and records no receipt. A caller's token cancelled
-    /// while the clock runs is honored when it returns, with
-    /// <see cref="OperationCanceledException"/> and no change.
+    /// while the clock runs is honored when it returns, if the store and backend are still live,
+    /// with <see cref="OperationCanceledException"/> and no change. If the clock also disposed
+    /// either one, the call reports <see cref="ObjectDisposedException"/> instead.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>
@@ -1321,7 +1322,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// clock failure therefore leaves the mutation with no effect and no receipt. Once the clock
     /// returns, it checks store disposal, backend disposal and the caller's token, in the order
     /// every entry point uses, so a token cancelled while the clock ran is honored before anything
-    /// changes.
+    /// changes, if the store and backend are still live.
     /// </summary>
     /// <remarks>
     /// The classification mirrors <see cref="RouteToProvider"/> (#46). An
