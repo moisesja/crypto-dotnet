@@ -285,13 +285,18 @@ public class MutationClockTests
 
     [Theory]
     [MemberData(nameof(AllMutations))]
-    public async Task AReplay_IsAnsweredWithoutReadingTheClock(Mutation mutation)
+    public async Task AReplay_IsAnsweredWithoutReadingTheClock_EvenWhenCancelled(Mutation mutation)
     {
         // Adversarial round 1, F2: the clock is read after the replay lookup, so a recorded
         // outcome is answered even while the clock fails.
         using var h = await Harness.CreateAsync(mutation);
         await h.RunAsync(h.Store);
         h.Clock.Fault = () => new ClockFailureException();
+
+        // PR #123 review: a recognized replay is answered even with a cancelled token (FR-7b
+        // rule 6), because the replay lookup comes before both token checks.
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
 
         bool replayed;
         switch (mutation)
@@ -300,16 +305,16 @@ public class MutationClockTests
                 // The first call spent the material, so the caller re-sends the same key.
                 using (var resent = TransferableKeyMaterial.FromKeyPair(h.Source!))
                 {
-                    replayed = (await h.Store.ImportAsync(new KeyImportRequest(h.OperationId, Alias, resent))).Replayed;
+                    replayed = (await h.Store.ImportAsync(new KeyImportRequest(h.OperationId, Alias, resent), cts.Token)).Replayed;
                     resent.ReadCount.Should().Be(0, "a replay destroys the material without reading it");
                 }
 
                 break;
             case Mutation.Generate:
-                replayed = (await h.Store.GenerateAsync(h.GenerateRequest)).Replayed;
+                replayed = (await h.Store.GenerateAsync(h.GenerateRequest, cts.Token)).Replayed;
                 break;
             default:
-                replayed = (await h.Store.DeleteAsync(h.DeleteRequest!)).Replayed;
+                replayed = (await h.Store.DeleteAsync(h.DeleteRequest!, cts.Token)).Replayed;
                 break;
         }
 
@@ -408,37 +413,61 @@ public class MutationClockTests
 
     [Theory]
     [MemberData(nameof(AllMutations))]
-    public async Task ATokenCancelledWhileTheClockRuns_IsNotCheckedAgain_AndTheMutationTakesEffect(Mutation mutation)
+    public async Task ATokenCancelledWhileTheClockRuns_IsHonoredWhenTheClockReturns_AndTheMutationHasNoEffect(
+        Mutation mutation)
     {
-        // Adversarial round 2, T3: the token is checked once, before the clock. A clock that
-        // cancels the caller's token and returns does not stop the mutation, which then records
-        // its outcome (FR-7b rule 6 allows either, and this is the documented one).
+        // PR #123 review, P1: the clock is injected and can be slow. A token the caller cancels
+        // while it runs is honored once it returns, before the generator runs, the material is
+        // accepted or the key is removed (FR-7b rule 6). Before the fix the mutation went ahead
+        // and recorded a success receipt.
         using var h = await Harness.CreateAsync(mutation);
         using var cts = new CancellationTokenSource();
         h.Clock.OnRead = cts.Cancel;
 
-        await h.RunAsync(h.Store, cts.Token);
+        var act = () => h.RunAsync(h.Store, cts.Token);
 
-        cts.IsCancellationRequested.Should().BeTrue("the clock cancelled the caller's token");
-        var receipt = await h.Restart().GetMutationOutcomeAsync(h.Kind, h.OperationId);
-        receipt.Should().NotBeNull("the mutation went ahead and recorded its outcome");
+        (await act.Should().ThrowExactlyAsync<OperationCanceledException>(
+                "the caller cancelled before anything changed"))
+            .Which.CancellationToken.Should().Be(cts.Token, "the cancellation is the caller's");
+        h.Clock.Reads.Should().Be(1, "the call read the clock, and the caller cancelled while it ran");
+        await h.ShouldHaveHadNoEffectAsync();
+    }
 
-        // Adversarial round 3, F6: the effect itself, not only a receipt.
-        switch (mutation)
+    public static TheoryData<Mutation, string> AllMutationsAndDisposalWithCancellation()
+    {
+        var data = new TheoryData<Mutation, string>();
+        foreach (var mutation in Enum.GetValues<Mutation>())
         {
-            case Mutation.Generate:
-                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was generated and stored");
-                break;
-            case Mutation.Import:
-                h.Material!.IsConsumed.Should().BeTrue("the material was accepted");
-                h.Backend.Keys.Should().ContainKey((Namespace, Alias), "the key was imported and stored");
-                break;
-            case Mutation.Delete:
-                receipt.Should().BeOfType<KeyDeletionOutcome>().Which.Deleted.Should().BeTrue("the key was deleted");
-                h.Backend.Keys.Should().NotContainKey((Namespace, Alias), "the key is gone");
-                CapableStoreTestSupport.ShouldBeWiped(h.StoredPair!, "the delete destroyed the key material");
-                break;
+            data.Add(mutation, "store");
+            data.Add(mutation, "backend");
         }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMutationsAndDisposalWithCancellation))]
+    public async Task AClockThatDisposesAndCancelsAndReturns_GetsDisposal_ReportedBeforeTheCancellation(
+        Mutation mutation, string disposed)
+    {
+        // PR #123 review, P1: after the clock returns, the store checks store disposal, backend
+        // disposal and the token, in the order every entry point uses.
+        using var h = await Harness.CreateAsync(mutation);
+        using var cts = new CancellationTokenSource();
+        h.Clock.OnRead = () =>
+        {
+            cts.Cancel();
+            if (disposed == "store")
+                h.Store.Dispose();
+            else
+                h.Backend.Dispose();
+        };
+
+        var act = () => h.RunAsync(h.Store, cts.Token);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>(
+            $"the {disposed} was disposed, and disposal is reported before cancellation");
+        await h.ShouldHaveHadNoEffectAsync();
     }
 
     [Theory]

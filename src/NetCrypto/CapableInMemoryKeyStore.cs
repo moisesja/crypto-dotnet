@@ -80,7 +80,9 @@ namespace NetCrypto;
 /// store does not stop the call for cancellation. The request-based mutations instead check the
 /// token only inside the backend lock, after the replay lookup and before anything changes, so a
 /// recognized replay is still answered (see the cancellation rule on
-/// <see cref="ICapableKeyStore"/>). They too re-check store and backend disposal first thing
+/// <see cref="ICapableKeyStore"/>). They check it twice there: before they read the injected
+/// clock, and again once it has returned, so a token cancelled while the clock ran is honored
+/// too. They too re-check store and backend disposal first thing
 /// under the lock, before the replay lookup, so a store or backend disposed while one waited is
 /// reported before any read or change. A transferred import's material is then left unread and
 /// still the caller's.
@@ -182,7 +184,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// original as the inner exception. Two pass through instead, checked by exception filters:
     /// an <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
     /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either
-    /// way the mutation itself changes nothing and records no receipt.
+    /// way the mutation itself changes nothing and records no receipt. A caller's token cancelled
+    /// while the clock runs is honored when it returns, with
+    /// <see cref="OperationCanceledException"/> and no change.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>
@@ -267,9 +271,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
             }
 
-            // Nothing has happened yet, and nothing does before the clock read below. Once the
-            // clock has been read the mutation goes ahead, so cancellation is never consulted
-            // again — a cancelled token must not be reported as a rollback that did not occur.
+            // Nothing has happened yet. An already-cancelled call stops here, before the clock is
+            // read; ReadCommitTime checks the token again once the clock has returned. Past that
+            // second check the mutation is irreversible, so cancellation is never consulted again
+            // — a cancelled token must not be reported as a rollback that did not occur.
             ct.ThrowIfCancellationRequested();
 
             if (_backend.Keys.ContainsKey(KeyKey(request.Alias)))
@@ -1312,7 +1317,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// Reads the injected clock for a request-based mutation's receipt. Each request mutation
     /// calls this at most once, under the backend lock, after its replay lookup, its token check
     /// and (on generate and import) its duplicate-alias check, and before it changes anything. A
-    /// clock failure therefore leaves the mutation with no effect and no receipt.
+    /// clock failure therefore leaves the mutation with no effect and no receipt. Once the clock
+    /// returns, it checks store disposal, backend disposal and the caller's token, in the order
+    /// every entry point uses, so a token cancelled while the clock ran is honored before anything
+    /// changes.
     /// </summary>
     /// <remarks>
     /// The classification mirrors <see cref="RouteToProvider"/> (#46). An
@@ -1348,8 +1356,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         }
 
         // The clock is injected code running under the backend lock, and the operation scope
-        // does not refuse Dispose: it may have disposed the store or its backend.
-        ThrowIfDisposed();
+        // does not refuse Dispose: it may have disposed the store or its backend. It may also
+        // have run long enough for the caller to cancel. Nothing has changed yet, so this is the
+        // last point at which cancellation is honored (FR-7b rule 6): the callers go straight on
+        // to the generator, the material's acceptance, or the removal.
+        ThrowIfDisposedOrCancelled(ct);
         return now;
     }
 

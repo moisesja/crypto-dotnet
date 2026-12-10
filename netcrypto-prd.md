@@ -698,9 +698,12 @@ duplicate alias do not read it.
   public metadata earlier, before the lock);
 - delete reads it before it removes or wipes the key.
 
-Then it re-checks store and backend disposal, because the clock is injected code that can dispose
-either under the lock. Whatever the clock does, the mutation itself changes nothing and records
-nothing unless the clock returns a time and the store and backend are still live.
+Then it checks store disposal, backend disposal and the caller's token again, in the order every
+entry point uses. The clock is injected code that can dispose either under the lock, and it may run
+long enough for the caller to cancel. Nothing has changed yet, so a token cancelled while the clock
+ran is honored with `OperationCanceledException` (rule 6). Whatever the clock does, the mutation
+itself changes nothing and records nothing unless the clock returns a time, the store and backend
+are still live, and the caller's token is not cancelled.
 
 A clock that throws without disposing anything leaves the mutation with no effect. No key is
 generated. Import material is unread and still the caller's, so the caller can retry with it
@@ -740,10 +743,10 @@ case. No other member reads the clock. `GetMutationOutcomeAsync` returns stored 
 the legacy `IKeyStore` members write none.
 
 **Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
-they check the token once, after the replay lookup and before they change anything, so a
-recognized replay is still answered. Since #114 the clock read comes between that check and the
-first change, and the token is not checked again after the clock returns. A token cancelled while
-the clock runs surfaces only if the clock itself throws an `OperationCanceledException`. Every other member checks the token after the checks
+they check the token after the replay lookup and before they change anything, so a recognized
+replay is still answered. Since #114 they read the injected clock after that check, so they check
+the token again once the clock returns, at the last point before acceptance (see "Clock reads in
+the reference store"). Every other member checks the token after the checks
 the store makes on the call itself. That covers discovery, `GetMutationOutcomeAsync`, both
 `GetInfoAsync` overloads, `SignAsync`, `SignBbsAsync`, `DeriveSharedSecretAsync` and every
 inherited `IKeyStore` member. The store's own checks are arguments, store disposal, algorithm,
@@ -875,8 +878,11 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   - A generator's `OperationCanceledException` after it cancelled the caller's token, and its
     `ObjectDisposedException` after it disposed the store or backend, give `Unavailable`, on
     generate and on import.
-  - A clock that cancels the caller's token and returns does not stop the mutation: it takes
-    effect and records its outcome.
+  - A clock that cancels the caller's token and returns gets `OperationCanceledException`
+    carrying that token, with no effect and no receipt: the generator is not run, the material is
+    unread, and the delete target is still stored and signs. A clock that also disposes the store
+    or backend gets `ObjectDisposedException`, because disposal is reported first. A recognized
+    replay is still answered with a cancelled token, without reading the clock.
   - A clock that disposes the store or backend and returns gets `ObjectDisposedException` before
     the generator runs, the material is read or the delete removes the key.
   - Each test fails with its fix reverted or under an isolating mutant.
