@@ -396,11 +396,22 @@ consistent with `ICryptoProvider.DeriveSharedSecret`), so a non-extractable (e.g
 participate in ECDH-based decryption (JOSE `ECDH-ES`/`ECDH-1PU`, DIDComm anoncrypt/authcrypt). The
 private scalar never leaves the store.
 
+**Cancellation (issue #48, 1.10.0):** `InMemoryKeyStore` observes the token on every member. It
+checks it once, after argument validation and the disposal check, and before it reads, stores,
+generates or deletes a key or invokes a provider. A token cancelled by then throws
+`OperationCanceledException`, and the call has no effect: a `KeyPair` passed to `ImportAsync`
+stays the caller's. Argument faults the store detects itself therefore take precedence. Faults
+that depend on the stored key, or that only the generator or provider can detect, are not
+reached: a missing alias, a malformed peer key, or a stored key that cannot do ECDH. A provider
+call that has started is not interrupted. `KeyStoreSigner` passes its token to the store and
+inherits this behavior.
+
 **Acceptance criteria:**
 - [ ] Migrated tests (incl. `tests/NetDid.Core.Tests/KeyStore/`) pass unmodified.
 - [ ] `KeyPairSigner.SignAsync` output verifies via `ICryptoProvider.Verify` for Ed25519 and P-256.
 - [ ] A test-double `IKeyStore` proves `KeyStoreSigner` never reads private key material (signature delegated; only alias + public key held).
 - [ ] `IKeyStore.DeriveSharedSecretAsync` returns a Z byte-for-byte identical to `ICryptoProvider.DeriveSharedSecret` for the extractable equivalent, across **X25519, P-256, P-384, P-521**, without exposing the private scalar; a non-ECDH stored key throws `ArgumentException`, an unknown alias throws `KeyNotFoundException`.
+- [ ] A token cancelled before the call makes every `InMemoryKeyStore` member throw `OperationCanceledException`. The call has no effect, and the provider and key generator are not invoked. An imported `KeyPair` stays usable, and an unknown alias reports the cancellation rather than `KeyNotFoundException`. An invalid argument or a disposed store still reports its own exception. `KeyStoreSigner` surfaces the cancellation on both signing paths. Each test fails with the check reverted (issue #48).
 
 ### FR-7b — Capability-bearing key-custody surface (`ICapableKeyStore`, 1.6.0, issue #26)
 
@@ -602,8 +613,8 @@ correct):
 
 **Reference implementation.** `CapableInMemoryKeyStore` implements all of it end to end, over a
 shared `InMemoryKeyStoreBackend` (keys keyed by `(namespace, alias)`, mutation ledger keyed by
-`(namespace, kind, operationId)`). It is a **sibling** of `InMemoryKeyStore`, which is left byte-
-for-byte untouched. Sharing the backend across instances is what makes namespace isolation and
+`(namespace, kind, operationId)`). It is a **sibling** of `InMemoryKeyStore`, which 1.6.0 left
+byte-for-byte untouched. Sharing the backend across instances is what makes namespace isolation and
 receipt durability testable at all — over separate dictionaries both claims are vacuous. Of the
 taxonomy it produces `Unsupported`, `IdempotencyConflict`, and `Unavailable`; it never produces
 `AccessDenied`, `Throttled`, or `OutcomeUnknown`, because it has no remote call to be denied,
@@ -619,6 +630,23 @@ surfaces as `ArgumentException(request)`. The reference store currently applies 
 classification to any provider `CryptographicException` during agreement, since providers also
 use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
 internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
+
+**Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
+they check the token at the last point before acceptance, after the replay lookup, so a
+recognized replay is still answered. Every other member checks the token once. That covers
+discovery, `GetMutationOutcomeAsync`, both `GetInfoAsync` overloads, `SignAsync`,
+`SignBbsAsync`, `DeriveSharedSecretAsync` and every inherited `IKeyStore` member. The check
+comes after the checks the store makes on the call itself: arguments, disposal, algorithm,
+capability, and `MaxInputBytes`, which for BBS means the whole message list. It comes before
+the store copies the input for the provider, reads a stored key, generates a key or invokes a
+provider. A token already cancelled at that point throws `OperationCanceledException`, and the
+call has no effect. A `KeyPair` handed to the legacy import stays the caller's. So the store's
+own checks take precedence over cancellation. Faults that only the stored key or the provider
+can reveal are not reached: an unknown alias or stale instance, a stored key that cannot
+perform the operation, or a peer key that is not a valid point. Providers take no token. Once
+one is invoked, the store does not stop the call for cancellation. Rule 10 still applies: a
+provider's own `OperationCanceledException` passes through only when the caller's token really
+was cancelled.
 
 **Boundary — what this deliberately does not add:** no export operation anywhere; no KDF and no
 protocol semantics (`DeriveSharedSecretAsync` still returns raw Z; BBS keeps its draft-pinned
@@ -649,6 +677,15 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   bytes (reflection assertion over the public surface).
 - [ ] Cancellation before acceptance → `OperationCanceledException` with **no key and no
   receipt**; an import cancelled before acceptance leaves the material usable.
+- [ ] A token cancelled before the call makes `SignAsync`, `SignBbsAsync`,
+  `DeriveSharedSecretAsync`, `GetInfoAsync(alias, instanceId)` and every inherited `IKeyStore`
+  member throw `OperationCanceledException`. The provider and key generator are not invoked,
+  as counting doubles assert. An unknown alias reports the cancellation, not
+  `KeyNotFoundException`, and a legacy import leaves the caller's `KeyPair` usable. The store's
+  own faults still take precedence: an over-bound input, an unadvertised algorithm, an invalid
+  alias, digest or key pair, and a disposed store. A token cancelled while the provider runs
+  does not stop a successful call. A provider's own cancellation surfaces only when the caller's
+  token was cancelled. Each test fails with its check reverted or moved (issue #48).
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header

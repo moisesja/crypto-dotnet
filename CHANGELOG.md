@@ -58,6 +58,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list is too long to encode and there are fewer messages. Previously it read the whole list
   and returned `false`. With equal counts it reports `revealedMessages`, which it reads
   first, and an index out of order at the crossing still returns `false`. (#43, #50)
+- `CapableInMemoryKeyStore.SignAsync(KeySignRequest)`, `SignBbsAsync` and
+  `DeriveSharedSecretAsync(KeyAgreementRequest)` now honor a token that is already cancelled.
+  They throw `OperationCanceledException` before reading the stored key or invoking a provider.
+  Earlier versions ignored the token and completed the signing or key agreement. The same fix
+  applies to `GetInfoAsync(alias, instanceId)`, to every inherited `IKeyStore` member of that
+  store, and to every member of `InMemoryKeyStore`. `KeyStoreSigner` passes its token to the
+  store, so it gets the fix too. The store's own argument, disposal, capability and input-bound
+  checks still run first, so an invalid request still reports its own fault. A provider call
+  that has started is not interrupted. (#48)
 
 ## [1.9.1] - 2026-12-03
 
