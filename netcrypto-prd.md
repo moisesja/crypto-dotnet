@@ -681,9 +681,8 @@ exists yet when it throws or disposes the store.
 
 Both members run the generator under the backend lock. It can dispose the store or its backend
 there, because the re-entry guard does not refuse `Dispose`. So both re-check disposal after the
-generator has returned and before they commit: the call reports `ObjectDisposedException` and
-commits nothing. A generator that disposes and then throws is reported like any generator failure,
-as `Unavailable`, and nothing is committed either. On an import this comes after acceptance, so
+generator has returned and before they commit: a call whose generator disposed the store or
+backend and returned reports `ObjectDisposedException` and commits nothing. On an import this comes after acceptance, so
 the material is spent and no receipt is written, as for any failure after acceptance (rule 7).
 The time provider runs under the same lock, before the generator; the next paragraph covers it.
 
@@ -865,8 +864,9 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     cancelled one. A cancellation the caller did not request (no token, a cancelled token that is
     not the caller's, or the caller's token while it is live), the clock's own disposal, a
     `KeyStoreException` from the clock and a clock that calls back into the store give
-    `Unavailable`. In none of these cases does the mutation itself change anything or record a
-    receipt. When the clock disposed the backend, the delete's target stays wiped and the backend
+    `Unavailable`. So does any other exception the clock throws after it cancelled the caller's
+    token or disposed the store or backend. In none of these cases does the mutation itself change
+    anything or record a receipt. When the clock disposed the backend, the delete's target stays wiped and the backend
     holds no key.
   - A clock that cancels the caller's token and returns does not stop the mutation: it takes
     effect and records its outcome.
@@ -1649,11 +1649,12 @@ shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the gener
 unless the call is interrupted while the generator holds that instance's lock. They refuse the
 instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 
-The label rule makes #114 breaking too, because a valid `TimeProvider` whose clock can fail, such
+The label rule makes #114 breaking too, because a caller whose valid `TimeProvider` can fail, such
 as one backed by a time service, observes it. The capable store's request-based mutations report
 a failure of the injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's
 exception inside, instead of letting it escape. They read the clock before they change anything,
-so the failure has no effect: import material stays unread, and a delete leaves the key in place. ([#114](https://github.com/moisesja/crypto-dotnet/issues/114))
+so a clock that throws without disposing the store leaves no effect: import material stays unread,
+and a delete leaves the key in place. ([#114](https://github.com/moisesja/crypto-dotnet/issues/114))
 
 ---
 

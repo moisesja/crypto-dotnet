@@ -1343,7 +1343,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         {
             throw new KeyStoreException(
                 KeyStoreError.Unavailable,
-                "The time provider failed to supply the mutation's commit time. Nothing was changed.", ex);
+                "The time provider failed to supply the mutation's commit time. The mutation was not applied.", ex);
         }
 
         // The clock is injected code running under the backend lock, and the operation scope

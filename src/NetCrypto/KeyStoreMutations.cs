@@ -96,10 +96,9 @@ public abstract record KeyMutationOutcome
     public KeyMutationKind Kind { get; }
 
     /// <summary>
-    /// The store's own clock reading for the mutation, taken while it was being committed — not
+    /// The store's own clock reading for the mutation, taken during the call that applied it — not
     /// the time the receipt was read. <see cref="CapableInMemoryKeyStore"/> takes it under its
-    /// commit lock before the mutation changes anything, so it can precede the change by as long
-    /// as generating or deriving the key takes.
+    /// backend lock, before the mutation changes anything.
     /// </summary>
     public DateTimeOffset RecordedAt { get; }
 }
@@ -109,7 +108,7 @@ public sealed record KeyGeneratedOutcome : KeyMutationOutcome
 {
     /// <summary>Records a completed key generation.</summary>
     /// <param name="operationId">The idempotency key the generation was recorded under.</param>
-    /// <param name="recordedAt">When the store committed the generation.</param>
+    /// <param name="recordedAt">The store's own clock reading for the generation.</param>
     /// <param name="info">Public metadata for the created key.</param>
     /// <param name="instanceId">The immutable identity of the created key instance.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
@@ -133,7 +132,7 @@ public sealed record KeyImportedOutcome : KeyMutationOutcome
 {
     /// <summary>Records a completed key import.</summary>
     /// <param name="operationId">The idempotency key the import was recorded under.</param>
-    /// <param name="recordedAt">When the store committed the import.</param>
+    /// <param name="recordedAt">The store's own clock reading for the import.</param>
     /// <param name="info">Public metadata for the imported key.</param>
     /// <param name="instanceId">The immutable identity of the imported key instance.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
@@ -157,7 +156,7 @@ public sealed record KeyDeletionOutcome : KeyMutationOutcome
 {
     /// <summary>Records a completed delete.</summary>
     /// <param name="operationId">The idempotency key the delete was recorded under.</param>
-    /// <param name="recordedAt">When the store committed the delete.</param>
+    /// <param name="recordedAt">The store's own clock reading for the delete.</param>
     /// <param name="instanceId">The key instance the delete addressed.</param>
     /// <param name="deleted">Whether a key was actually destroyed.</param>
     public KeyDeletionOutcome(
