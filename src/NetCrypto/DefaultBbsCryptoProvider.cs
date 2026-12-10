@@ -294,8 +294,9 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
     /// <summary>
     /// Reads <paramref name="count"/> indices for proof verification, each once by index, and
     /// returns <c>null</c> at the first index that is not greater than the one before it. Throws
-    /// at the first ascending index that takes the list past <see cref="MaxEncodedLength"/>,
-    /// whatever the message count: such a list cannot be encoded for the native call.
+    /// at the first otherwise ascending index that takes the list past
+    /// <see cref="MaxEncodedLength"/>: such a list cannot be encoded for the native call, so the
+    /// count comparison that follows the read is not reached.
     /// </summary>
     /// <remarks>
     /// Draft-10 ProofVerify (§3.5.4) takes the disclosed indexes "in ascending order", and the

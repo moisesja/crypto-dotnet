@@ -54,8 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   managed byte array limit. They throw `ArgumentException` naming the public argument at the
   first element that crosses the limit, before the encoded buffer is allocated.
   `VerifyProof` names `revealedMessages` for a null element or an oversized message list.
-  It now throws for an oversized `revealedIndices`. Previously, when the counts differed, it
-  read the whole list and returned `false`. (#43, #50)
+  It now throws `ArgumentException` naming `revealedIndices` when an otherwise ascending index
+  list is too long to encode and there are fewer messages. Previously it read the whole list
+  and returned `false`. With equal counts it reports `revealedMessages`, which it reads
+  first, and an index out of order at the crossing still returns `false`. (#43, #50)
 
 ## [1.9.1] - 2026-12-03
 

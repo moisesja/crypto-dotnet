@@ -319,10 +319,11 @@ public interface IBbsCryptoProvider
     /// untrusted senders should bound that count. <see cref="DefaultBbsCryptoProvider"/> returns
     /// <c>false</c>, without calling the native library, for a proof that covers more than
     /// <see cref="DefaultBbsCryptoProvider.MaxProofMessageCount"/> messages (4096 by default;
-    /// issue #56). It also returns <c>false</c> for unequal revealed message and index counts
-    /// before encoding either list. An index list too long to encode is the exception, whatever
-    /// the counts: it throws the <see cref="ArgumentException"/> below, naming
-    /// <paramref name="revealedIndices"/>, at the index that crosses the limit.
+    /// issue #56). It validates the revealed messages first. While reading the indices, it returns
+    /// <c>false</c> for the first index out of order or repeated. If an otherwise ascending index
+    /// makes the encoding too long, it throws <see cref="ArgumentException"/> naming
+    /// <paramref name="revealedIndices"/>. Once both lists pass validation, unequal counts return
+    /// <c>false</c> before either list is encoded.
     /// </para>
     /// </remarks>
     /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>

@@ -150,6 +150,13 @@ on macOS arm64 with .NET 10. The native library was built from the refreshed loc
   | M18 default limit `Array.MaxLength - 1` | default pin and the 4 accepted message rows |
   | M19–M20 accessor bound removed | the accessor range test |
 
+- **Second external review.** The [review of `e1f4b8f`](https://github.com/moisesja/crypto-dotnet/pull/108#pullrequestreview-6272498194)
+  approved the implementation. It asked for two wording fixes, and both suggestions were applied.
+  The `VerifyProof` remark had said an oversized index list throws "whatever the counts". In fact
+  equal counts report `revealedMessages`, and an index out of order at the crossing returns `false`.
+  The FR-5 sentence about which test fails when a guard is removed was also corrected. The same
+  overstatement was also removed from the `ReadAscendingIndices` summary and the changelog. The
+  Release build with `-warnaserror` passed, and the BBS subset passed 501 tests.
 - **Adversarial pass and NFR-3 sweep.** An independent pass was running when the owner asked
   for these commits to be pushed (2026-12-09). Its result and any fixes will be recorded here
   and on the PR.
