@@ -7,9 +7,10 @@ using NetCrypto;
 // KeyStoreOperation, KeyStoreAlgorithms, KeyStoreAlgorithmId,
 // KeyStoreNamespaceId, KeyInstanceId, KeyOperationId, KeyMutationKind,
 // KeyGenerateRequest, KeyImportRequest, KeyDeleteRequest, KeySignRequest,
-// KeyBbsSignRequest, KeyAgreementRequest, KeyMutationResult, KeyDeleteResult,
-// KeyMutationOutcome, KeyGeneratedOutcome, KeyImportedOutcome,
-// KeyDeletionOutcome, TransferableKeyMaterial, KeyStoreException, KeyStoreError
+// KeySignDigestRequest, KeyBbsSignRequest, KeyAgreementRequest,
+// KeyMutationResult, KeyDeleteResult, KeyMutationOutcome, KeyGeneratedOutcome,
+// KeyImportedOutcome, KeyDeletionOutcome, TransferableKeyMaterial,
+// KeyInstanceSigner, KeyStoreException, KeyStoreError
 // ============================================================
 //
 // IKeyStore says "sign with the key behind this alias". That is enough for an
@@ -330,6 +331,74 @@ catch (KeyNotFoundException)
 {
     Console.WriteLine("  A stale KeyInstanceId is rejected — alias rebinding cannot go unnoticed.");
 }
+
+// -------------------------------------------------------
+// 8b. Request-based replacements: discovery, digest signing, bound signers
+// -------------------------------------------------------
+// The legacy ListAsync, SignDigestAsync(alias, …) and CreateSignerAsync(alias) all address a key
+// by alias alone, so none of them can notice that the alias was rebound. Their request-based
+// replacements name the key instance too.
+Console.WriteLine("\n=== 8b. Request-based discovery, digest signing and signers ===");
+
+// ListKeysAsync is how a caller learns which instance an alias holds right now: every key in
+// the namespace, each with its alias, key type, public key and KeyInstanceId.
+foreach (StoredKeyInfo listed in await store.ListKeysAsync())
+    Console.WriteLine($"  {listed.Alias,-14} {listed.KeyType,-11} instance={listed.InstanceId}");
+
+// Recoverable digest signing is a capability like any other. It selects no algorithm id: the
+// key type fixes the curve, the digest is signed as-is, and the result is a RecoverableSignature.
+KeyStoreCapability? digestSigning = capabilities.Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest);
+Console.WriteLine($"  secp256k1 / {KeyStoreOperation.SignDigest} → " +
+    $"{(digestSigning is null ? "not advertised" : $"max {digestSigning.MaxInputBytes} input bytes, no algorithm id")}");
+
+KeyMutationResult evmKey = await store.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", KeyType.Secp256k1));
+
+// The caller computes the digest (Keccak-256 for EVM); the store signs it as-is and returns the
+// raw recovery id 0–3. EVM v-encoding stays the wallet layer's job.
+var digestRequest = new KeySignDigestRequest(
+    "evm-key", evmKey.InstanceId, Keccak256.Hash("an EVM signing payload"u8));
+RecoverableSignature evmSignature = await store.SignDigestAsync(digestRequest);
+byte[] recovered = Secp256k1Recoverable.RecoverPublicKey(
+    digestRequest.Digest32.Span, evmSignature.Signature64, evmSignature.RecoveryId, compressed: true);
+Console.WriteLine($"  Digest32: {digestRequest.Digest32.Length} bytes → {evmSignature.Signature64.Length}-byte R‖S, " +
+    $"recid={evmSignature.RecoveryId}");
+Console.WriteLine($"  Recovers to the instance's public key: {recovered.AsSpan().SequenceEqual(evmKey.Info.PublicKey)}");
+
+// CreateSignerAsync binds a signer to the instance and to one Sign algorithm. The signer is a
+// KeyInstanceSigner: every call names the instance, and it verifies what the store returns
+// against its own copy of the public key before handing it back.
+ISigner boundSigner = await store.CreateSignerAsync("evm-key", evmKey.InstanceId, KeyStoreAlgorithms.Es256K);
+byte[] boundSignature = await boundSigner.SignAsync(payload);
+Console.WriteLine($"  {boundSigner.GetType().Name}: {boundSignature.Length}-byte es256k signature, " +
+    $"verifies={cryptoProvider.Verify(KeyType.Secp256k1, evmKey.Info.PublicKey, payload, boundSignature, EcdsaSignatureFormat.IeeeP1363)}");
+if (boundSigner is IRecoverableDigestSigner digestSigner)
+{
+    RecoverableSignature viaSigner = await digestSigner.SignDigestAsync(digestRequest.Digest32);
+    Console.WriteLine($"  Same recoverable signature as the request path: " +
+        $"{viaSigner.Signature64.AsSpan().SequenceEqual(evmSignature.Signature64)}");
+}
+
+// Delete and recreate the alias. The old signer is bound to the old instance, so it fails
+// instead of signing with the new key.
+await store.DeleteAsync(new KeyDeleteRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", evmKey.InstanceId));
+KeyMutationResult evmKeyAgain = await store.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", KeyType.Secp256k1));
+try
+{
+    await boundSigner.SignAsync(payload);
+}
+catch (KeyNotFoundException)
+{
+    Console.WriteLine("  The stale signer is rejected after the alias was recreated.");
+}
+
+// A store author returns the same verified signer from their own CreateSignerAsync through the
+// public constructor: the store, the instance's info, and a Sign id for the key's type.
+var authored = new KeyInstanceSigner(store, evmKeyAgain.Info, KeyStoreAlgorithms.Es256K);
+RecoverableSignature authoredSignature = await authored.SignDigestAsync(digestRequest.Digest32);
+Console.WriteLine($"  new KeyInstanceSigner(store, info, es256k) → recid={authoredSignature.RecoveryId}, " +
+    $"key={authored.MultibasePublicKey[..12]}…");
 
 // -------------------------------------------------------
 // 9. The inherited IKeyStore surface still works, unchanged

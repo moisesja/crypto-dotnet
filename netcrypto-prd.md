@@ -434,19 +434,23 @@ Every item below is a **generic property of key-custody backends**, not wallet-d
 Sibling of FR-12b, and subject to the same **NFR-6** obligations: this is a delegating surface,
 so backend *output* is validated as strictly as backend input on every routed member.
 
-**Shape (all additive; `IKeyStore` gains no member, so every existing implementation and caller
-is source- and binary-compatible):**
+**Shape (`IKeyStore` gains no member, so every existing `IKeyStore` implementation and caller is
+source- and binary-compatible; the 2.0.0 members added to `ICapableKeyStore` by issue #117 are
+not, for its implementers):**
 
 - `IKeyStoreCapabilityProvider` — `GetCapabilitiesAsync(ct)`.
 - `KeyStoreCapabilitySet(Revision, Capabilities)` + `KeyStoreCapability(KeyType, Operation,
   Algorithm?, MaxInputBytes)` + `enum KeyStoreOperation { Generate, Import, Sign, KeyAgreement,
-  BbsSign }`. `KeyStoreCapabilitySet.Find(keyType, operation, algorithm)` is the validate-then-act
-  lookup.
+  BbsSign, SignDigest }` (`SignDigest` appended in 2.0.0, issue #117, so the earlier values keep
+  their numbers). `KeyStoreCapabilitySet.Find(keyType, operation, algorithm)` is the
+  validate-then-act lookup.
 - Identity value types, each a validating `readonly record struct` over a string:
   `KeyStoreNamespaceId`, `KeyInstanceId`, `KeyOperationId`, `KeyStoreAlgorithmId`.
 - `KeyStoreAlgorithms` — the identifier table below.
 - Requests: `KeyGenerateRequest`, `KeyImportRequest`, `KeyDeleteRequest`, `KeySignRequest`,
-  `KeyBbsSignRequest`, `KeyAgreementRequest`.
+  `KeyBbsSignRequest`, `KeyAgreementRequest`, and (2.0.0, issue #117)
+  `KeySignDigestRequest(Alias, InstanceId, Digest32)`. Like `KeySignRequest`, it validates nothing
+  itself; the store validates every field at entry and names `request`.
 - Results and receipts: `KeyMutationResult`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
   `KeyDeletionOutcome`.
@@ -460,7 +464,17 @@ is source- and binary-compatible):**
   Throttled, Unavailable, OutcomeUnknown }`, with `RetryAfter`.
 - `ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider` — `NamespaceId`, the three
   request-bearing mutations, `GetMutationOutcomeAsync`, `GetInfoAsync(alias, instanceId)`,
-  `SignAsync(KeySignRequest)`, `SignBbsAsync`, `DeriveSharedSecretAsync(KeyAgreementRequest)`.
+  `SignAsync(KeySignRequest)`, `SignBbsAsync`, `DeriveSharedSecretAsync(KeyAgreementRequest)`, and
+  (2.0.0, issue #117) `SignDigestAsync(KeySignDigestRequest)`,
+  `CreateSignerAsync(alias, instanceId, algorithm)` and `ListKeysAsync()`. The three 2.0.0 members
+  have no default implementation, so an implementation written against 1.x must add them.
+- `KeyInstanceSigner : ISigner, IRecoverableDigestSigner` (2.0.0, issue #117) — the signer
+  `CreateSignerAsync(alias, instanceId, algorithm)` returns, bound to one key instance and one
+  `Sign` algorithm. Its constructor `(ICapableKeyStore store, StoredKeyInfo info,
+  KeyStoreAlgorithmId algorithm)` is public so a third-party store can return it too. It checks
+  shape only (a non-null instance id, a well-formed alias, a defined key type, a public-key length
+  valid for the type, and a `Sign` id from the table below for that key type) and snapshots all of
+  it. See rule 11 for what it verifies.
 - `StoredKeyInfo` gains an optional init-only `KeyInstanceId? InstanceId` (defaulted `null`, so
   every legacy path is unchanged); value equality and hash extended to include it.
 
@@ -489,7 +503,11 @@ precisely so that it can — but must never reuse one of these for different obs
    silent downgrade of algorithm, curve, hash, or encoding. Discovery is side-effect-free, safe
    to call repeatedly, and returns a deeply immutable snapshot whose `Revision` is stable for the
    instance lifetime; capability changes require a new instance. A temporary backend outage is
-   `Unavailable`, **never** an empty set.
+   `Unavailable`, **never** an empty set. `SignDigest` (issue #117) selects no algorithm id: the
+   key type fixes the curve, the digest is signed as-is, and the encoding is
+   `RecoverableSignature`'s, so its capability carries `Algorithm = null`, like Generate and
+   Import. A key of a type the store does not advertise `SignDigest` for (in the reference store,
+   every type but secp256k1) is `Unsupported` before anything is signed.
 2. **Algorithm ids bind the observable encoding.** `SignAsync(KeySignRequest)` signs the exact
    supplied bytes under exactly the requested advertised algorithm; a mismatch between the
    request's algorithm and the addressed key fails before backend work.
@@ -545,8 +563,10 @@ precisely so that it can — but must never reuse one of these for different obs
    still passes through.)
 9. **Bounds are finite.** Every capability carries a positive finite `MaxInputBytes` — `null` and
    `0` are not available to mean "unbounded". What it measures is per operation: alias UTF-8
-   length for Generate/Import, `Data` for Sign, `PeerPublicKey` for KeyAgreement, and total
-   `Messages` + `Header` for BbsSign. BBS additionally bounds the **message count** (the
+   length for Generate/Import, `Data` for Sign, `PeerPublicKey` for KeyAgreement, total
+   `Messages` + `Header` for BbsSign, and `Digest32` for SignDigest. A digest is always exactly
+   32 bytes, so the reference store advertises 32, and a digest of any other length is a
+   parameter-named `ArgumentException` naming `request`. BBS additionally bounds the **message count** (the
    reference store: 4096), because `Messages` is a caller-supplied list whose `Count` is
    untrusted and a byte bound cannot limit a count of zero-byte messages — an absurd count must
    fail as an argument fault, never as an `OutOfMemoryException` at the snapshot allocation. Zero
@@ -594,6 +614,27 @@ correct):
     before commit; matching `KeyType` and public-key length alone cannot prove the halves belong
     together. The legacy `GenerateAsync(alias, keyType)` and `ImportAsync(alias, KeyPair)` store
     the pair they are given as it is. (Key agreement has no verifier at all and is length-checked only.)
+    **Recoverable output is covered too (issue #117).** Before `SignDigestAsync(KeySignDigestRequest)`
+    returns, the store checks the result: a 64-byte `R‖S`, a recovery id in 0–3, `S ≤ n/2`, and
+    recovery, through `Secp256k1Recoverable.RecoverPublicKey`, to the public key the store
+    advertises for the instance. A result that fails is `Unavailable`. In the reference store the
+    producer is the library's own `Secp256k1Recoverable.Sign` (RFC 6979, low-S), not the injected
+    `ICryptoProvider`, and the check still runs: against the store's own copy of the digest, with a
+    separate copy handed to the producer, and on a copy of the produced signature. Without a test
+    hook it is reachable through a legacy `ImportAsync(alias, KeyPair)` that stored a pair whose
+    halves do not match. A failure inside the producer (such as a stored scalar that is not valid)
+    is `Unavailable` too, with the original as `InnerException`; its `OperationCanceledException`
+    passes only when the caller's token is cancelled, and its `ObjectDisposedException` only when
+    the store or backend is disposed (rule 10).
+    `KeyInstanceSigner` treats its store as untrusted, since the store may be a third-party KMS or
+    HSM adapter. It re-checks against its own construction-time snapshot of the public key and
+    never re-reads the key from the store. `SignDigestAsync` applies the same four checks against
+    the signer's own copy of the digest; `SignAsync` verifies the store's signature with the
+    algorithm's encoding through a private `DefaultCryptoProvider`, never through the store, so a
+    store that lies in both its signature and its info still fails. Both copy the store's result
+    before verifying it, and a failure is `CryptographicException` (FR-12b parity). Because it
+    verifies, the signer accepts only the `Sign` ids in the table above, each for its own key
+    type; a store with ids of its own supplies its own `ISigner` for them.
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Any identifier that reaches a UTF-8 encoding (the mutation fingerprint, a backend's wire
@@ -632,6 +673,12 @@ receipt durability testable at all — over separate dictionaries both claims ar
 taxonomy it produces `Unsupported`, `IdempotencyConflict`, and `Unavailable`; it never produces
 `AccessDenied`, `Throttled`, or `OutcomeUnknown`, because it has no remote call to be denied,
 throttled, or lost and its commit is a single locked write.
+
+Request-based digest signing (issue #117) reports every failure inside its producer as
+`Unavailable` (rule 11), and the key-type refusal as `Unsupported`. A stored public key whose
+length its key type does not allow, which only the legacy `ImportAsync(alias, KeyPair)` can store,
+makes `CreateSignerAsync(alias, instanceId, algorithm)` report `Unavailable` rather than an
+argument fault, because no argument of the call is wrong.
 
 For request-based signing, BBS signing, and key agreement, the reference store reports
 stored-key length failures, provider argument faults naming `privateKey`, and provider-thrown
@@ -749,8 +796,10 @@ replay is still answered. Since #114 they read the injected clock after that che
 the token again once the clock returns, at the last point before acceptance (see "Clock reads in
 the reference store"). Every other member checks the token after the checks
 the store makes on the call itself. That covers discovery, `GetMutationOutcomeAsync`, both
-`GetInfoAsync` overloads, `SignAsync`, `SignBbsAsync`, `DeriveSharedSecretAsync` and every
-inherited `IKeyStore` member. The store's own checks are arguments, store disposal, algorithm,
+`GetInfoAsync` overloads, `ListKeysAsync`, `SignAsync`, `SignDigestAsync(KeySignDigestRequest)`,
+`SignBbsAsync`, `DeriveSharedSecretAsync`, `CreateSignerAsync(alias, instanceId, algorithm)` and
+every inherited `IKeyStore` member (the last three request-based members were added by issue
+#117). The store's own checks are arguments, store disposal, algorithm,
 capability, and `MaxInputBytes`, which for BBS means the whole message list. The token check
 comes before the store copies the input for the provider, reads a stored key, generates a key
 or invokes a provider. So an already-cancelled call returns without waiting for the backend
@@ -776,15 +825,18 @@ lock. A cancelled token throws
 stays the caller's, and transferred import material stays unread. So the store's own checks take
 precedence over cancellation. Faults that only the stored key or the provider can
 reveal are not reached: an unknown alias or stale instance, a stored key that cannot perform
-the operation, or a peer key that is not a valid point. Providers take no token. Once one is
+the operation (for `SignDigestAsync`, a key that is not secp256k1; for `CreateSignerAsync`, a key
+whose type does not match an advertised algorithm), or a peer key that is not a valid point. An
+algorithm `CreateSignerAsync` does not advertise at all is the store's own check and is reported
+ahead of the cancellation. Providers, and the digest producer, take no token. Once one is
 invoked, the store does not stop the call for cancellation. On the request-based members,
-rule 10 also applies: a provider's own `OperationCanceledException` passes through only when
+rule 10 also applies (to the digest producer too): a provider's own `OperationCanceledException` passes through only when
 the caller's token really was cancelled.
 
 **Boundary — what this deliberately does not add:** no export operation anywhere; no KDF and no
 protocol semantics (`DeriveSharedSecretAsync` still returns raw Z; BBS keeps its draft-pinned
 meaning); no router/profile/policy machinery — which store handles which key is downstream
-composition. Paged `ListAsync` is out of scope and tracked separately.
+composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked separately.
 
 **Acceptance criteria:**
 - [ ] Every advertised sign tuple round-trips against the `ICryptoProvider` oracle, and every
@@ -887,6 +939,75 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   - A clock that disposes the store or backend and returns gets `ObjectDisposedException` before
     the generator runs, the material is read or the delete removes the key.
   - Each test fails with its fix reverted or under an isolating mutant.
+- [ ] Request-based replacements (issue #117):
+  - `SignDigestAsync(KeySignDigestRequest)` recovers to the instance's public key, is low-S and
+    deterministic (same digest twice gives the same bytes and recovery id), signs an all-zero
+    digest, and reproduces the published EIP-155 example (r, s, raw recid 0) for a key imported
+    through `ImportAsync(KeyImportRequest)`. `Find(Secp256k1, SignDigest)` is non-null with
+    `Algorithm == null` and `MaxInputBytes == 32`; no other key type advertises it; a capability
+    for it with an algorithm is an `ArgumentException`. A P-256, Ed25519 or X25519 instance is
+    `Unsupported` and the producer is not invoked. Unknown alias, stale instance (delete and
+    recreate) and another namespace over a shared backend are `KeyNotFoundException`.
+  - Through the internal producer seam: a signature under another key, a `null`, 0-, 63- or
+    65-byte signature, recovery id −1, 4 or 27, the high-S twin that still recovers to the right
+    key, and a zero `R` or `S` are each `Unavailable`. A producer that keeps its result and writes
+    to it later cannot change what was returned. A producer that writes to the digest it was
+    handed and signs its rewrite is `Unavailable`, and the caller's digest is unchanged. A
+    producer's `ArgumentException("privateKey")`, `CryptographicException`,
+    `KeyStoreException(Throttled)`, invented cancellation, own disposal or other exception is
+    `Unavailable` with the original as `InnerException` and a null `RetryAfter`; its cancellation
+    after the caller's token was cancelled, and its disposal after the store was disposed, pass
+    through. A producer that calls back into the store is refused and reported as `Unavailable`,
+    and the nested delete does not happen. Without the seam, a legacy-imported pair whose halves
+    do not match, and one whose scalar is zero, are `Unavailable`.
+  - `CreateSignerAsync(alias, instanceId, algorithm)` returns a `KeyInstanceSigner` whose
+    `KeyType`, `PublicKey` and `MultibasePublicKey` equal the instance info and whose signature,
+    for every `Sign` id in the table, verifies under the public key in that id's encoding (and,
+    for the NIST curves, not in the other). A secp256k1 signer is an `IRecoverableDigestSigner`
+    whose `SignDigestAsync` equals the request path's result. A non-secp256k1 signer's
+    `SignDigestAsync` is `NotSupportedException`, and a 0-, 31- or 33-byte digest is
+    `ArgumentException("digest32")`, without touching the store. Data over the store's bound is
+    `ArgumentException("data")` with the store's `ArgumentException("request")` inside.
+  - After delete and recreate, through the request-based or the legacy members, a signer for the
+    old instance gets `KeyNotFoundException` on both paths, and a signer for the new instance
+    works. A disposed store gives `ObjectDisposedException` through the signer, with or without a
+    cancelled token; a live store with a cancelled token gives `OperationCanceledException`. The
+    store's other exceptions pass through unchanged.
+  - `CreateSignerAsync` faults: a null, empty, control-character, unpaired-surrogate or over-long
+    alias names `alias`; `default` ids name `instanceId` and `algorithm`; an ECDH, BBS, unknown or
+    wrong-case id, and an id for another key type, are `Unsupported`; an unknown alias, stale
+    instance or other namespace is `KeyNotFoundException`; a key stored through the legacy import
+    with a public key of a length its type does not allow is `Unavailable`, with the signer
+    constructor's `ArgumentException` inside. Argument faults come before disposal,
+    disposal before an unadvertised algorithm and before cancellation, an unadvertised algorithm
+    before cancellation, and cancellation before a missing key or a key-type mismatch.
+  - The `KeyInstanceSigner` constructor names `store` and `info` for `null`, and `info` for a
+    missing or `default` instance id, an empty, null, control-character or unpaired-surrogate
+    alias, an undefined key type, and a public key of the wrong length; it names `algorithm` for a
+    `default` id, a `Sign` id for another key type, an ECDH or BBS id, and an unknown id. It does
+    not call the store.
+  - Over a hostile store double: on the recoverable path a signature under another key, a
+    malformed length or recovery id, and the high-S twin are `CryptographicException`; on the
+    ordinary path a signature under another key, a `null` or empty signature, and meaningless
+    bytes (DER for `R = S = 1`, one byte, 63 bytes of P1363, 64 zero Ed25519 bytes, an es256k
+    `R‖S` above `n`) are `CryptographicException`. On both paths a store that keeps and later
+    rewrites its result cannot change what was returned, and a store that writes to the input it
+    was handed and signs its rewrite is `CryptographicException` with the caller's buffer
+    unchanged. A store that signs with key B and reports key B in `GetInfoAsync` and
+    `ListKeysAsync` is still rejected, and writing to the array behind the signer's `PublicKey`
+    cannot change its identity. A store that returns a `null` task is `CryptographicException` on
+    both paths, not a `NullReferenceException`. A well-behaved double round-trips on both paths.
+  - `ListKeysAsync` lists each key once, ordered by alias (ordinal), with its alias, key type,
+    public key and a non-null instance id equal to the id the request-based generate or import
+    returned, or that the legacy generate or import returned in its info. Each entry equals
+    `GetInfoAsync(alias, instanceId)`. A request delete removes a key; delete and recreate lists
+    only the new id; another namespace over the same backend lists only its own keys; an empty
+    namespace lists none; changing the returned array changes neither the store nor a second
+    listing. An out-of-assembly store can list its keys and build a `KeyInstanceSigner`.
+  - The three members join the cancellation and disposal suites above: a token cancelled before
+    the call or while it waits for the lock, a store or shared backend disposed before the call or
+    while it waits, and an already-cancelled call that does not queue behind the lock.
+  - Each test fails with its guard reverted or under an isolating mutant.
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header
@@ -989,6 +1110,10 @@ New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public
 
 **Boundary ruling (closes concept open question 2):** NetCrypto returns the raw recovery id. EVM `v`-encoding (`27 + recid`, or EIP-155 `35 + recid + 2·chainId`) is the wallet layer's job and must NOT appear in NetCrypto.
 
+For a key held in a store, `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)` (FR-7b, 2.0.0,
+issue #117) is the by-reference counterpart to `Sign`, with the same output and the same boundary
+ruling. It replaces the legacy alias-only `IKeyStore.SignDigestAsync`, which #118 removes.
+
 **Acceptance criteria:**
 - [ ] Round-trip: random key → `Sign(digest)` → `RecoverPublicKey` equals the true public key (both encodings), 100 random iterations.
 - [ ] Recovered-key signature verifies via existing `ICryptoProvider.Verify(KeyType.Secp256k1, …)` path (note: that path hashes internally with SHA-256 — verify against the preimage used to produce the digest accordingly, or assert via NBitcoin directly on the digest; the test must document which).
@@ -1031,6 +1156,17 @@ that may never leave its store.
   of caller/verification buffers; and prevent alias rebinding (delete + recreate under the same
   alias) from letting a signer emit a signature that recovers to a different key than it
   advertises.
+- **Request-based replacements (2.0.0, issue #117).** On `ICapableKeyStore`,
+  `SignDigestAsync(KeySignDigestRequest)`, `CreateSignerAsync(alias, instanceId, algorithm)` (which
+  returns a `KeyInstanceSigner`) and `ListKeysAsync()` replace the legacy
+  `IKeyStore.SignDigestAsync(alias, digest32)`, `IKeyStore.CreateSignerAsync(alias)` (and the
+  `KeyStoreSigner` it returns) and `IKeyStore.ListAsync()`, which #118 removes. Each names the key
+  instance, so a delete and recreate under the same alias makes the stale call fail with
+  `KeyNotFoundException` before anything is signed, rather than relying on the recovered key not
+  matching. `KeyInstanceSigner` keeps every boundary check listed above for `KeyStoreSigner`
+  (shape, low-S, recovery to its own public-key snapshot, two digest copies, a copy of the store's
+  result, the key type checked before the store is touched) and adds the same identity check on
+  the ordinary path (FR-7b rule 11).
 - `RecoverableSignature` equality is reference-based on `Signature64` (documented; consistent with
   the `Secp256k1Recoverable.Sign` tuple) — value comparison is the caller's responsibility.
 - **Boundary:** FR-12's ruling is inherited verbatim — the raw recovery id only. Keccak-256
@@ -1550,7 +1686,7 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    `CapableInMemoryKeyStore` gives its injected providers a call-scoped private-key copy for
    BBS signing and for both the request and legacy overloads of signing and key agreement.
    `InMemoryKeyStore` applies the same rule to signing and key agreement, and `KeyPairSigner`
-   applies it to signing. Signers created by a store delegate by alias through its protected
+   applies it to signing. Signers created by a store delegate through its protected
    signing path. Each wrapper wipes the copy on return or exception. Providers are trusted with the secret's
    contents. Before copying or invoking a provider, all three wrappers require the raw private-key
    length for the declared type (P-384: 48 bytes, P-521: 66 bytes, every other supported type: 32).
@@ -1561,7 +1697,12 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    or agreement algorithm keeps its operation-specific diagnostic. The temporary buffer has a fixed
    capacity of 66 bytes; the provider receives only the validated key length.
    Recoverable signing uses the library's own `Secp256k1Recoverable.Sign` and borrows
-   the stored key within that boundary.
+   the stored key within that boundary. The request-based `SignDigestAsync(KeySignDigestRequest)`
+   (issue #117) also keeps two digest copies, one it checks against and one it hands the
+   producer, and copies the produced signature before it checks low-S and recovery.
+   `KeyInstanceSigner` copies its caller's input twice before calling the store on both
+   `SignAsync` and `SignDigestAsync`, one copy it verifies against and one it hands the store, and
+   copies the store's signature before verifying it.
 
 **Acceptance criteria:**
 - [ ] For each delegating type, a test-double backend proves: a malformed result for a valid input is rejected; a wrong-but-well-formed result (correct shape, different key) is rejected; a well-behaved backend's output still round-trips.

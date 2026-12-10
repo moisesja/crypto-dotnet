@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
+  **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
+  `IKeyStore.SignDigestAsync`. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key
+  instance, so a stale instance is `KeyNotFoundException` instead of a signature under whatever
+  key the alias now holds. The digest is signed as-is and must be exactly 32 bytes; the result is
+  a 64-byte low-S `R‖S` and the raw recovery id. The store checks the result (shape, low-S, and
+  recovery to the instance's public key) before returning it, and reports a failure as
+  `KeyStoreException(Unavailable)`. A key that is not secp256k1 is
+  `KeyStoreException(Unsupported)`. `CapableInMemoryKeyStore` signs with
+  `Secp256k1Recoverable.Sign` (RFC 6979) and advertises
+  `KeyStoreCapability(Secp256k1, SignDigest, null, 32)`. (#117)
+- **`ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)`** and
+  **`KeyInstanceSigner`**, the request-based replacement for the alias-only
+  `IKeyStore.CreateSignerAsync` and `KeyStoreSigner`, which #118 removes. The signer is bound to
+  one key instance and one `Sign` algorithm. After the alias is deleted and re-created it fails
+  with `KeyNotFoundException` instead of signing with the new key. It verifies every signature the
+  store returns against its own snapshot of the public key, through a private
+  `DefaultCryptoProvider` on `SignAsync` and by recovery on `SignDigestAsync`, and throws
+  `CryptographicException` for one that does not match. Its constructor is public so a
+  third-party store can return it. (#117)
+- **`ICapableKeyStore.ListKeysAsync()`**, the request-based replacement for the alias-only
+  `IKeyStore.ListAsync`: every key in the namespace with its alias, key type, public key and a
+  non-null `KeyInstanceId`. It is how a caller discovers the instance an alias holds.
+  `CapableInMemoryKeyStore` orders the keys by alias, ordinal. (#117)
+
 ### Changed
 
 - **Breaking change.** Members that used to ignore their cancellation token now throw
@@ -67,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - delete leaves the key stored. Before, it deleted and wiped the key, wrote no receipt, and a
     retry under the same operation id reported `Deleted: false` for a delete that had happened.
   - generate does not run the generator. (#114)
+- **Breaking change** for `ICapableKeyStore` implementers: the interface gains
+  `SignDigestAsync(KeySignDigestRequest)`, `CreateSignerAsync(alias, instanceId, algorithm)` and
+  `ListKeysAsync()`, three members with no default implementation, so an implementation written
+  against 1.x no longer compiles until it adds them. `CapableInMemoryKeyStore` advertises one
+  more capability, so its `Revision` value changes. (#117)
 
 ### Security
 

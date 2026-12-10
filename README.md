@@ -77,10 +77,27 @@ keystore — where the consumer additionally needs to know what the backend can 
 use, which tenant it may touch, which **key instance** an alias currently holds, how to retry a
 mutation that may or may not have been applied, and which encoding a signature comes back in.
 
-`ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider` (1.6.0) is that contract. It is
-purely additive: `IKeyStore` gains no member, so every existing store, `ISigner`,
+`ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider` (1.6.0) is that contract.
+`IKeyStore` gains no member, so every existing `IKeyStore` implementation, `ISigner`,
 `KeyStoreSigner`, and `InMemoryKeyStore` caller is source- and binary-compatible. It adds no
 export operation anywhere, no KDF, and no protocol semantics.
+
+2.0.0 (issue #117) adds three members to `ICapableKeyStore`, with no default implementation, so
+an adapter written against 1.x must add them. They are the request-based replacements for the
+alias-only `IKeyStore` members that #118 removes:
+
+- `SignDigestAsync(KeySignDigestRequest)` signs a 32-byte digest as-is with a stored secp256k1
+  key and returns a `RecoverableSignature` (64-byte low-S `R‖S`, raw recovery id 0–3). Advertise
+  it as `KeyStoreOperation.SignDigest` with no algorithm id and `MaxInputBytes` 32. A key of
+  another type is `Unsupported` before signing; a digest of another length is an argument fault
+  naming `request`. Rule 11 below covers its output.
+- `CreateSignerAsync(alias, instanceId, algorithm)` returns a signer bound to one instance and one
+  `Sign` algorithm. Return a `KeyInstanceSigner`: its constructor is public for this, it signs
+  through your request-based members (so a stale instance gets `KeyNotFoundException` from you),
+  and it checks every signature you return against its own snapshot of the public key.
+- `ListKeysAsync()` lists every key in the namespace with its alias, key type, public key and a
+  non-null `KeyInstanceId`. It is how a caller learns the instance an alias holds.
+
 `CapableInMemoryKeyStore` is the reference implementation and the contract oracle;
 `samples/NetCrypto.Samples.CapableKeyStore` is the worked example.
 
@@ -138,7 +155,11 @@ optional (PRD FR-7b, obligations 11-14):
 11. **Produced output must speak for the advertised key.** Length is not identity. Before any
     signature reaches the caller, verify it under the public key you yourself advertise for that
     instance, using a verifier *independent of* the provider that produced it — otherwise a
-    provider that forged the signature also blesses it. Failure is `Unavailable`.
+    provider that forged the signature also blesses it. Failure is `Unavailable`. This covers
+    recoverable signatures from `SignDigestAsync(KeySignDigestRequest)` too: check that the
+    signature is 64 bytes, the recovery id is 0–3, `S ≤ n/2`, and that it recovers to the
+    instance's public key. Check against your own copy of the digest, not the one you handed the
+    signer, and copy the signature before you check low-S and recovery.
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Two distinct identifiers would then share a mutation fingerprint and one caller's mutation
@@ -155,7 +176,9 @@ optional (PRD FR-7b, obligations 11-14):
 For request-based signing, BBS signing, and key agreement, `CapableInMemoryKeyStore`
 reports stored-key length failures, provider argument faults naming `privateKey`, and
 provider-thrown `KeyStoreException` instances as `Unavailable`. The outer exception
-has no retry hint. Its inner exception is for diagnosis.
+has no retry hint. Its inner exception is for diagnosis. Its request-based digest signing uses the
+library's own `Secp256k1Recoverable.Sign` (RFC 6979, so deterministic) and still checks the result
+as rule 11 requires.
 
 ### Algorithm identifiers
 
