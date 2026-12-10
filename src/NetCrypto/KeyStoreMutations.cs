@@ -96,8 +96,8 @@ public abstract record KeyMutationOutcome
     public KeyMutationKind Kind { get; }
 
     /// <summary>
-    /// When the store committed the mutation — the store's own clock at commit time, not the
-    /// time the receipt was read.
+    /// When the store committed the mutation, by the store's own clock, read as part of the
+    /// commit — not the time the receipt was read.
     /// </summary>
     public DateTimeOffset RecordedAt { get; }
 }

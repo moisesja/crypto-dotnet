@@ -175,13 +175,14 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <param name="bbsProvider">Used for <see cref="KeyStoreOperation.BbsSign"/>; may be <c>null</c>.</param>
     /// <param name="timeProvider">
     /// Supplies the commit timestamps on mutation receipts. Defaults to
-    /// <see cref="TimeProvider.System"/>. Read once per request-based mutation, under the backend
-    /// lock and before the mutation changes anything. An exception it throws is reported as
+    /// <see cref="TimeProvider.System"/>. Read at most once per request-based mutation call, under
+    /// the backend lock and before the mutation changes anything. A replay, a cancelled call and a
+    /// duplicate alias do not read it. An exception it throws is reported as
     /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and the
     /// original as the inner exception. Two pass through instead: an
     /// <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
     /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either
-    /// way the mutation has no effect and records no receipt.
+    /// way the mutation itself changes nothing and records no receipt.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>
@@ -1246,9 +1247,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <summary>
     /// Reads the injected clock for a request-based mutation's commit time. Each request mutation
-    /// calls this once, under the backend lock, after its replay lookup, its token check and (on
-    /// generate and import) its duplicate-alias check, and before it changes anything. A clock
-    /// failure therefore leaves the mutation with no effect and no receipt.
+    /// calls this at most once, under the backend lock, after its replay lookup, its token check
+    /// and (on generate and import) its duplicate-alias check, and before it changes anything. A
+    /// clock failure therefore leaves the mutation with no effect and no receipt.
     /// </summary>
     /// <remarks>
     /// The classification mirrors <see cref="RouteToProvider"/> (#46). An

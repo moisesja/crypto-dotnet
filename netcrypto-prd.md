@@ -673,19 +673,24 @@ lock, before the generator; the next paragraph covers it.
 
 **Clock reads in the reference store (issue #114, 2.0.0).** Rule 5 records an outcome for every
 mutation that takes effect, and the receipt's `RecordedAt` comes from the injected
-`TimeProvider`. So each request-based mutation reads the clock before it changes anything. It
-reads it once, under the backend lock, after its replay lookup, its token check and, on generate
-and import, its duplicate-alias check:
+`TimeProvider`. So each request-based mutation reads the clock before it changes anything. A call
+reads it at most once, under the backend lock, after its replay lookup, its token check and, on
+generate and import, its duplicate-alias check. A replay, a cancelled call and a duplicate alias
+do not read it.
 - generate reads it before the generator runs;
-- import reads it before it reads the material, which is before acceptance;
+- import reads it before acceptance, when the store reads the secret (the public metadata is read
+  earlier, before the lock);
 - delete reads it before it removes or wipes the key.
 
 Then it re-checks store and backend disposal, because the clock is injected code that can dispose
-either under the lock. A clock that fails, or disposes the store or backend, leaves the mutation
-with no effect and no receipt. No key is generated. Import material is unread and still the
-caller's, for its one retry (rule 7). The key a delete addressed is still stored and still signs.
-A retry under the same operation id is then a fresh attempt: it takes effect, records its outcome
-and reports `Replayed = false`. Before 2.0.0, delete read the clock after it had removed and wiped
+either under the lock. A clock that throws leaves the mutation with no effect and no receipt. No
+key is generated. Import material is unread and still the caller's, for its one retry (rule 7).
+The key a delete addressed is still stored and still signs. A retry under the same operation id
+is then a fresh attempt: it takes effect, records its outcome and reports `Replayed = false`. A
+clock that disposes the store or its backend gets `ObjectDisposedException`, and the mutation
+itself changes nothing and records nothing. Disposal has its own effects, though: the disposed
+store answers no retry, and a disposed backend has already wiped every key it held, the delete's
+target included. Before 2.0.0, delete read the clock after it had removed and wiped
 the key. A throwing clock left that delete with no receipt, and a retry reported
 `Deleted = false` for an operation that did delete. Import read the clock after acceptance, so a
 throwing clock spent the material of a call that stored nothing.
@@ -711,8 +716,10 @@ case. No other member reads the clock. `GetMutationOutcomeAsync` returns stored 
 the legacy `IKeyStore` members write none.
 
 **Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
-they check the token at the last point before acceptance, after the replay lookup, so a
-recognized replay is still answered. Every other member checks the token after the checks
+they check the token once, after the replay lookup and before they change anything, so a
+recognized replay is still answered. Since #114 the clock read comes between that check and the
+first change. A token cancelled while the clock runs is honored only if the clock itself throws
+the cancellation; otherwise the mutation goes ahead. Every other member checks the token after the checks
 the store makes on the call itself. That covers discovery, `GetMutationOutcomeAsync`, both
 `GetInfoAsync` overloads, `SignAsync`, `SignBbsAsync`, `DeriveSharedSecretAsync` and every
 inherited `IKeyStore` member. The store's own checks are arguments, store disposal, algorithm,
@@ -817,14 +824,19 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     unread, the addressed key is still stored, unwiped and signing, and no receipt is written.
   - A retry under the same operation id after the clock recovers takes effect, records its outcome
     with the clock's time and reports `Replayed = false`. An import retry uses the same material
-    object. A further identical call replays the outcome.
+    object. A further call with the same request replays the outcome; for import that call carries
+    new material holding the same key, because the retry spent the first.
+  - A successful mutation reads the clock exactly once: a clock that fails from its second read on
+    does not disturb it. A replay, an already-cancelled token and, on generate and import, an
+    existing alias are answered without reading the clock, and with their own result or exception.
   - A clock that throws `OperationCanceledException` after the caller's token was cancelled, or
     `ObjectDisposedException` after it disposed the store or backend, has that exception pass
-    through. A cancellation the caller did not request, the clock's own disposal, a
-    `KeyStoreException` from the clock and a clock that calls back into the store give
-    `Unavailable`. None of them leaves an effect or a receipt.
+    through. A cancellation the caller did not request (no token, or a cancelled token that is not
+    the caller's), the clock's own disposal, a `KeyStoreException` from the clock and a clock that
+    calls back into the store give `Unavailable`. In none of these cases does the mutation itself
+    change anything or record a receipt.
   - A clock that disposes the store or backend and returns gets `ObjectDisposedException` before
-    the generator runs, the material is read or the key is removed.
+    the generator runs, the material is read or the delete removes the key.
   - Each test fails with its fix reverted or under an isolating mutant.
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.

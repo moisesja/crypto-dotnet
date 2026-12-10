@@ -118,9 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` reports `ObjectDisposedException` and
-  deletes nothing when its `TimeProvider` disposes the store or its backend during the call. Before,
-  it went ahead and returned a result from a disposed store. (#114)
+- `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` reports `ObjectDisposedException`, and
+  itself removes and records nothing, when its `TimeProvider` disposes the store or its backend
+  during the call. Before, it went ahead and returned a result from a disposed store. A disposed
+  backend has still wiped every key it held, as any backend disposal does. (#114)
 
 - BBS operations reject message and disclosure-index lists whose encoding would exceed the
   managed byte array limit. They throw `ArgumentException` naming the public argument at the
