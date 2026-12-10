@@ -22,6 +22,14 @@ namespace NetCrypto.Tests.KeyStore;
 public class InterruptSafeWipeTests
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
+
+    // How long a lock holder keeps the lock before giving up. Longer than any wait a test makes
+    // while the lock is held, so a call that blocks on the lock fails its bounded join first. A
+    // holder that does give up fails the test: once it has released the lock on its own, a call
+    // that finishes proves nothing (PR #124 review P2-2).
+    private static readonly TimeSpan HolderBound = TimeSpan.FromSeconds(60);
+    private const string HolderGaveUp =
+        "the lock holder's own deadline lapsed, so it released the lock before the test did";
     private static readonly byte[] Payload = "payload"u8.ToArray();
 
     // How long a call has to stay blocked after the interrupt to count as still waiting. Before
@@ -139,6 +147,7 @@ public class InterruptSafeWipeTests
         using var release = new ManualResetEventSlim();
         using var readerReturning = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         Thread? holder = null;
         byte[]? readCopy = null;
         var result = 0;
@@ -156,7 +165,7 @@ public class InterruptSafeWipeTests
                     lock (gate)
                     {
                         held.Set();
-                        release.Wait(Bound);
+                        holderTimedOut = !release.Wait(HolderBound);
                     }
                 }
                 catch (Exception ex)
@@ -192,6 +201,7 @@ public class InterruptSafeWipeTests
             consumer.Thread.Join(Bound).Should().BeTrue("Consume must finish once the lock is free");
             holder!.Join(Bound).Should().BeTrue();
             holderFault.Should().BeNull();
+            holderTimedOut.Should().BeFalse(HolderGaveUp);
 
             if (readerThrows)
                 consumer.Fault.Should().BeOfType<ReaderFault>("the reader's own exception propagates, not the interrupt");
@@ -235,6 +245,7 @@ public class InterruptSafeWipeTests
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         var readerRan = false;
 
         var holder = new Thread(() =>
@@ -244,7 +255,7 @@ public class InterruptSafeWipeTests
                 lock (gate)
                 {
                     held.Set();
-                    release.Wait(Bound);
+                    holderTimedOut = !release.Wait(HolderBound);
                 }
             }
             catch (Exception ex)
@@ -270,6 +281,7 @@ public class InterruptSafeWipeTests
 
         holder.Join(Bound).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse(HolderGaveUp);
         consumer.Fault.Should().BeOfType<ThreadInterruptedException>();
         readerRan.Should().BeFalse("the reader never ran");
         material.IsConsumed.Should().BeFalse("the material is still the caller's");
@@ -407,6 +419,7 @@ public class InterruptSafeWipeTests
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         var holder = new Thread(() =>
         {
             var taken = 0;
@@ -419,7 +432,7 @@ public class InterruptSafeWipeTests
                 }
 
                 held.Set();
-                release.Wait(Bound);
+                holderTimedOut = !release.Wait(HolderBound);
             }
             catch (Exception ex)
             {
@@ -447,11 +460,52 @@ public class InterruptSafeWipeTests
 
         holder.Join(Bound).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse(HolderGaveUp);
         disposer.Fault.Should().BeNull("a pending interrupt must not make Dispose throw");
         disposer.InterruptPendingAfterwards.Should().BeTrue("the interrupt is left pending");
         generator.Returned.Should().HaveCount(2);
         foreach (var stored in generator.Returned)
             CapableStoreTestSupport.ShouldBeWiped(stored, "disposing the store wipes every stored key");
+    }
+
+    [Fact]
+    public async Task LegacyStoreDispose_ReleasesItsKeyPairs_EvenWhileASignerKeepsTheStoreAlive()
+    {
+        // PR #124 review P2-1. A signer the store created references the store, so a signer that
+        // outlives the store keeps the store reachable. Dispose must release the store's
+        // references to its key pairs, not only wipe them; the first #122 revision left every
+        // entry in the dictionary, and 64 of 64 pairs survived a full collection.
+        const int count = 64;
+        var (store, signer, pairs) = await ImportPairsAndCreateASigner(count);
+
+        store.Dispose();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+        pairs.Count(pair => pair.IsAlive).Should().Be(0, "a disposed store keeps none of its key pairs reachable");
+        GC.KeepAlive(signer);
+        GC.KeepAlive(store);
+    }
+
+    // Not inlined, so no local of the test method can keep a pair reachable.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static async Task<(InMemoryKeyStore Store, ISigner Signer, WeakReference[] Pairs)> ImportPairsAndCreateASigner(int count)
+    {
+        var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
+        var pairs = new WeakReference[count];
+        for (var i = 0; i < count; i++)
+            pairs[i] = await ImportOne(store, $"k{i}");
+        var signer = await store.CreateSignerAsync("k0");
+        return (store, signer, pairs);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> ImportOne(InMemoryKeyStore store, string alias)
+    {
+        var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        await store.ImportAsync(alias, pair);
+        return new WeakReference(pair);
     }
 
     [Fact]
@@ -465,6 +519,7 @@ public class InterruptSafeWipeTests
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         var holder = new Thread(() =>
         {
             var taken = 0;
@@ -477,7 +532,7 @@ public class InterruptSafeWipeTests
                 }
 
                 held.Set();
-                release.Wait(Bound);
+                holderTimedOut = !release.Wait(HolderBound);
             }
             catch (Exception ex)
             {
@@ -507,6 +562,7 @@ public class InterruptSafeWipeTests
 
         holder.Join(Bound).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse(HolderGaveUp);
         caller.Fault.Should().BeOfType<ThreadInterruptedException>("the generate stopped before it stored anything");
         generator.Returned.Should().ContainSingle();
         CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a generated pair the store did not keep is wiped");
@@ -537,6 +593,7 @@ public class InterruptSafeWipeTests
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         var holder = new Thread(() =>
         {
             try
@@ -544,7 +601,7 @@ public class InterruptSafeWipeTests
                 lock (firstLock)
                 {
                     held.Set();
-                    release.Wait(Bound);
+                    holderTimedOut = !release.Wait(HolderBound);
                 }
             }
             catch (Exception ex)
@@ -594,6 +651,7 @@ public class InterruptSafeWipeTests
 
         holder.Join(Bound).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse(HolderGaveUp);
         caller.Fault.Should().BeOfType<ThreadInterruptedException>("TryAdd threw after storing the entry");
         dictionary.TryGetValue(alias!, out var entry).Should().BeTrue("the store holds the key");
         entry.KeyPair.Should().BeSameAs(generator.Returned[^1]);
@@ -618,6 +676,7 @@ public class InterruptSafeWipeTests
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         var holder = new Thread(() =>
         {
             try
@@ -625,7 +684,7 @@ public class InterruptSafeWipeTests
                 holdLock(() =>
                 {
                     held.Set();
-                    release.Wait(Bound);
+                    holderTimedOut = !release.Wait(HolderBound);
                 });
             }
             catch (Exception ex)
@@ -663,6 +722,7 @@ public class InterruptSafeWipeTests
         worker.Thread.Join(Bound).Should().BeTrue("the call must finish once the lock is free");
         holder.Join(Bound).Should().BeTrue("the holder must finish once released");
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse(HolderGaveUp);
         return worker;
     }
 

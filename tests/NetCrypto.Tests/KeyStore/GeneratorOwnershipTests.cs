@@ -189,6 +189,7 @@ public class GeneratorOwnershipTests
         using var release = new ManualResetEventSlim();
         using var hookDone = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         Thread? holder = null;
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
@@ -205,7 +206,7 @@ public class GeneratorOwnershipTests
                         kept.WithPrivateKey(_ =>
                         {
                             held.Set();
-                            release.Wait(TimeSpan.FromSeconds(30));
+                            holderTimedOut = !release.Wait(TimeSpan.FromSeconds(60));
                             return 0;
                         });
                     }
@@ -254,6 +255,7 @@ public class GeneratorOwnershipTests
         storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the call must finish once the generator lets go");
         holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse("the holder must not release the lock on its own deadline");
         storeFault.Should().BeNull("an interrupt while retiring the instance does not stop the call");
         interruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
         CapableStoreTestSupport.ShouldBeWiped(generator.Returned.Single(), "the generator's instance is retired");
@@ -286,6 +288,7 @@ public class GeneratorOwnershipTests
         using var release = new ManualResetEventSlim();
         using var hookDone = new ManualResetEventSlim();
         Exception? holderFault = null;
+        var holderTimedOut = false;
         Thread? holder = null;
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
@@ -302,7 +305,7 @@ public class GeneratorOwnershipTests
                         lock (gate)
                         {
                             held.Set();
-                            release.Wait(TimeSpan.FromSeconds(30));
+                            holderTimedOut = !release.Wait(TimeSpan.FromSeconds(60));
                         }
                     }
                     catch (Exception ex)
@@ -351,6 +354,7 @@ public class GeneratorOwnershipTests
         storeThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the call must finish once the lock is free");
         holder!.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
         holderFault.Should().BeNull();
+        holderTimedOut.Should().BeFalse("the holder must not release the lock on its own deadline");
         storeFault.Should().BeNull("an interrupt in Consume's cleanup does not stop the import");
         interruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
         material.IsConsumed.Should().BeTrue("the import spent the material");
