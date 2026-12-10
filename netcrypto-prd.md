@@ -633,20 +633,24 @@ internally with a valid peer is tracked in [#110](https://github.com/moisesja/cr
 
 **Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
 they check the token at the last point before acceptance, after the replay lookup, so a
-recognized replay is still answered. Every other member checks the token once. That covers
-discovery, `GetMutationOutcomeAsync`, both `GetInfoAsync` overloads, `SignAsync`,
-`SignBbsAsync`, `DeriveSharedSecretAsync` and every inherited `IKeyStore` member. The check
-comes after the checks the store makes on the call itself: arguments, disposal, algorithm,
-capability, and `MaxInputBytes`, which for BBS means the whole message list. It comes before
-the store copies the input for the provider, reads a stored key, generates a key or invokes a
-provider. A token already cancelled at that point throws `OperationCanceledException`, and the
-call has no effect. A `KeyPair` handed to the legacy import stays the caller's. So the store's
-own checks take precedence over cancellation. Faults that only the stored key or the provider
-can reveal are not reached: an unknown alias or stale instance, a stored key that cannot
-perform the operation, or a peer key that is not a valid point. Providers take no token. Once
-one is invoked, the store does not stop the call for cancellation. Rule 10 still applies: a
-provider's own `OperationCanceledException` passes through only when the caller's token really
-was cancelled.
+recognized replay is still answered. Every other member checks the token after the checks
+the store makes on the call itself. That covers discovery, `GetMutationOutcomeAsync`, both
+`GetInfoAsync` overloads, `SignAsync`, `SignBbsAsync`, `DeriveSharedSecretAsync` and every
+inherited `IKeyStore` member. The store's own checks are arguments, store disposal, algorithm,
+capability, and `MaxInputBytes`, which for BBS means the whole message list. The token check
+comes before the store copies the input for the provider, reads a stored key, generates a key
+or invokes a provider. A member that then waits for the backend lock checks the token again
+once it holds the lock, so a token cancelled while the call waited is honored too. The legacy
+`GenerateAsync` is the exception: it generates the key before it takes the lock, so it checks
+only before generating. At each point a disposed backend is reported before the cancellation,
+as on the mutation paths. A cancelled token throws `OperationCanceledException`, and the call
+has no effect. A `KeyPair` handed to the legacy import stays the caller's. So the store's own
+checks take precedence over cancellation. Faults that only the stored key or the provider can
+reveal are not reached: an unknown alias or stale instance, a stored key that cannot perform
+the operation, or a peer key that is not a valid point. Providers take no token. Once one is
+invoked, the store does not stop the call for cancellation. On the request-based members,
+rule 10 also applies: a provider's own `OperationCanceledException` passes through only when
+the caller's token really was cancelled.
 
 **Boundary — what this deliberately does not add:** no export operation anywhere; no KDF and no
 protocol semantics (`DeriveSharedSecretAsync` still returns raw Z; BBS keeps its draft-pinned
@@ -681,11 +685,14 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   `DeriveSharedSecretAsync`, `GetInfoAsync(alias, instanceId)` and every inherited `IKeyStore`
   member throw `OperationCanceledException`. The provider and key generator are not invoked,
   as counting doubles assert. An unknown alias reports the cancellation, not
-  `KeyNotFoundException`, and a legacy import leaves the caller's `KeyPair` usable. The store's
-  own faults still take precedence: an over-bound input, an unadvertised algorithm, an invalid
-  alias, digest or key pair, and a disposed store. A token cancelled while the provider runs
-  does not stop a successful call. A provider's own cancellation surfaces only when the caller's
-  token was cancelled. Each test fails with its check reverted or moved (issue #48).
+  `KeyNotFoundException`, and a legacy import leaves the caller's `KeyPair` usable. A token
+  cancelled while the call waits for the backend lock is honored the same way, on every member
+  that re-checks it. The store's own faults still take precedence: an over-bound input, an
+  unadvertised algorithm, an invalid alias, instance id, digest or key type, a null key pair,
+  and a disposed store or shared backend. A token cancelled while the provider runs does not
+  stop a successful call. On the request-based paths, a provider's own cancellation surfaces
+  only when the caller's token was cancelled. Each test fails with its check reverted or moved
+  (issue #48).
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header

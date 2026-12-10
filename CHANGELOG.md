@@ -64,9 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Earlier versions ignored the token and completed the signing or key agreement. The same fix
   applies to `GetInfoAsync(alias, instanceId)`, to every inherited `IKeyStore` member of that
   store, and to every member of `InMemoryKeyStore`. `KeyStoreSigner` passes its token to the
-  store, so it gets the fix too. The store's own argument, disposal, capability and input-bound
-  checks still run first, so an invalid request still reports its own fault. A provider call
-  that has started is not interrupted. (#48)
+  store, so it gets the fix too. `CapableInMemoryKeyStore` checks the token again once it holds
+  its backend lock, so a token cancelled while a call waited for the lock is also honored. The
+  store's own argument, disposal, capability and input-bound checks still run first, so an
+  invalid request still reports its own fault. A provider call that has started is not
+  interrupted. Cleanup code that passes an already-cancelled token now gets the cancellation
+  instead of the cleanup. For example, `DeleteAsync(alias, requestAborted)` in a `finally` block
+  no longer deletes and wipes the key. Pass `CancellationToken.None` to cleanup that must run.
+  (#48)
 
 ## [1.9.1] - 2026-12-03
 
