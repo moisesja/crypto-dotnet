@@ -93,6 +93,34 @@ internal sealed class CountingKeyGenerator : IKeyGenerator
     }
 }
 
+/// <summary>
+/// Records each key pair a <see cref="CapableInMemoryKeyStore"/> creates as its own copy of
+/// key-generator output, through its internal <c>OwnedCopyCreated</c> seam. The copy is what the
+/// store stores, so it is the pair to check when the backend did not end up holding it.
+/// </summary>
+/// <remarks>Thread-safe: the lock-wait tests generate on background threads.</remarks>
+internal sealed class CopyRecorder
+{
+    private readonly object _gate = new();
+    private readonly List<KeyPair> _copies = [];
+
+    /// <summary>A snapshot of every copy recorded, in order.</summary>
+    internal IReadOnlyList<KeyPair> Copies
+    {
+        get
+        {
+            lock (_gate)
+                return _copies.ToArray();
+        }
+    }
+
+    internal void Record(KeyPair copy)
+    {
+        lock (_gate)
+            _copies.Add(copy);
+    }
+}
+
 /// <summary>A <see cref="TimeProvider"/> whose clock fails, counting how often it was read.</summary>
 internal sealed class ThrowingTimeProvider : TimeProvider
 {

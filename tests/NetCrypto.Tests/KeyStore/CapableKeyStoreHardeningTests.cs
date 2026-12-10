@@ -489,9 +489,13 @@ public class CapableKeyStoreHardeningTests
     {
         // Issue #39: the legacy overload stored whatever the generator returned.
         var generator = new InvalidOutputGenerator(output);
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
 
         var act = () => GenerateThrough(store, overload, "k");
 
@@ -520,12 +524,19 @@ public class CapableKeyStoreHardeningTests
         if (output == InvalidGeneratorOutput.Null)
         {
             generator.Returned.Should().BeNull();
+            copies.Copies.Should().BeEmpty("there was nothing to copy");
+        }
+        else if (output == InvalidGeneratorOutput.Disposed)
+        {
+            // A disposed pair cannot be borrowed, so the store never made a copy. (Its wipe
+            // assertion would be vacuous: the generator handed it over already disposed.)
+            copies.Copies.Should().BeEmpty("a disposed pair cannot be copied");
         }
         else
         {
-            // For Disposed this is vacuous: the generator handed the pair over already disposed,
-            // so it shows nothing about the store. The other outputs are the evidence.
-            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store disposes a pair it rejects");
+            CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+            copies.Copies.Should().ContainSingle("the store copies the pair before it validates it");
+            CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
         }
     }
 
@@ -558,9 +569,13 @@ public class CapableKeyStoreHardeningTests
     public async Task AGeneratedPairWithMismatchedPublicAndPrivateHalves_IsRejectedBeforeCommit(GenerateOverload overload)
     {
         var generator = new MismatchedPairGenerator();
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
 
         var act = () => GenerateThrough(store, overload, "k");
 
@@ -569,7 +584,9 @@ public class CapableKeyStoreHardeningTests
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
         (await store.ListAsync()).Should().BeEmpty();
         (await store.GetInfoAsync("k")).Should().BeNull("a rejected pair is not stored");
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store disposes a pair it rejects");
+        CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
+        copies.Copies.Should().ContainSingle("the store copies the pair before it validates it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
     }
 
     [Fact]
@@ -800,16 +817,22 @@ public class CapableKeyStoreHardeningTests
     public async Task LegacyGenerate_DuplicateAlias_WipesTheKeyItGenerated_AndKeepsTheExistingKey()
     {
         var generator = new CountingKeyGenerator();
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
-            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider);
+            backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
         var original = await store.GenerateAsync("k", KeyType.Ed25519);
 
         var act = () => store.GenerateAsync("k", KeyType.Ed25519);
 
         await act.Should().ThrowExactlyAsync<InvalidOperationException>("a duplicate alias is the caller's fault");
         generator.Returned.Should().HaveCount(2, "the key is generated before the duplicate alias is found");
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[1], "a generated key the store did not keep is wiped");
+        copies.Copies.Should().HaveCount(2, "the store copies each generated pair before the lock");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[1], "a copy the store did not keep is wiped");
+        backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(copies.Copies[0], "the alias still holds the first copy");
 
         var current = await store.GetInfoAsync("k");
         current!.PublicKey.Should().Equal(original.PublicKey, "the alias still holds its original key");
@@ -825,11 +848,15 @@ public class CapableKeyStoreHardeningTests
         // Issue #39 (F7): the receipt timestamp is read after the pair is validated and before it
         // is stored, so a failing clock used to orphan the pair unwiped.
         var generator = new CountingKeyGenerator();
+        var copies = new CopyRecorder();
         var clock = new ThrowingTimeProvider();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
-            bbsProvider: null, timeProvider: clock);
+            bbsProvider: null, timeProvider: clock)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
         var operationId = CapableStoreTestSupport.NewOperationId();
 
         var act = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519));
@@ -839,7 +866,8 @@ public class CapableKeyStoreHardeningTests
         await act.Should().ThrowAsync<Exception>();
         clock.Calls.Should().Be(1, "the call got as far as reading the clock");
         generator.Returned.Should().ContainSingle("the store generated exactly one key");
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a generated key the store did not keep is wiped");
+        copies.Copies.Should().ContainSingle("the store made exactly one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
 
         using var observer = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"),
@@ -854,11 +882,15 @@ public class CapableKeyStoreHardeningTests
     {
         // Issue #39 (F7): the same gap on import, for the pair derived from the material.
         var generator = new CountingKeyGenerator();
+        var copies = new CopyRecorder();
         var clock = new ThrowingTimeProvider();
         using var backend = new InMemoryKeyStoreBackend();
         using var store = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
-            bbsProvider: null, timeProvider: clock);
+            bbsProvider: null, timeProvider: clock)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
         using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         using var material = TransferableKeyMaterial.FromKeyPair(source);
         var operationId = CapableStoreTestSupport.NewOperationId();
@@ -870,7 +902,8 @@ public class CapableKeyStoreHardeningTests
         clock.Calls.Should().Be(1, "the call got as far as reading the clock");
         material.IsConsumed.Should().BeTrue("the store accepted and read the material before the clock failed");
         generator.Returned.Should().ContainSingle("the store derived exactly one pair from the material");
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a derived key the store did not keep is wiped");
+        copies.Copies.Should().ContainSingle("the store made exactly one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
 
         using var observer = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"),

@@ -29,8 +29,9 @@ public class GeneratorOwnershipTests
     public async Task OnSuccess_TheStoreKeepsItsOwnCopy_AndWipesTheGeneratorsInstance(Path path)
     {
         var generator = new ScriptedKeyGenerator();
+        var copies = new CopyRecorder();
         using var backend = new InMemoryKeyStoreBackend();
-        using var store = NewStore(backend, generator);
+        using var store = NewStore(backend, generator, copies: copies);
         using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
 
         var info = await Through(store, path, "k", source);
@@ -38,8 +39,9 @@ public class GeneratorOwnershipTests
         generator.Returned.Should().ContainSingle("the store obtained exactly one pair from the generator");
         CapableStoreTestSupport.ShouldBeWiped(
             generator.Returned[0], "the generator's instance is never stored, so the store wipes it");
-        backend.Keys[("ns", "k")].KeyPair.Should().NotBeSameAs(
-            generator.Returned[0], "the store keeps a copy that only it references");
+        copies.Copies.Should().ContainSingle("the store made one copy");
+        backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(
+            copies.Copies[0], "the store keeps the copy that only it references");
 
         var signature = await store.SignAsync("k", Payload);
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, info.PublicKey, Payload, signature)
@@ -69,6 +71,8 @@ public class GeneratorOwnershipTests
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<ObjectDisposedException>();
         (await store.GetInfoAsync("b")).Should().BeNull("a rejected pair is not stored");
+        backend.Keys[("ns", "a")].KeyPair.Should().NotBeSameAs(
+            generator.Returned[0], "the first alias holds the store's copy, not the generator's instance");
 
         var signature = await store.SignAsync("a", Payload);
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, first.PublicKey, Payload, signature)
@@ -102,9 +106,10 @@ public class GeneratorOwnershipTests
         // dispose the store or the backend there. The call then wrote the key into a backend whose
         // Dispose had already run, where nothing would ever wipe it, and reported success.
         var generator = new ScriptedKeyGenerator();
+        var copies = new CopyRecorder();
         var clock = new CallbackTimeProvider();
         using var backend = new InMemoryKeyStoreBackend();
-        using var store = NewStore(backend, generator, clock);
+        using var store = NewStore(backend, generator, clock, copies);
         using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         using var material = path == Path.RequestImport ? TransferableKeyMaterial.FromKeyPair(source) : null;
         Action dispose = disposed == "store" ? store.Dispose : backend.Dispose;
@@ -118,7 +123,8 @@ public class GeneratorOwnershipTests
         await act.Should().ThrowExactlyAsync<ObjectDisposedException>(
             $"the {disposed} was disposed by the {culprit} before the store committed the key");
         generator.Returned.Should().ContainSingle("the store obtained exactly one pair");
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a key the store did not keep is wiped");
+        copies.Copies.Should().ContainSingle("the store made one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
         if (culprit == "clock")
             clock.Reads.Should().Be(1, "the call reached the clock, so the disposal happened inside it");
 
@@ -159,9 +165,12 @@ public class GeneratorOwnershipTests
     // ---------------------------------------------------------- helpers
 
     private static CapableInMemoryKeyStore NewStore(
-        InMemoryKeyStoreBackend backend, IKeyGenerator generator, TimeProvider? clock = null) =>
+        InMemoryKeyStoreBackend backend, IKeyGenerator generator, TimeProvider? clock = null, CopyRecorder? copies = null) =>
         new(backend, new KeyStoreNamespaceId("ns"), generator, CapableStoreTestSupport.CryptoProvider,
-            bbsProvider: null, timeProvider: clock);
+            bbsProvider: null, timeProvider: clock)
+        {
+            OwnedCopyCreated = copies is null ? null : copies.Record,
+        };
 
     private static async Task<StoredKeyInfo> Through(
         CapableInMemoryKeyStore store, Path path, string alias, KeyPair source, TransferableKeyMaterial? material = null)
