@@ -66,10 +66,10 @@ Work happens in the worktree `/private/tmp/netcrypto-pr108-review-fixes`.
 - [x] Read the review, issues #43 and #50, FR-5, the provider, the encoder, and the tests. Reproduce
   the audit failure. Create the worktree on the PR head.
 - [x] Get approval for this plan (AGENTS.md Task Management §2, L7). Approved by the owner on 2026-12-09, including D3 and D5.
-- [ ] D1 and D2: move the size check into the provider, check index representability in both index
+- [x] D1 and D2: move the size check into the provider, check index representability in both index
   readers, simplify `EncodeIndices`, and update the reader comment block.
-- [ ] D3: add `MaxEncodedLength`, validated in its accessor.
-- [ ] Replace `BbsEncodingSizeTests` (`NativeFFI`) with public-call tests:
+- [x] D3: add `MaxEncodedLength`, validated in its accessor.
+- [x] Replace `BbsEncodingSizeTests` (`NativeFFI`) with public-call tests:
   - Messages at the real limit, for `Sign`, `Verify`, `DeriveProof` and `VerifyProof`. Each test
     asserts the exact `ArgumentException`, its public parameter (`messages` or
     `revealedMessages`), the crossing read's position by read count, and that nothing after it
@@ -83,26 +83,27 @@ Work happens in the worktree `/private/tmp/netcrypto-pr108-review-fixes`.
     precedence over the size fault. Another test pins that `VerifyProof` with equal counts
     reports `revealedMessages` and reads no index.
   - A test pins the default limit, and the accessor rejects values outside its range.
-- [ ] Disconnect each guard and show that the intended assertion fails, in a scratch copy, not in
+- [x] Disconnect each guard and show that the intended assertion fails, in a scratch copy, not in
   the branch. Cover: the message guard, each index guard, a wrong name at each call site, `>=`
   in place of `>`, the dropped `long` widening, the size check moved ahead of the indexer or the
   order check, and a changed default. Record each failing assertion.
-- [ ] D5: run `cargo update -p serde -p serde_core -p serde_derive`. Run the CI audit with
+- [x] D5: run `cargo update -p serde -p serde_core -p serde_derive`. Run the CI audit with
   cargo-audit 0.23.0 installed in scratch: `cargo audit --file Cargo.lock --deny warnings`. Run
   `cargo build --release --locked` and `cargo test --release --locked`.
-- [ ] Update the `IBbsCryptoProvider` XML docs (the `DeriveProof` and `VerifyProof` exception
+- [x] Update the `IBbsCryptoProvider` XML docs (the `DeriveProof` and `VerifyProof` exception
   text and the `VerifyProof` unequal-counts remark), FR-5 "Representable BBS list encodings",
   the `[Unreleased]` changelog (Fixed, plus Security for the lockfile), and the #43 follow-up plan.
-- [ ] Add lesson L41: a guard placed after a check that implies it cannot fire, and a helper test
+- [x] Add lesson L41: a guard placed after a check that implies it cannot fire, and a helper test
   given the name it asserts proves nothing. Promote the rule to the `input-validation-sweep`
   procedure: reach every documented fault through the public method.
-- [ ] Verify with a warnings-as-errors Release build, the full suite with the native library
+- [x] Verify with a warnings-as-errors Release build, the full suite with the native library
   present (`Category!=BbsAbsent`) and absent (`Category!=NativeFFI`), the samples, and the API
   coverage check.
 - [ ] Run the `input-validation-sweep` and the `adversarial-pass` (bounded brief, L23) on the local
   commits before pushing. Put every fix for a finding back through the pass (L19).
-- [ ] Commit (the code, tests and docs, then the lockfile separately), push to the PR #108 head,
+- [x] Commit (the code, tests and docs, then the lockfile separately), push to the PR #108 head,
   update the PR description, and reply on the review. Keep #43 open for external re-review.
+  The owner asked for the push before the adversarial pass finished.
 
 ## Out of scope
 
@@ -113,4 +114,42 @@ Work happens in the worktree `/private/tmp/netcrypto-pr108-review-fixes`.
 
 ## Review
 
-_To be filled in with commands and results._
+Commits: `0f038a3` (code, tests, docs) and `1e1564c` (lockfile), on top of `1941916`. All runs
+on macOS arm64 with .NET 10. The native library was built from the refreshed lockfile.
+
+- **Native.** `cargo build --release --locked` and `cargo test --release --locked`: 3 of 3
+  passed. cargo-audit 0.23.0, the CI pin, installed into scratch: `cargo audit --file Cargo.lock
+  --deny warnings` exits 0 on the refreshed lockfile and 1 on the `1941916` lockfile, with
+  "3 denied warnings found!". The lockfile diff changes only the three serde versions and
+  checksums.
+- **Build.** `dotnet build NetCrypto.sln -c Release -warnaserror`: 0 warnings, 0 errors.
+- **Native present.** `dotnet test NetCrypto.sln -c Release --no-build --filter "Category!=BbsAbsent"`:
+  2,145 library and 21 external-store tests passed, 0 failed. `BbsEncodingSizeTests` alone:
+  25 passed in 26 ms.
+- **Native absent.** In a scratch copy with no native library, and with a local git repo so that
+  SourceLink builds under `-warnaserror`: 0 warnings. `--filter "Category!=NativeFFI"` passed
+  1,686 library and 21 external-store tests, and the BBS sample exited 0 through its
+  unavailable-mode path.
+- **Samples and API coverage.** All 11 samples exited 0. The API coverage check passed.
+- **Guard disconnection.** In a scratch copy, a script applied each mutation to the provider and
+  ran `BbsEncodingSizeTests`. Every mutation failed at its intended assertion:
+
+  | Mutation | Fails |
+  |---|---|
+  | M1 message check removed | all 8 crossing rows ("expected `ArgumentException`, found `InvalidOperationException`"), and equal counts (`revealedIndices` reported) |
+  | M2–M5 wrong message name at the `Sign`, `Verify`, `DeriveProof` or `VerifyProof` call site | that operation's crossing rows, at `ParamName` |
+  | M6 derivation index check removed | `DeriveProof` crossing (the message sentinel thrown instead) |
+  | M7 verification index check removed | `VerifyProof` crossing ("no exception was thrown") |
+  | M8 both removed (the `1941916` behavior) | both crossing tests |
+  | M9–M10 wrong index name at a call site | crossing `ParamName`; for `DeriveProof`, also the range and order rows |
+  | M11 `>=` for `>` | all accepted-boundary tests, the crossing read counts (40, not 41), and the precedence rows |
+  | M12 message sum computed in `int` | the 4 rows past `int.MaxValue` |
+  | M13 index length off by one element | both crossing read counts (42, not 41) |
+  | M14–M15 derivation size check moved before the indexer, or before range and order | the precedence rows; before the indexer, also the crossing read count |
+  | M16–M17 verification size check moved before the indexer, or before the order check | the indexer row and the out-of-order row; before the indexer, also the crossing read count |
+  | M18 default limit `Array.MaxLength - 1` | default pin and the 4 accepted message rows |
+  | M19–M20 accessor bound removed | the accessor range test |
+
+- **Adversarial pass and NFR-3 sweep.** An independent pass was running when the owner asked
+  for these commits to be pushed (2026-12-09). Its result and any fixes will be recorded here
+  and on the PR.
