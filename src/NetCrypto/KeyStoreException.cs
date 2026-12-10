@@ -68,8 +68,9 @@ public enum KeyStoreError
 /// argument fault, an alias that already exists or holds no key, disposal and cancellation.
 /// </para>
 /// <para>
-/// No backend exception type escapes a member that <see cref="ICapableKeyStore"/> adds to
-/// <see cref="IKeyStore"/>. A wrapped exception is retained as
+/// No exception type of the backend that performs the operation (for
+/// <see cref="CapableInMemoryKeyStore"/>, its key generator and cryptographic providers) escapes a
+/// member that <see cref="ICapableKeyStore"/> adds to <see cref="IKeyStore"/>. A wrapped exception is retained as
 /// <see cref="Exception.InnerException"/> for diagnosis. Use the outer <see cref="Error"/> and
 /// <see cref="RetryAfter"/> for error handling and retry policy. A store may report a backend
 /// failure in a legacy member the same way. <see cref="CapableInMemoryKeyStore"/> does so for a

@@ -41,12 +41,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signing operation leaves two complete copies of the private key in uncleared backend-owned
   managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5.
   Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107). (#38, #101)
-- `CapableInMemoryKeyStore` now wipes a key pair it generated or derived and did not store.
-  The legacy `GenerateAsync(alias, keyType)` generates its key before it takes the backend lock.
-  It left that pair unwiped when the store or backend was disposed while the call waited for
-  the lock, a case the in-lock store check below (#48) also reaches, and when the waiting thread
-  was interrupted. `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` left
-  the pair unwiped when an injected `TimeProvider` threw before the commit. (#39)
+- `CapableInMemoryKeyStore` now keeps its own copy of each key its generator produces, and
+  wipes the instance the generator returned, for both `GenerateAsync` overloads and for
+  `ImportAsync(KeyImportRequest)`. Earlier versions stored the generator's instance. A generator
+  that kept it could dispose it and leave the store holding a wiped key. A generator that
+  returned it again made two aliases share one key, and a later refused call wiped the key
+  already stored. The store also no longer leaves a key unwiped when it does not store it:
+  - The legacy `GenerateAsync(alias, keyType)` generates its key before it takes the backend
+    lock. It left that key unwiped when the store or backend was disposed while the call waited
+    for the lock, a case the in-lock store check below (#48) also reaches, and when the waiting
+    thread was interrupted.
+  - `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` left it unwiped when
+    an injected `TimeProvider` threw before the commit.
+  - When the generator or the `TimeProvider` disposed the store or its backend during the call,
+    they wrote the key into the disposed backend, where it was never wiped, and reported
+    success. They now throw `ObjectDisposedException` and commit nothing. (#39)
 
 ### Internal
 
@@ -99,8 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned its public key. A rejected pair is disposed. Argument faults, a duplicate alias,
   disposal and cancellation keep their exceptions and are still reported first. Code that caught
   a generator's own exception type from this overload must catch `KeyStoreException` and read
-  `InnerException`. A generator that calls back into the store is now reported the same way,
-  with the re-entry `InvalidOperationException` as `InnerException`. (#39)
+  `InnerException`. A generator that calls a store member on the same thread is now reported
+  the same way, with the re-entry `InvalidOperationException` as `InnerException`. The store now
+  disposes the pair the generator returned once it has copied it, so a generator must not use
+  that instance after returning it. (#39)
 
 ## [1.9.1] - 2026-12-03
 
