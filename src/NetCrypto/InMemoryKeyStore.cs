@@ -7,6 +7,7 @@ namespace NetCrypto;
 /// Dictionary-backed key store for unit tests and development. NOT for production use.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The store owns the private key material it holds: <see cref="DeleteAsync"/> zeroizes the
 /// evicted key pair (delete destroys the key, it does not merely unlist it) and
 /// <see cref="Dispose"/> zeroizes every remaining pair. Consequently a <see cref="KeyPair"/>
@@ -18,6 +19,16 @@ namespace NetCrypto;
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
 /// For a supported operation, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, including when using a signer created by the store.
+/// </para>
+/// <para>
+/// Every operation checks its cancellation token once, after argument validation and the
+/// disposal check and before it reads, stores, generates, or deletes a key or invokes a
+/// provider. A token cancelled by then throws <see cref="OperationCanceledException"/> and the
+/// call has no effect: a key pair passed to <see cref="ImportAsync"/> stays the caller's. A fault
+/// that depends on the stored key or that only the generator or provider can detect — a missing
+/// alias, a malformed peer key, a stored key that cannot do ECDH — is not reached. A provider
+/// call in progress is not interrupted.
+/// </para>
 /// </remarks>
 public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 {
@@ -38,6 +49,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         var keyPair = _keyGenerator.Generate(keyType);
         var info = new StoredKeyInfo
@@ -63,6 +75,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ArgumentNullException.ThrowIfNull(keyPair);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         var info = new StoredKeyInfo
         {
@@ -82,6 +95,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         if (_keys.TryGetValue(alias, out var entry))
             return Task.FromResult<StoredKeyInfo?>(entry.Info);
@@ -94,6 +108,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
@@ -110,6 +125,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (digest32.Length != 32)
             throw new ArgumentException($"Digest must be 32 bytes, got {digest32.Length}.", nameof(digest32));
+        ct.ThrowIfCancellationRequested();
 
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
@@ -129,6 +145,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
@@ -142,6 +159,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         if (!_keys.TryGetValue(alias, out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
@@ -180,6 +198,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         IReadOnlyList<string> aliases = _keys.Keys.ToList();
         return Task.FromResult(aliases);
@@ -190,6 +209,7 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ct.ThrowIfCancellationRequested();
 
         var removed = _keys.TryRemove(alias, out var entry);
         if (removed)

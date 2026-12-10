@@ -873,3 +873,16 @@ crossing at the smallest limit, four bytes, closed both gaps.
 → Rule: [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) step 4
 ("Reach every documented fault through the public method"). See [[L18]], [[L40]], and
 [the external review](https://github.com/moisesja/crypto-dotnet/pull/108#pullrequestreview-6271192990).
+
+## L42 — A sibling member under the same contract belongs in the issue's PR, not a follow-up
+
+A defect found while fixing an issue, under the same contract on a sibling member, belongs in
+that issue's PR, not a follow-up. Owner moved "store disposed during the lock wait" and
+"KeyPairSigner ignores its token" into #48. A different contract (F7, key wipe) stays a
+follow-up.
+
+The #48 work had filed both as follow-ups. Each sat on the contract #48 was already fixing. The
+first was the disposal half of the same in-lock check. The second was the same `ct` parameter on
+a sibling signer. Filing them separately would have shipped a contract that was knowingly honored
+on some members and not on others. The test for which list a finding goes on is the contract,
+not the file or the issue title.

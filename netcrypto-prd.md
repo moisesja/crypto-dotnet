@@ -396,11 +396,32 @@ consistent with `ICryptoProvider.DeriveSharedSecret`), so a non-extractable (e.g
 participate in ECDH-based decryption (JOSE `ECDH-ES`/`ECDH-1PU`, DIDComm anoncrypt/authcrypt). The
 private scalar never leaves the store.
 
+**Cancellation (issue #48, 1.10.0):** `InMemoryKeyStore` observes the token on every member. It
+checks it once, after argument validation and the disposal check, and before it reads, stores,
+generates or deletes a key or invokes a provider. A token cancelled by then throws
+`OperationCanceledException`, and the call has no effect: a `KeyPair` passed to `ImportAsync`
+stays the caller's. Argument faults the store detects itself therefore take precedence. Faults
+that depend on the stored key, or that only the generator or provider can detect, are not
+reached: a missing alias, a malformed peer key, or a stored key that cannot do ECDH. A provider
+call that has started is not interrupted.
+
+`KeyPairSigner` honors its token the same way on both signing methods. It checks the token
+after the signer's disposal check, and for `SignDigestAsync` after the digest-length and
+key-type checks too. The key type comes from the key pair's public metadata. The check comes
+before the private key is borrowed or signing begins. A token cancelled by then throws
+`OperationCanceledException`, and nothing is signed. A fault that only borrowing the private key
+can reveal is not reached with a cancelled token. One example is a key pair its owner disposed
+elsewhere. `KeyStoreSigner` adds no check of its own.
+It passes its token to the store on both signing paths, so the store's order applies, including
+the store's disposal reported before the cancellation.
+
 **Acceptance criteria:**
 - [ ] Migrated tests (incl. `tests/NetDid.Core.Tests/KeyStore/`) pass unmodified.
 - [ ] `KeyPairSigner.SignAsync` output verifies via `ICryptoProvider.Verify` for Ed25519 and P-256.
 - [ ] A test-double `IKeyStore` proves `KeyStoreSigner` never reads private key material (signature delegated; only alias + public key held).
 - [ ] `IKeyStore.DeriveSharedSecretAsync` returns a Z byte-for-byte identical to `ICryptoProvider.DeriveSharedSecret` for the extractable equivalent, across **X25519, P-256, P-384, P-521**, without exposing the private scalar; a non-ECDH stored key throws `ArgumentException`, an unknown alias throws `KeyNotFoundException`.
+- [ ] A token cancelled before the call makes every `InMemoryKeyStore` member throw `OperationCanceledException`. The call has no effect, and the provider and key generator are not invoked. An imported `KeyPair` stays usable, and an unknown alias reports the cancellation rather than `KeyNotFoundException`. An invalid argument or a disposed store still reports its own exception. `KeyStoreSigner` surfaces the cancellation on both signing paths. Each test fails with the check reverted (issue #48).
+- [ ] A token cancelled before the call makes `KeyPairSigner.SignAsync` and `SignDigestAsync` throw `OperationCanceledException` carrying that token, before the private key is taken out of the key pair (so `SignAsync` never invokes the provider): a key pair the signer does not own, which its owner disposed elsewhere, still reports the cancellation rather than the pair's disposal. A disposed signer is still reported first, and for `SignDigestAsync` so are a digest that is not 32 bytes and a key that is not secp256k1. A token cancelled while the provider runs does not stop a successful call. `KeyStoreSigner` over a disposed store reports the store's `ObjectDisposedException` rather than the cancellation. Each test fails with its check reverted or moved (issue #48).
 
 ### FR-7b — Capability-bearing key-custody surface (`ICapableKeyStore`, 1.6.0, issue #26)
 
@@ -602,8 +623,8 @@ correct):
 
 **Reference implementation.** `CapableInMemoryKeyStore` implements all of it end to end, over a
 shared `InMemoryKeyStoreBackend` (keys keyed by `(namespace, alias)`, mutation ledger keyed by
-`(namespace, kind, operationId)`). It is a **sibling** of `InMemoryKeyStore`, which is left byte-
-for-byte untouched. Sharing the backend across instances is what makes namespace isolation and
+`(namespace, kind, operationId)`). It is a **sibling** of `InMemoryKeyStore`, which 1.6.0 left
+byte-for-byte untouched. Sharing the backend across instances is what makes namespace isolation and
 receipt durability testable at all — over separate dictionaries both claims are vacuous. Of the
 taxonomy it produces `Unsupported`, `IdempotencyConflict`, and `Unavailable`; it never produces
 `AccessDenied`, `Throttled`, or `OutcomeUnknown`, because it has no remote call to be denied,
@@ -619,6 +640,42 @@ surfaces as `ArgumentException(request)`. The reference store currently applies 
 classification to any provider `CryptographicException` during agreement, since providers also
 use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
 internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
+
+**Cancellation in the reference store (issue #48, 1.10.0).** Rule 6 governs the three mutations:
+they check the token at the last point before acceptance, after the replay lookup, so a
+recognized replay is still answered. Every other member checks the token after the checks
+the store makes on the call itself. That covers discovery, `GetMutationOutcomeAsync`, both
+`GetInfoAsync` overloads, `SignAsync`, `SignBbsAsync`, `DeriveSharedSecretAsync` and every
+inherited `IKeyStore` member. The store's own checks are arguments, store disposal, algorithm,
+capability, and `MaxInputBytes`, which for BBS means the whole message list. The token check
+comes before the store copies the input for the provider, reads a stored key, generates a key
+or invokes a provider. So an already-cancelled call returns without waiting for the backend
+lock. At that check a disposed backend is reported before the cancellation, as on the mutation
+paths. Discovery is the exception, because it never touches the backend: it checks only the
+store's own disposal before the token.
+
+Every path that takes the backend lock, the three request-based mutations included, checks
+disposal first thing under it: store disposal, then backend disposal. Every lock-taking member
+except those three mutations made the same checks before the lock, so this repeats them. The
+request-based mutations check only store disposal before the lock. A store or backend disposed
+while the call waited is therefore reported before anything is read or changed, and on a
+mutation before the replay lookup. Most lock-taking members then check the token immediately,
+so a token cancelled while the call waited is honored. Four members take that token check
+differently. The three request-based mutations take it after the replay lookup. The legacy
+`GenerateAsync` generates its key before it takes the lock, so it checks the token only before
+generating and re-checks only disposal under the lock. The pair it generated stays its to wipe
+until the backend stores it. Any failure between generation and storage disposes it, so its
+private key is wiped rather than abandoned (FR-18). That covers a store or backend disposed in
+that window, an alias that already exists, and an exception such as an interrupted wait for the
+lock. A cancelled token throws
+`OperationCanceledException`, and the call has no effect. A `KeyPair` handed to the legacy import
+stays the caller's, and transferred import material stays unread. So the store's own checks take
+precedence over cancellation. Faults that only the stored key or the provider can
+reveal are not reached: an unknown alias or stale instance, a stored key that cannot perform
+the operation, or a peer key that is not a valid point. Providers take no token. Once one is
+invoked, the store does not stop the call for cancellation. On the request-based members,
+rule 10 also applies: a provider's own `OperationCanceledException` passes through only when
+the caller's token really was cancelled.
 
 **Boundary — what this deliberately does not add:** no export operation anywhere; no KDF and no
 protocol semantics (`DeriveSharedSecretAsync` still returns raw Z; BBS keeps its draft-pinned
@@ -649,6 +706,32 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
   bytes (reflection assertion over the public surface).
 - [ ] Cancellation before acceptance → `OperationCanceledException` with **no key and no
   receipt**; an import cancelled before acceptance leaves the material usable.
+- [ ] A token cancelled before the call makes `SignAsync`, `SignBbsAsync`,
+  `DeriveSharedSecretAsync`, `GetInfoAsync(alias, instanceId)`, `GetMutationOutcomeAsync` and
+  every inherited `IKeyStore` member throw `OperationCanceledException`. The provider and key
+  generator are not invoked, as counting doubles assert. A legacy import leaves the caller's
+  `KeyPair` usable. A token cancelled while the call waits for the backend lock is honored the
+  same way, on every member that re-checks it. In both cases an unknown alias reports the
+  cancellation, not `KeyNotFoundException`, `null` or `false`. These members return an
+  already-cancelled call while another call holds the lock instead of queueing behind it. The
+  request-based mutations do queue, because they answer a replay under the lock.
+- [ ] The store's own faults still take precedence over cancellation: an over-bound input, an
+  unadvertised algorithm, an invalid alias, instance id, digest or key type, a null key pair, and
+  a disposed store or shared backend. Disposal counts whether it happened before the call or
+  while the call waits for the lock. That second case is checked on every path that takes the
+  lock, the mutations included, and the call stores no key, writes no receipt and reads no
+  import material. A store disposed while a replay waits answers no replay. A legacy generate
+  or import of an alias that already exists reports the disposal, not the duplicate alias. A
+  legacy generate that does not store its key has wiped the pair it generated: a generator that
+  keeps the pair sees `WithPrivateKey` throw `ObjectDisposedException`. That holds whether the
+  generate failed because of a disposed store, a disposed backend, a duplicate alias or an
+  interrupted wait. The pair it did store still signs. A
+  store that owns its backend is marked disposed before its `Dispose` waits for the lock to
+  dispose that backend. So a call waiting for the lock reports the disposal whichever of the two
+  gets the lock first.
+- [ ] A token cancelled while the provider runs does not stop a successful call. On the
+  request-based paths, a provider's own cancellation surfaces only when the caller's token was
+  cancelled. Each test above fails with its check reverted or moved (issue #48).
 - [ ] `MaxInputBytes + 1` on sign, agreement, and BBS fails before the provider is called
   (asserted with a counting provider); exactly `MaxInputBytes` is accepted.
 - [ ] BBS: store-held signature verifies under `IBbsCryptoProvider.Verify` with the same header
@@ -1406,6 +1489,18 @@ Definition of done = every checkbox in this document checked, plus: README writt
 For `1.10.0`, the maintainer approved the breaking BBS derivation change as a
 one-release exception to align proof derivation with the strictly ascending
 disclosure indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
+
+The maintainer also chose to label one consequence of honoring the documented cancellation
+token a breaking change, shipped in `1.10.0` with the #49 exception rather than in a major
+version. Members that used to ignore their token now throw `OperationCanceledException` for a
+token that is already cancelled, instead of completing. These are:
+- the reference key stores' legacy `IKeyStore` members;
+- the capable store's signing, BBS, agreement and instance-checked `GetInfoAsync` members;
+- `KeyPairSigner`'s signing methods;
+- `KeyStoreSigner`, through its store.
+
+A replay of a request-based mutation is still answered. Cleanup code such as `DeleteAsync` in a
+`finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
 ---
 
