@@ -1538,6 +1538,11 @@ token that is already cancelled, instead of completing. These are:
 A replay of a request-based mutation is still answered. Cleanup code such as `DeleteAsync` in a
 `finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
+The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
+can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now dispose
+the key pair an `IKeyGenerator` returns as soon as they have copied it. They refuse the instance
+as `Unavailable` if the generator returns it again. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
+
 ---
 
 ## Appendix — Concept-to-FR traceability
