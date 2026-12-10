@@ -80,7 +80,9 @@ namespace NetCrypto;
 /// store does not stop the call for cancellation. The request-based mutations instead check the
 /// token only inside the backend lock, after the replay lookup and before anything changes, so a
 /// recognized replay is still answered (see the cancellation rule on
-/// <see cref="ICapableKeyStore"/>). They too re-check store and backend disposal first thing
+/// <see cref="ICapableKeyStore"/>). They check it twice there: before they read the injected
+/// clock, and again once it has returned, so a token cancelled while the clock ran is honored
+/// too, if the store and backend are still live. They too re-check store and backend disposal first thing
 /// under the lock, before the replay lookup, so a store or backend disposed while one waited is
 /// reported before any read or change. A transferred import's material is then left unread and
 /// still the caller's.
@@ -97,8 +99,8 @@ namespace NetCrypto;
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
 /// <see cref="KeyStoreError.Unsupported"/>, <see cref="KeyStoreError.IdempotencyConflict"/>,
-/// and <see cref="KeyStoreError.Unavailable"/> (for a provider or key-generator failure,
-/// including a backend result that fails a return-path check). It never produces
+/// and <see cref="KeyStoreError.Unavailable"/> (for a provider, key-generator or time-provider
+/// failure, including a backend result that fails a return-path check). It never produces
 /// <see cref="KeyStoreError.AccessDenied"/>, <see cref="KeyStoreError.Throttled"/>, or
 /// <see cref="KeyStoreError.OutcomeUnknown"/>: there is no remote call to be denied, throttled,
 /// or lost, and its commit is a single locked write, so an accepted mutation is never
@@ -174,8 +176,18 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <param name="cryptoProvider">Used for signing and key agreement.</param>
     /// <param name="bbsProvider">Used for <see cref="KeyStoreOperation.BbsSign"/>; may be <c>null</c>.</param>
     /// <param name="timeProvider">
-    /// Supplies the commit timestamps on mutation receipts. Defaults to
-    /// <see cref="TimeProvider.System"/>.
+    /// Supplies the timestamps on mutation receipts. Defaults to
+    /// <see cref="TimeProvider.System"/>. Read at most once per request-based mutation call, under
+    /// the backend lock and before the mutation changes anything. A replay, an already-cancelled
+    /// call and a duplicate alias do not read it. An exception it throws is reported as
+    /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and the
+    /// original as the inner exception. Two pass through instead, checked by exception filters:
+    /// an <see cref="OperationCanceledException"/> when the caller's token is cancelled, and an
+    /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed. Either
+    /// way the mutation itself changes nothing and records no receipt. A caller's token cancelled
+    /// while the clock runs is honored when it returns, if the store and backend are still live,
+    /// with <see cref="OperationCanceledException"/> and no change. If the clock also disposed
+    /// either one, the call reports <see cref="ObjectDisposedException"/> instead.
     /// </param>
     /// <exception cref="ArgumentNullException">A required dependency is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="namespaceId"/> is empty or malformed.</exception>
@@ -260,13 +272,18 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
             }
 
-            // The last point at which nothing has happened yet. Past here the mutation is
-            // irreversible, so cancellation is never consulted again — a cancelled token must
-            // not be reported as a rollback that did not occur.
+            // Nothing has happened yet. An already-cancelled call stops here, before the clock is
+            // read; ReadCommitTime checks the token again once the clock has returned. Past that
+            // second check the store invokes the generator, injected code whose effects outside
+            // the store it cannot undo, so that is where acceptance begins and cancellation is not
+            // consulted again.
             ct.ThrowIfCancellationRequested();
 
             if (_backend.Keys.ContainsKey(KeyKey(request.Alias)))
                 throw new InvalidOperationException($"Key alias '{request.Alias}' already exists.");
+
+            // Before the generator runs, so a clock failure generates, stores and records nothing.
+            var recordedAt = ReadCommitTime(ct);
 
             // The store's own validated copy; the generator's instance is already wiped.
             var keyPair = GenerateValidatedKeyPair(request.KeyType, out var publicKey);
@@ -276,13 +293,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             var stored = false;
             try
             {
-                var recordedAt = _timeProvider.GetUtcNow();
-
-                // The generator and the time provider are injected code running under this lock,
-                // and either can dispose the store or its backend; Dispose is not refused by the
-                // operation scope. Committing now would report success from a disposed store, or
-                // hand the key to a backend whose Dispose has already run, where nothing would
-                // ever wipe it.
+                // The generator is injected code running under this lock, and it can dispose the
+                // store or its backend; Dispose is not refused by the operation scope. Committing
+                // now would report success from a disposed store, or hand the key to a backend
+                // whose Dispose has already run, where nothing would ever wipe it.
                 ThrowIfDisposed();
 
                 var instanceId = NewInstanceId();
@@ -349,6 +363,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             if (_backend.Keys.ContainsKey(KeyKey(request.Alias)))
                 throw new InvalidOperationException($"Key alias '{request.Alias}' already exists.");
 
+            // Before acceptance, so a clock failure leaves the material unread and the caller's,
+            // and stores and records nothing.
+            var recordedAt = ReadCommitTime(ct);
+
             // Acceptance. From here the caller's material is spent, whatever happens next —
             // including the mismatch below, which is deliberate: the store has seen the secret,
             // so handing the caller a second chance with it would be the wrong trade.
@@ -361,11 +379,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             var stored = false;
             try
             {
-                var recordedAt = _timeProvider.GetUtcNow();
-
-                // The generator and the time provider may have disposed the store or its backend.
-                // This comes after acceptance, so the material is spent, as for any failure after
-                // acceptance (FR-7b rule 7), and no receipt is written.
+                // The generator may have disposed the store or its backend. This comes after
+                // acceptance, so the material is spent, as for any failure after acceptance
+                // (FR-7b rule 7), and no receipt is written.
                 ThrowIfDisposed();
 
                 var instanceId = NewInstanceId();
@@ -412,6 +428,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
             ct.ThrowIfCancellationRequested();
 
+            // Before the key is removed or wiped, so a clock failure leaves the key in place and
+            // records nothing, and a retry under the same operation id is a fresh attempt.
+            var recordedAt = ReadCommitTime(ct);
+
             var deleted = false;
             if (_backend.Keys.TryGetValue(KeyKey(request.Alias), out var entry)
                 && entry.InstanceId == request.InstanceId)
@@ -421,8 +441,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 deleted = true;
             }
 
-            var outcome = new KeyDeletionOutcome(
-                request.OperationId, _timeProvider.GetUtcNow(), request.InstanceId, deleted);
+            var outcome = new KeyDeletionOutcome(request.OperationId, recordedAt, request.InstanceId, deleted);
             _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, deleted);
 
             return Task.FromResult(new KeyDeleteResult(deleted, Replayed: false));
@@ -1294,6 +1313,57 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     {
         ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>
+    /// Reads the injected clock for a request-based mutation's receipt. Each request mutation
+    /// calls this at most once, under the backend lock, after its replay lookup, its token check
+    /// and (on generate and import) its duplicate-alias check, and before it changes anything. A
+    /// clock failure therefore leaves the mutation with no effect and no receipt. Once the clock
+    /// returns, it checks store disposal, backend disposal and the caller's token, in the order
+    /// every entry point uses, so a token cancelled while the clock ran is honored before anything
+    /// changes, if the store and backend are still live.
+    /// </summary>
+    /// <remarks>
+    /// The classification mirrors <see cref="RouteToProvider"/> (#46). An
+    /// <see cref="OperationCanceledException"/> passes through only when the caller's token is
+    /// cancelled, and an <see cref="ObjectDisposedException"/> only when this store or its backend
+    /// is disposed. Exception filters check both. Everything else is
+    /// <see cref="KeyStoreError.Unavailable"/> with the original as the inner exception and no
+    /// retry hint. That includes a <see cref="KeyStoreException"/> the
+    /// clock throws: its classification and retry hint describe the clock, not this store. The
+    /// clock takes no caller input, so nothing it throws is an argument fault.
+    /// </remarks>
+    /// <param name="ct">The caller's token, so a cancellation claim can be checked against it.</param>
+    private DateTimeOffset ReadCommitTime(CancellationToken ct)
+    {
+        DateTimeOffset now;
+        try
+        {
+            now = _timeProvider.GetUtcNow();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException) when (_disposed || _backend.Disposed)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new KeyStoreException(
+                KeyStoreError.Unavailable,
+                "The time provider failed to supply the mutation's receipt time. The mutation was not applied.", ex);
+        }
+
+        // The clock is injected code running under the backend lock, and the operation scope
+        // does not refuse Dispose: it may have disposed the store or its backend. It may also
+        // have run long enough for the caller to cancel. Nothing has changed yet, so this is the
+        // last point at which cancellation is honored (FR-7b rule 6): the callers go straight on
+        // to the generator, the material's acceptance, or the removal.
+        ThrowIfDisposedOrCancelled(ct);
+        return now;
     }
 
     private KeyStoreCapability RequireCapability(

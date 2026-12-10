@@ -432,29 +432,116 @@ public class GeneratorOwnershipTests
 
     // ---------------------------------------------------------- injected code disposes the store
 
-    public static TheoryData<Path, string, string> DisposalFromInjectedCode()
+    public static TheoryData<Path, string> DisposalTargets()
     {
-        var data = new TheoryData<Path, string, string>();
-        foreach (var disposed in new[] { "store", "backend" })
+        var data = new TheoryData<Path, string>();
+        foreach (var path in Enum.GetValues<Path>())
         {
-            data.Add(Path.RequestGenerate, "generator", disposed);
-            data.Add(Path.RequestGenerate, "clock", disposed);
-            data.Add(Path.RequestImport, "generator", disposed);
-            data.Add(Path.RequestImport, "clock", disposed);
+            data.Add(path, "store");
+            data.Add(path, "backend");
         }
 
         return data;
     }
 
     [Theory]
-    [MemberData(nameof(DisposalFromInjectedCode))]
-    public async Task InjectedCodeThatDisposesTheStoreOrBackend_GetsDisposal_AndNothingIsCommitted(
-        Path path, string culprit, string disposed)
+    [MemberData(nameof(DisposalTargets))]
+    public async Task AGeneratorThatDisposesTheStoreOrBackend_GetsDisposal_AndNothingIsCommitted(
+        Path path, string disposed)
     {
-        // Round 1 F1: the request paths run the generator and the clock under the backend lock.
-        // Monitor is reentrant and the operation scope does not refuse Dispose, so either could
+        // Round 1 F1: the request paths run the generator under the backend lock. Monitor is
+        // reentrant and the operation scope does not refuse Dispose, so the generator could
         // dispose the store or the backend there. The call then wrote the key into a backend whose
         // Dispose had already run, where nothing would ever wipe it, and reported success.
+        var generator = new ScriptedKeyGenerator();
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = NewStore(backend, generator, copies: copies);
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = path == Path.RequestImport ? TransferableKeyMaterial.FromKeyPair(source) : null;
+        generator.During = disposed == "store" ? store.Dispose : backend.Dispose;
+
+        var act = () => Through(store, path, "k", source, material);
+
+        await act.Should().ThrowExactlyAsync<ObjectDisposedException>(
+            $"the {disposed} was disposed by the generator before the store committed the key");
+        generator.Returned.Should().ContainSingle("the store obtained exactly one pair");
+        copies.Copies.Should().ContainSingle("the store made one copy of it");
+        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
+        ShouldHaveCommittedNothing(backend, disposed);
+    }
+
+    public static TheoryData<Path, string> GeneratorPassThroughCandidates()
+    {
+        var data = new TheoryData<Path, string>();
+        foreach (var path in Enum.GetValues<Path>())
+        {
+            data.Add(path, "cancels the caller's token");
+            data.Add(path, "disposes the store");
+            data.Add(path, "disposes the backend");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(GeneratorPassThroughCandidates))]
+    public async Task AGeneratorsCancellationOrDisposal_IsUnavailable_EvenWhenItIsTrue(Path path, string what)
+    {
+        // Issue #114 records, in FR-7b, that the generator wrappers (#39) differ from the clock's on
+        // the two pass-through rows: a generator's OperationCanceledException or
+        // ObjectDisposedException is Unavailable even when the caller's token is cancelled or the
+        // store or backend is disposed. Adversarial round 5, F4, asked for that claim to be pinned.
+        var generator = new ScriptedKeyGenerator();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = NewStore(backend, generator);
+        using var cts = new CancellationTokenSource();
+        using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = path == Path.RequestImport ? TransferableKeyMaterial.FromKeyPair(source) : null;
+        Exception generatorFailure = what == "cancels the caller's token"
+            ? new OperationCanceledException(cts.Token)
+            : new ObjectDisposedException("the generator's session");
+        generator.During = () =>
+        {
+            switch (what)
+            {
+                case "cancels the caller's token":
+                    cts.Cancel();
+                    break;
+                case "disposes the store":
+                    store.Dispose();
+                    break;
+                default:
+                    backend.Dispose();
+                    break;
+            }
+
+            throw generatorFailure;
+        };
+        var operationId = CapableStoreTestSupport.NewOperationId();
+        Func<Task> act = path == Path.RequestGenerate
+            ? () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519), cts.Token)
+            : () => store.ImportAsync(new KeyImportRequest(operationId, "k", material!), cts.Token);
+
+        var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>(
+            $"the generator {what} and then throws, and the generator wrappers do not pass that through")).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeSameAs(generatorFailure, "the generator's exception is kept for diagnosis");
+        backend.Keys.Should().BeEmpty("nothing was committed");
+        backend.Ledger.Should().BeEmpty("no receipt was recorded");
+        foreach (var pair in generator.Returned)
+            pair.Dispose();
+    }
+
+    [Theory]
+    [MemberData(nameof(DisposalTargets))]
+    public async Task AClockThatDisposesTheStoreOrBackend_GetsDisposal_BeforeTheGeneratorRunsOrTheMaterialIsRead(
+        Path path, string disposed)
+    {
+        // Round 1 F1 for the clock, which also runs under the backend lock. Issue #114 moved the
+        // clock read ahead of the generator and of acceptance, and the store re-checks disposal
+        // right after it. So the call stops there: no key is obtained, and an import's material is
+        // left unread and still the caller's.
         var generator = new ScriptedKeyGenerator();
         var copies = new CopyRecorder();
         var clock = new CallbackTimeProvider();
@@ -462,32 +549,22 @@ public class GeneratorOwnershipTests
         using var store = NewStore(backend, generator, clock, copies);
         using var source = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
         using var material = path == Path.RequestImport ? TransferableKeyMaterial.FromKeyPair(source) : null;
-        Action dispose = disposed == "store" ? store.Dispose : backend.Dispose;
-        if (culprit == "generator")
-            generator.During = dispose;
-        else
-            clock.OnRead = dispose;
+        clock.OnRead = disposed == "store" ? store.Dispose : backend.Dispose;
 
         var act = () => Through(store, path, "k", source, material);
 
         await act.Should().ThrowExactlyAsync<ObjectDisposedException>(
-            $"the {disposed} was disposed by the {culprit} before the store committed the key");
-        generator.Returned.Should().ContainSingle("the store obtained exactly one pair");
-        copies.Copies.Should().ContainSingle("the store made one copy of it");
-        CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "a copy the store did not keep is wiped");
-        if (culprit == "clock")
-            clock.Reads.Should().Be(1, "the call reached the clock, so the disposal happened inside it");
+            $"the {disposed} was disposed by the clock, and the store re-checks disposal right after reading it");
+        clock.Reads.Should().Be(1, "the call reached the clock, so the disposal happened inside it");
+        generator.Returned.Should().BeEmpty("the call stopped at the clock, before the generator ran");
+        copies.Copies.Should().BeEmpty("the store obtained no pair, so it made no copy");
+        if (material is not null)
+        {
+            material.IsConsumed.Should().BeFalse("the call stopped before acceptance, so the material is still the caller's");
+            material.ReadCount.Should().Be(0, "the store never read the material");
+        }
 
-        if (disposed == "backend")
-        {
-            backend.Keys.Should().BeEmpty("nothing is committed to a backend after its Dispose has run");
-            backend.Ledger.Should().BeEmpty("nothing is recorded in a backend after its Dispose has run");
-        }
-        else
-        {
-            backend.Keys.Should().BeEmpty("a disposed store commits nothing");
-            backend.Ledger.Should().BeEmpty("a disposed store records no receipt");
-        }
+        ShouldHaveCommittedNothing(backend, disposed);
     }
 
     // ---------------------------------------------------------- caller-visible ordering
@@ -534,6 +611,20 @@ public class GeneratorOwnershipTests
         {
             OwnedCopyCreated = copies is null ? null : copies.Record,
         };
+
+    private static void ShouldHaveCommittedNothing(InMemoryKeyStoreBackend backend, string disposed)
+    {
+        if (disposed == "backend")
+        {
+            backend.Keys.Should().BeEmpty("nothing is committed to a backend after its Dispose has run");
+            backend.Ledger.Should().BeEmpty("nothing is recorded in a backend after its Dispose has run");
+        }
+        else
+        {
+            backend.Keys.Should().BeEmpty("a disposed store commits nothing");
+            backend.Ledger.Should().BeEmpty("a disposed store records no receipt");
+        }
+    }
 
     private static async Task<StoredKeyInfo> Through(
         CapableInMemoryKeyStore store, Path path, string alias, KeyPair source, TransferableKeyMaterial? material = null)

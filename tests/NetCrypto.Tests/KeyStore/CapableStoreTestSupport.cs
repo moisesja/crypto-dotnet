@@ -121,23 +121,6 @@ internal sealed class CopyRecorder
     }
 }
 
-/// <summary>A <see cref="TimeProvider"/> whose clock fails, counting how often it was read.</summary>
-internal sealed class ThrowingTimeProvider : TimeProvider
-{
-    private int _calls;
-
-    internal int Calls => Volatile.Read(ref _calls);
-
-    public override DateTimeOffset GetUtcNow()
-    {
-        Interlocked.Increment(ref _calls);
-        throw new ClockFailureException();
-    }
-
-    /// <summary>The marker the failing clock throws.</summary>
-    internal sealed class ClockFailureException() : Exception("The test clock is unavailable.");
-}
-
 /// <summary>
 /// An <see cref="ICryptoProvider"/> that counts calls and can be told to misbehave: the
 /// injected provider is a trust boundary (the Posture-1 swap seam), so the store's handling of
