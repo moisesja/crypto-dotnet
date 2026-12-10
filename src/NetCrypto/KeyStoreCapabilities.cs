@@ -22,6 +22,15 @@ public enum KeyStoreOperation
 
     /// <summary>Produce a BBS multi-message signature with a stored BLS12-381 G2 key.</summary>
     BbsSign,
+
+    /// <summary>
+    /// Sign a caller-supplied 32-byte digest as-is with a stored secp256k1 key, producing a
+    /// <see cref="RecoverableSignature"/>: a 64-byte low-S <c>R‖S</c> and the raw recovery id.
+    /// Selects no algorithm identifier: the key type fixes the curve, there is no pre-hash, and
+    /// the encoding is <see cref="RecoverableSignature"/>'s. See
+    /// <see cref="ICapableKeyStore.SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>.
+    /// </summary>
+    SignDigest,
 }
 
 /// <summary>
@@ -42,8 +51,8 @@ public enum KeyStoreOperation
 /// The algorithm identifier, which also binds the observable encoding. Required for
 /// <see cref="KeyStoreOperation.Sign"/>, <see cref="KeyStoreOperation.KeyAgreement"/>, and
 /// <see cref="KeyStoreOperation.BbsSign"/>; must be <c>null</c> for
-/// <see cref="KeyStoreOperation.Generate"/> and <see cref="KeyStoreOperation.Import"/>, which
-/// select no algorithm.
+/// <see cref="KeyStoreOperation.Generate"/>, <see cref="KeyStoreOperation.Import"/>, and
+/// <see cref="KeyStoreOperation.SignDigest"/>, which select no algorithm.
 /// </param>
 /// <param name="MaxInputBytes">
 /// The inclusive upper bound, in bytes, on the caller-supplied input this operation accepts.
@@ -51,9 +60,11 @@ public enum KeyStoreOperation
 /// <see cref="KeyStoreOperation.Generate"/> and <see cref="KeyStoreOperation.Import"/>;
 /// <see cref="KeySignRequest.Data"/> for <see cref="KeyStoreOperation.Sign"/>;
 /// <see cref="KeyAgreementRequest.PeerPublicKey"/> for
-/// <see cref="KeyStoreOperation.KeyAgreement"/>; and the total of all
+/// <see cref="KeyStoreOperation.KeyAgreement"/>; the total of all
 /// <see cref="KeyBbsSignRequest.Messages"/> plus <see cref="KeyBbsSignRequest.Header"/> for
-/// <see cref="KeyStoreOperation.BbsSign"/>. Always positive and finite — neither <c>null</c>
+/// <see cref="KeyStoreOperation.BbsSign"/>; and <see cref="KeySignDigestRequest.Digest32"/> for
+/// <see cref="KeyStoreOperation.SignDigest"/>, which is always exactly 32 bytes, so a store
+/// advertises 32 there. Always positive and finite — neither <c>null</c>
 /// nor zero is available to mean "unbounded", because an unbounded claim is one a real
 /// backend cannot honor.
 /// </param>
@@ -90,8 +101,8 @@ public sealed record KeyStoreCapability(
     /// <remarks>
     /// The <c>init</c> accessor also re-validates the operation–algorithm pairing against the
     /// current <see cref="Algorithm"/>: mutating the operation alone must not leave an algorithm
-    /// on a Generate/Import capability, or strip the one a Sign/KeyAgreement/BbsSign capability
-    /// requires. A consequence is that a <c>with</c> expression cannot change
+    /// on a Generate/Import/SignDigest capability, or strip the one a
+    /// Sign/KeyAgreement/BbsSign capability requires. A consequence is that a <c>with</c> expression cannot change
     /// <see cref="Operation"/> and <see cref="Algorithm"/> across that divide in either order —
     /// construct a new capability instead.
     /// </remarks>
@@ -138,6 +149,8 @@ public sealed record KeyStoreCapability(
 
     private static KeyStoreAlgorithmId? ValidateAlgorithm(KeyStoreOperation operation, KeyStoreAlgorithmId? algorithm)
     {
+        // Sign, KeyAgreement and BbsSign name an algorithm; Generate, Import and SignDigest
+        // select none, so for them the identifier must be absent.
         var required = operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign;
         if (required && algorithm is null)
             throw new ArgumentException($"Operation {operation} requires an algorithm identifier.", nameof(algorithm));
@@ -216,8 +229,9 @@ public sealed record KeyStoreCapabilitySet(string Revision, IReadOnlyList<KeySto
     /// <param name="keyType">The key type to look for.</param>
     /// <param name="operation">The operation to look for.</param>
     /// <param name="algorithm">
-    /// The algorithm identifier; pass <c>null</c> for <see cref="KeyStoreOperation.Generate"/>
-    /// and <see cref="KeyStoreOperation.Import"/>, which select no algorithm.
+    /// The algorithm identifier; pass <c>null</c> for <see cref="KeyStoreOperation.Generate"/>,
+    /// <see cref="KeyStoreOperation.Import"/>, and <see cref="KeyStoreOperation.SignDigest"/>,
+    /// which select no algorithm.
     /// </param>
     /// <returns>The matching capability, or <c>null</c>.</returns>
     public KeyStoreCapability? Find(KeyType keyType, KeyStoreOperation operation, KeyStoreAlgorithmId? algorithm = null)

@@ -188,6 +188,16 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     public Task<byte[]> SignAsync(KeySignRequest request, CancellationToken ct = default) => NotThisStore<byte[]>();
     public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default) => NotThisStore<byte[]>();
     public Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default) => NotThisStore<byte[]>();
+    public Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default) => NotThisStore<RecoverableSignature>();
+    public Task<ISigner> CreateSignerAsync(string alias, KeyInstanceId instanceId, KeyStoreAlgorithmId algorithm, CancellationToken ct = default) => NotThisStore<ISigner>();
+
+    // Discovery is implemented, like ListAsync: every key in custody, with the instance id the
+    // import minted for it.
+    public Task<IReadOnlyList<StoredKeyInfo>> ListKeysAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+            return Task.FromResult<IReadOnlyList<StoredKeyInfo>>([.. _custody.Values.Select(entry => entry.Info)]);
+    }
 
     public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
     public Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
