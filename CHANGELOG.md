@@ -47,6 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receive the same treatment. A provider-thrown `KeyStoreException` is wrapped in a new
   `Unavailable` exception whose `RetryAfter` is null. The original exception is retained
   for diagnosis. An unusable stored key requires repair or replacement. (#46, #104)
+- **Breaking change.** `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)`,
+  `ImportAsync(KeyImportRequest)` and `DeleteAsync(KeyDeleteRequest)` report an exception from the
+  injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's exception as
+  `InnerException` and a null `RetryAfter`. Earlier versions let it escape unchanged. Code that
+  catches the clock's own exception type must catch `KeyStoreException` instead. Two exceptions
+  still pass through: `OperationCanceledException` when the caller's token is cancelled, and
+  `ObjectDisposedException` when the store or its backend is disposed. Each mutation now reads the
+  clock before it changes anything, so a clock failure has no effect and records no receipt, and a
+  retry under the same operation id is a fresh attempt:
+  - import leaves the material unread, so the caller can retry with it. Before, the material was
+    spent on a call that stored nothing.
+  - delete leaves the key stored. Before, it deleted and wiped the key, wrote no receipt, and a
+    retry under the same operation id reported `Deleted: false` for a delete that had happened.
+  - generate does not run the generator. (#114)
 
 ### Security
 
@@ -92,7 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generator or the `TimeProvider` disposed the store or its backend during the call, the call
   still committed the key and reported success. With the backend disposed, the key went into a backend whose
   `Dispose` had already run, and nothing ever wiped it. They now throw `ObjectDisposedException`
-  and commit nothing; an import refused this way has already consumed its material. (#39)
+  and commit nothing. An import refused because the generator disposed the store has already
+  consumed its material. One refused because the clock disposed it has not, because the clock is
+  now read before acceptance (#114). (#39)
 
 ### Internal
 
@@ -101,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   includes the Appendix D.2 empty-header cases and six published verification failures. (#44, #103)
 
 ### Fixed
+
+- `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` reports `ObjectDisposedException` and
+  deletes nothing when its `TimeProvider` disposes the store or its backend during the call. Before,
+  it went ahead and returned a result from a disposed store. (#114)
 
 - BBS operations reject message and disclosure-index lists whose encoding would exceed the
   managed byte array limit. They throw `ArgumentException` naming the public argument at the
