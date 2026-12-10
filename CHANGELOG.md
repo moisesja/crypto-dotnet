@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller's token is cancelled, and `ObjectDisposedException` when the store or its backend is
   disposed. Each mutation now reads the clock before it changes anything, and checks the
   caller's token again once the clock returns, so a token cancelled while a clock runs and returns
-  gives `OperationCanceledException` and no change. A clock that throws without disposing anything
+  gives `OperationCanceledException` and no change, if the store and backend are still live. If
+  the clock also disposed either one, the call reports `ObjectDisposedException`. A clock that throws without disposing anything
   leaves the mutation with no effect and no receipt, and a retry under the same operation id is a
   fresh attempt:
   - import leaves the material unread, so the caller can retry with it. Before, the material was
