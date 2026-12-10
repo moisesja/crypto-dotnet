@@ -1030,6 +1030,51 @@ public class PreCancelledTokenTests
             new[] { "ed", "k1", "x", "holder" }, "the interrupted call stored nothing");
     }
 
+    [Fact]
+    public async Task LegacyGenerate_GeneratorDisposesItsPairWhileTheCallWaits_StoresNothing()
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        var generatedBefore = fixture.Generator.Returned.Count;
+
+        // Issue #39, adversarial round 1 F3. The legacy overload validates the generated pair
+        // before it waits for the lock. A generator that kept the pair and disposes it during the
+        // wait used to get a wiped key stored, reported as present with its public key. The store
+        // now copies the pair only once it holds the lock, and a pair disposed by then is refused.
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            () => fixture.Store.GenerateAsync("generated", KeyType.Ed25519, CancellationToken.None),
+            onWaiterBlocked: () => fixture.Generator.Returned.Skip(generatedBefore).Single().Dispose());
+
+        var thrown = waiterFault.Should().BeOfType<KeyStoreException>(
+            "a pair disposed after validation is not one the store can keep").Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<ObjectDisposedException>();
+        (await fixture.Store.GetInfoAsync("generated")).Should().BeNull("nothing was stored");
+    }
+
+    [Fact]
+    public async Task LegacyGenerate_TokenCancelledWhileWaitingForTheLock_StillStoresTheKey()
+    {
+        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        using var seeded = await SeedLegacyKeysAsync(fixture.Store);
+        var holder = await fixture.Capable.SeedAsync("holder", KeyType.P256);
+        using var cts = new CancellationTokenSource();
+        StoredKeyInfo? stored = null;
+
+        // Issue #39, adversarial round 1 T2. The legacy overload checks the token once, before it
+        // generates the key, and not again under the lock (FR-7b, cancellation in the reference
+        // store). A token cancelled while it waits does not stop it.
+        var waiterFault = RunAgainstAHeldLock(
+            fixture.Capable, fixture.Crypto, holder,
+            async () => stored = await fixture.Store.GenerateAsync("generated", KeyType.Ed25519, cts.Token),
+            onWaiterBlocked: cts.Cancel);
+
+        waiterFault.Should().BeNull("the token is not checked again once the key is generated");
+        (await fixture.Store.GetInfoAsync("generated")).Should().Be(stored, "the generated key was stored");
+    }
+
     /// <summary>The committed request's operation id, with a different alias: an idempotency conflict.</summary>
     private static Task CallConflicting(CapableInMemoryKeyStore store, string member, Seeded seeded, CancellationToken ct) => member switch
     {
