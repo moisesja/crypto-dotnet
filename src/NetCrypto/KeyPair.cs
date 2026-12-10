@@ -145,11 +145,16 @@ public sealed class KeyPair : IDisposable
     /// borrow under this pair's lock, without copying either. Internal and observe-only: the
     /// callback must not write through the spans or let them escape, the same rules as
     /// <see cref="WithPrivateKey{T}"/>. It lets a caller check the lengths of key material it does
-    /// not trust before it allocates anything sized by them.
+    /// not trust before it allocates anything sized by them. It reuses the
+    /// <see cref="KeyMaterialReader{T}"/> shape only; the read-once and wipe-on-return semantics
+    /// that delegate's documentation describes belong to <see cref="TransferableKeyMaterial"/>,
+    /// not to this method, which neither latches nor wipes.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="read"/> is null.</exception>
     /// <exception cref="ObjectDisposedException">The key pair has been disposed.</exception>
     internal T WithKeyMaterial<T>(KeyMaterialReader<T> read)
     {
+        ArgumentNullException.ThrowIfNull(read);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

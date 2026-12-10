@@ -655,8 +655,10 @@ as `Unavailable` without a copy, so generator output cannot choose the size of t
 the store makes under its backend lock. Before the call returns, it disposes the generator's
 instance on every path, the successful one included (FR-18). It does so before it validates the
 copy, while the copy is still under cleanup: disposing waits for the instance's lock, which the
-generator can hold, and if that wait is interrupted the copy is wiped rather than lost. A generator may keep its instance and dispose it, write to it, or return it again, and
-none of that reaches a key these members stored. (The legacy `GenerateAsync(alias, keyType)`
+generator can hold. If that wait is interrupted, the copy is wiped rather than lost, and the
+instance is left with the generator that is holding it. A generator may keep its instance and
+dispose it, write to it, or return it again, and none of that reaches a key these members
+stored. (The legacy `GenerateAsync(alias, keyType)`
 and `ImportAsync(alias, KeyPair)` still store the pair they are given. A pair a legacy member
 stored can be wiped if a generator later returns that same instance to these members.
 [#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
@@ -666,8 +668,9 @@ second call can get the instance only after the first has disposed it, and is re
 over different backends can each copy one instance before either disposes it, and each keep a copy
 of the same key. The store does not track instance identity across backends, and no store can
 detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
-not end up holding it: a copy that fails validation, a thread interrupted while the store retires
-the generator's instance, and an injected `TimeProvider` that throws before the commit.
+not end up holding it: a copy that fails validation; a thread interrupted while the store retires
+the generator's instance, or, on import, while the copy leaves the material's own cleanup in
+`TransferableKeyMaterial.Consume`; and an injected `TimeProvider` that throws before the commit.
 
 Both members run the generator and the time provider under the backend lock. Either can dispose
 the store or its backend there, because the re-entry guard does not refuse `Dispose`. So both
@@ -774,7 +777,9 @@ composition. Paged `ListAsync` is out of scope and tracked separately.
     including a 1 MiB one) is refused as `Unavailable` before any store-owned copy is allocated,
     and the generator's instance is wiped. A copy that fails validation (mismatched halves) is
     wiped. When the thread is interrupted while it waits to retire the generator's instance,
-    whose lock the generator holds, the copy is still wiped.
+    whose lock the generator holds, the copy is still wiped. On import the same holds when the
+    thread is interrupted in the material's cleanup, whose lock another thread holds. A 1 MiB half
+    costs the refusing call's thread far less than 1 MiB of allocation.
   - After a successful generate or import, the generator's instance is wiped, and the stored key
     is the store's copy and still signs.
   - A generator that returns an instance again after the store has disposed it gets
@@ -1557,8 +1562,9 @@ A replay of a request-based mutation is still answered. Cleanup code such as `De
 
 The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
 can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now copy the
-key pair an `IKeyGenerator` returns and dispose the generator's instance before the call returns.
-They refuse the instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
+key pair an `IKeyGenerator` returns and dispose the generator's instance before the call returns,
+unless the call is interrupted while the generator holds that instance's lock. They refuse the
+instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 
 ---
 
