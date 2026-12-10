@@ -279,6 +279,12 @@ public class PreCancelledTokenTests
 
     // ------------------------------------------------------------ legacy IKeyStore members, both stores
 
+    // How long a holder keeps the store's lock before giving up. Longer than every wait the
+    // helpers make while it holds (at most about 40 s), so a call that queues for the lock fails
+    // its bounded join first. A holder that does give up fails the test: once it has released
+    // the lock on its own, a call that finishes proves nothing (the PR #124 review P2-2 pattern).
+    private static readonly TimeSpan HolderBound = TimeSpan.FromSeconds(60);
+
     /// <summary>Which <see cref="IKeyStore"/> implementation a legacy-surface case runs against.</summary>
     public enum LegacyStore
     {
@@ -1438,6 +1444,7 @@ public class PreCancelledTokenTests
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
         var armed = 1;
+        var holderTimedOut = false;
         crypto.ObserveKey = _ =>
         {
             // Only the first provider call parks: a waiter that wrongly gets through must run on
@@ -1445,7 +1452,7 @@ public class PreCancelledTokenTests
             if (Interlocked.Exchange(ref armed, 0) == 1)
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(30));
+                holderTimedOut = !release.Wait(HolderBound);
                 holderBeforeReturning?.Invoke();
             }
         };
@@ -1497,6 +1504,8 @@ public class PreCancelledTokenTests
         holderThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the holder must finish once released");
         waiterThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the waiter must finish once the lock is free");
         holderFault.Should().BeNull("the call holding the lock had an uncancelled token and must succeed");
+        holderTimedOut.Should().BeFalse(
+            "the holder's own deadline lapsed, so it released the lock before the test did");
         return waiterFault;
     }
 
@@ -1519,12 +1528,13 @@ public class PreCancelledTokenTests
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
         var armed = 1;
+        var holderTimedOut = false;
         crypto.ObserveKey = _ =>
         {
             if (Interlocked.Exchange(ref armed, 0) == 1)
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(30));
+                holderTimedOut = !release.Wait(HolderBound);
             }
         };
 
@@ -1573,6 +1583,8 @@ public class PreCancelledTokenTests
         holderThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the holder must finish once released");
         waiterThread.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the waiter must finish once the lock is free");
         holderFault.Should().BeNull("the call holding the lock had an uncancelled token and must succeed");
+        holderTimedOut.Should().BeFalse(
+            "the holder's own deadline lapsed, so it released the lock before the test did");
         return (finishedWhileHeld, waiterFault);
     }
 
