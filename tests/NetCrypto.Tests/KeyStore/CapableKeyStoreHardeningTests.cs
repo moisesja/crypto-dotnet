@@ -456,6 +456,7 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
     [InlineData(InvalidGeneratorOutput.OversizedPublic)]
     [InlineData(InvalidGeneratorOutput.ShortPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPrivate)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnGenerate(InvalidGeneratorOutput output)
     {
         var generator = new InvalidOutputGenerator(output);
@@ -515,6 +516,7 @@ public class CapableKeyStoreHardeningTests
     [InlineData(InvalidGeneratorOutput.OversizedPrivate)]
     [InlineData(InvalidGeneratorOutput.OversizedPublic)]
     [InlineData(InvalidGeneratorOutput.ShortPublic)]
+    [InlineData(InvalidGeneratorOutput.ShortPrivate)]
     public async Task InvalidGeneratorOutputs_AreUnavailableOnImport(InvalidGeneratorOutput output)
     {
         var generator = new InvalidOutputGenerator(output);
@@ -542,9 +544,12 @@ public class CapableKeyStoreHardeningTests
         }
 
         if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
-            or InvalidGeneratorOutput.ShortPublic)
+            or InvalidGeneratorOutput.ShortPublic or InvalidGeneratorOutput.ShortPrivate
+            or InvalidGeneratorOutput.WrongKeyType or InvalidGeneratorOutput.MalformedSameType
+            or InvalidGeneratorOutput.MislabelledSameBytes)
         {
-            // PR #121 review P2-2: refused before the store allocates a copy.
+            // PR #121 review P2-2: a pair of the wrong type or shape is refused before the store
+            // allocates a copy.
             thrown.InnerException.Should().BeOfType<InvalidOperationException>();
             CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
             copies.Copies.Should().BeEmpty("a pair of the wrong shape is refused before any copy is allocated");
@@ -867,6 +872,9 @@ public class CapableKeyStoreHardeningTests
 
         /// <summary>An Ed25519 pair whose public key is one byte short.</summary>
         ShortPublic,
+
+        /// <summary>An Ed25519 pair whose private key is one byte short.</summary>
+        ShortPrivate,
     }
 
     private sealed class InvalidOutputGenerator(InvalidGeneratorOutput output) : IKeyGenerator
@@ -900,14 +908,17 @@ public class CapableKeyStoreHardeningTests
                 };
 
             if (output is InvalidGeneratorOutput.OversizedPrivate or InvalidGeneratorOutput.OversizedPublic
-                or InvalidGeneratorOutput.ShortPublic)
+                or InvalidGeneratorOutput.ShortPublic or InvalidGeneratorOutput.ShortPrivate)
             {
                 using var ed25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
                 var blob = new byte[1024 * 1024];
                 RandomNumberGenerator.Fill(blob);
-                var privateHalf = output == InvalidGeneratorOutput.OversizedPrivate
-                    ? blob
-                    : ed25519.WithPrivateKey(privateKey => privateKey.ToArray());
+                var privateHalf = output switch
+                {
+                    InvalidGeneratorOutput.OversizedPrivate => blob,
+                    InvalidGeneratorOutput.ShortPrivate => ed25519.WithPrivateKey(privateKey => privateKey[..31].ToArray()),
+                    _ => ed25519.WithPrivateKey(privateKey => privateKey.ToArray()),
+                };
                 var publicHalf = output switch
                 {
                     InvalidGeneratorOutput.OversizedPublic => blob,

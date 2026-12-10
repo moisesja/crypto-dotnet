@@ -664,13 +664,18 @@ stored can be wiped if a generator later returns that same instance to these mem
 [#118](https://github.com/moisesja/crypto-dotnet/issues/118) removes the legacy surface.) An
 instance returned again after the store disposed it cannot be copied and is refused as
 `Unavailable`. Request calls on one backend run the generator under that backend's lock, so a
-second call can get the instance only after the first has disposed it, and is refused. Two stores
+second call can get the instance only after the first has disposed it, and is refused. The
+exception is a first call interrupted while retiring the instance: it leaves the instance
+undisposed but stores nothing, so a later call's copy is the only one. Two stores
 over different backends can each copy one instance before either disposes it, and each keep a copy
 of the same key. The store does not track instance identity across backends, and no store can
 detect equal bytes in two different instances. The store's copy is disposed on every path on which the backend does
-not end up holding it: a copy that fails validation; a thread interrupted while the store retires
-the generator's instance, or, on import, while the copy leaves the material's own cleanup in
-`TransferableKeyMaterial.Consume`; and an injected `TimeProvider` that throws before the commit.
+not end up holding it, including:
+- a copy that fails validation, or an import whose transferred public key does not match;
+- a thread interrupted while the store retires the generator's instance, or, on import, while the
+  copy leaves the material's own cleanup in `TransferableKeyMaterial.Consume`;
+- an injected `TimeProvider` that throws before the commit;
+- the store or backend disposed by injected code before the commit.
 
 Both members run the generator and the time provider under the backend lock. Either can dispose
 the store or its backend there, because the re-entry guard does not refuse `Dispose`. So both
@@ -1561,8 +1566,8 @@ A replay of a request-based mutation is still answered. Cleanup code such as `De
 `finally` block is where this shows. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
 
 The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
-can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now copy the
-key pair an `IKeyGenerator` returns and dispose the generator's instance before the call returns,
+can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now check the
+shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns,
 unless the call is interrupted while the generator holds that instance's lock. They refuse the
 instance as `Unavailable` if the generator returns it again after that. ([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
 

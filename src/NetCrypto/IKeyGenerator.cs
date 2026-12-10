@@ -4,7 +4,7 @@ namespace NetCrypto;
 /// <remarks>
 /// A <see cref="KeyPair"/> an implementation returns belongs to the caller, which may dispose it
 /// at any time. The request-based <c>GenerateAsync</c> and <c>ImportAsync</c> of
-/// <see cref="CapableInMemoryKeyStore"/> copy it and dispose it. An implementation must not keep
+/// <see cref="CapableInMemoryKeyStore"/> check its shape, copy it, and dispose it. An implementation must not keep
 /// using, or return again, a pair it has returned.
 /// </remarks>
 public interface IKeyGenerator

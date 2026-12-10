@@ -1182,7 +1182,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// disposed it cannot be borrowed. Neither can a pair the generator disposed before the copy.
     /// The <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
     /// validation failure. Request calls on one backend run the generator under its lock, so a
-    /// second call there gets the instance only after this disposed it. Two stores over different
+    /// second call there gets the instance only after this disposed it, unless this call was
+    /// interrupted while retiring it; this call then stored nothing. Two stores over different
     /// backends can each copy one instance before either disposes it: the store does not track
     /// instance identity across backends, and no store can detect equal bytes in two instances.
     /// </para>
