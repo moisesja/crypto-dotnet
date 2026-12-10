@@ -517,12 +517,21 @@ public class InterruptSafeWipeTests
     {
         // Adversarial round 2 F1. ConcurrentDictionary.TryAdd stores the entry, releases its stripe
         // lock, and may then wait for its first lock to grow the table. An interrupt there makes
-        // TryAdd throw although the dictionary already holds the pair. The cleanup must not wipe a
-        // pair the store holds: that leaves an alias advertising a key it can no longer sign with.
+        // TryAdd throw although the dictionary already holds the pair. The cleanup must not wipe the
+        // pair the store holds under the alias: that leaves an alias advertising a key it can no
+        // longer sign with.
         // Another thread holds only the first lock, and the test generates aliases until one call
         // is seen waiting with its alias already stored.
         var generator = new RecordingKeyGenerator();
         using var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
+        if (DictionaryLocksOf(store).Length < 2)
+        {
+            // The dictionary has one lock per CPU. With only one, every TryAdd waits for the first
+            // lock before it stores anything, so no call could be caught waiting after storing.
+            typeof(InMemoryKeyStore).GetField("_keys", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(store, new ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>(2, 31));
+        }
+
         var dictionary = DictionaryOf(store);
         var firstLock = DictionaryLocksOf(store)[0];
         using var held = new ManualResetEventSlim();
@@ -588,7 +597,7 @@ public class InterruptSafeWipeTests
         caller.Fault.Should().BeOfType<ThreadInterruptedException>("TryAdd threw after storing the entry");
         dictionary.TryGetValue(alias!, out var entry).Should().BeTrue("the store holds the key");
         entry.KeyPair.Should().BeSameAs(generator.Returned[^1]);
-        entry.KeyPair.Invoking(p => p.PublicKey).Should().NotThrow("the cleanup must not wipe a pair the store holds");
+        entry.KeyPair.Invoking(p => p.PublicKey).Should().NotThrow("the cleanup must not wipe the pair the store holds under the alias");
         var signature = await store.SignAsync(alias!, Payload);
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, entry.Info.PublicKey, Payload, signature)
             .Should().BeTrue("the stored key still signs under the key it advertises");

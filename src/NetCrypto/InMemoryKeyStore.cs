@@ -53,11 +53,12 @@ public sealed class InMemoryKeyStore : IKeyStore, IDisposable
 
         var keyPair = _keyGenerator.Generate(keyType);
 
-        // A pair the dictionary does not hold is this call's to wipe, so a failure destroys it
-        // rather than orphan it: a duplicate alias, and an exception such as an interrupted wait
-        // for one of the dictionary's own locks (#122). TryAdd can also throw after it has stored
-        // the entry, when an interrupt ends its wait to grow the table, so the cleanup asks the
-        // dictionary (a lock-free read) rather than trusting that TryAdd returned false.
+        // A pair the dictionary does not hold under this alias is this call's to wipe, so a
+        // failure destroys it rather than orphan it: a duplicate alias, and an exception such as
+        // an interrupted wait for one of the dictionary's own locks (#122). TryAdd can also throw
+        // after it has stored the entry, when an interrupt ends its wait to grow the table, so the
+        // cleanup asks the dictionary (a lock-free read) rather than trusting that TryAdd
+        // returned false.
         var added = false;
         try
         {

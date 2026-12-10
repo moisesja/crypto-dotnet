@@ -644,13 +644,16 @@ public class PreCancelledTokenTests
         await act.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("instanceId");
     }
 
-    [Fact]
-    public async Task Legacy_GenerateAsync_DuplicateAlias_WipesOnlyTheRefusedPair()
+    [Theory]
+    [MemberData(nameof(BothStores))]
+    public async Task Legacy_GenerateAsync_DuplicateAlias_WipesOnlyTheRefusedPair(LegacyStore kind)
     {
         // The other way legacy generate can refuse a key it already made: the alias exists. The
         // refused pair must be wiped, and the pair the store did keep must not be: a disposal
         // that ran whether or not the pair was stored would wipe every generated key on insert.
-        using var fixture = new LegacyFixture(LegacyStore.CapableInMemoryKeyStore);
+        // InMemoryKeyStore decides "not stored" by what its dictionary holds under the alias
+        // (#122), so a check on the alias alone would keep the refused pair unwiped here.
+        using var fixture = new LegacyFixture(kind);
         var stored = await fixture.Store.GenerateAsync("k", KeyType.Ed25519);
 
         var act = () => fixture.Store.GenerateAsync("k", KeyType.Ed25519);

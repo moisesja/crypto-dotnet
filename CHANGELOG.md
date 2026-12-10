@@ -85,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its own dictionary: its `Dispose` waited for the dictionary's internal locks after marking
   itself disposed, and its `GenerateAsync` left the generated pair unwiped when a wait for one
   was interrupted. `Dispose` now wipes without taking those locks, and `GenerateAsync` wipes the
-  pair whenever the call throws and the dictionary does not hold it. An interrupt no longer frees
+  pair whenever the call throws and the dictionary does not hold it under that alias. An interrupt no longer frees
   a thread from these waits: a thread disposing a pair while another thread holds the pair's lock
   and does not return (a `WithPrivateKey` callback, or a store's call into its crypto provider),
   or a backend whose injected code does not return, now waits for it. That includes a store's
