@@ -205,17 +205,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that store's deterministic signatures. To validate a
   result, check that it is 64 bytes with a recovery id of 0–3 and `S ≤ n/2` (recovery alone also
   accepts the high-S twin), then recover the public key from it over the digest you asked to have
-  signed and compare it with the key you expect. That cannot tell a retry from a second signing of the same digest, since
+  signed, in the SEC1 form of the key you expect (compressed when it is 33 bytes), and compare the
+  two byte for byte; a recovery that throws means the result is invalid. That cannot tell a retry
+  from a second signing of the same digest, since
   both recover to the same key: code that compared signature bytes to recognize or deduplicate an
   operation must use its own application request id instead. (#117)
 - **Breaking change.** `KeyPairSigner.SignDigestAsync` checks that its signature recovers to the
   key pair's public half byte for byte, as compressed SEC1 when that half is 33 bytes and as
-  uncompressed SEC1 otherwise, and throws `CryptographicException` when it does not. That refuses a
+  uncompressed SEC1 when it is 65, and throws `CryptographicException` when it does not. A public
+  half of any other length is refused the same way before anything is signed. That refuses a
   public half that belongs to another key, and also one of the right key in any other encoding
   (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
   the first one that recovered to another key, the second one whose recovered key did not equal
-  the `PublicKey` bytes the signer advertised.
-  `KeyPairSigner.SignAsync` is unchanged and does not check the halves. (#117)
+  the `PublicKey` bytes the signer advertised. The signer makes no copy of the private key; it
+  copies the public half only once its length is known to be 33 or 65 bytes, and it checks the
+  signature after releasing the key pair's lock, so a `KeyPair.Dispose` waiting for that lock is
+  not held back by signing in a loop. `KeyPairSigner.SignAsync` is unchanged and does not check
+  the halves. (#117)
 
 ### Security
 

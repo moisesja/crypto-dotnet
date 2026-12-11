@@ -1554,6 +1554,51 @@ public class KeyInstanceSignerTests
         store.Calls.Should().Be(0);
     }
 
+    // ------------------------------------------------------------ who refuses: the store's check or the signer's
+
+    [Fact]
+    public async Task AWrongKeyRecoverableSignature_TheStoreRefuses_ReachesTheCaller_AsTheStoresUnavailable_WithTheCryptographicExceptionInside()
+    {
+        // PR #125, found while porting for #118: through KeyInstanceSigner over
+        // CapableInMemoryKeyStore, the store's own recovery check refuses a wrong-key producer
+        // first, so the caller sees the store's KeyStoreException, not a CryptographicException.
+        using var other = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        var otherPrivateKey = other.PrivateKey;
+        using var store = new CapableInMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider)
+        {
+            RecoverableSignOverride = (_, digest) => Secp256k1Recoverable.Sign(otherPrivateKey, digest),
+        };
+        var (alias, instanceId) = await store.SeedAsync("evm", KeyType.Secp256k1);
+        var signer = (IRecoverableDigestSigner)await store.CreateSignerAsync(alias, instanceId, KeyStoreAlgorithms.Es256K);
+
+        var thrown = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.Which.InnerException.Should().BeOfType<CryptographicException>();
+    }
+
+    [Fact]
+    public async Task AWrongKeyOrdinarySignature_TheStoreRefuses_ReachesTheCaller_AsTheStoresUnavailable()
+    {
+        using var other = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
+        var crypto = new HostileCryptoProvider
+        {
+            SignReturns = () => other.WithPrivateKey(privateKey =>
+                CapableStoreTestSupport.CryptoProvider.Sign(KeyType.Ed25519, privateKey, Payload)),
+        };
+        using var store = new CapableInMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, crypto);
+        var (alias, instanceId) = await store.SeedAsync("ed", KeyType.Ed25519);
+        var signer = await store.CreateSignerAsync(alias, instanceId, KeyStoreAlgorithms.Ed25519);
+
+        var thrown = await FluentActions.Awaiting(() => signer.SignAsync(Payload))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+    }
+
+    // The signer's own check refusing what a store returned is CryptographicException on both
+    // paths: HostileStore_Recoverable_SignatureUnderAnotherKey_IsRejected and
+    // HostileStore_Ordinary_SignatureUnderAnotherKey_IsRejected below.
+
     // ------------------------------------------------------------ a hostile store: the recoverable path
 
     [Fact]
