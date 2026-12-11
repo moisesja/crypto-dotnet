@@ -1231,8 +1231,8 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   `ArgumentException(jwk)` for a `kty` other than `OKP` or `EC` (case-sensitive, `null` included) and for a
   `crv` its `kty` does not support. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
   enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyType`
-  for a pair whose key type is outside the enum: a member that takes a key pair names the component at
-  fault, as `TransferableKeyMaterial.FromKeyPair` does. On all of them, a 33-byte compressed secp256k1
+  for a pair whose key type is outside the enum: these four name the component at fault, as
+  `TransferableKeyMaterial.FromKeyPair` does, not the containing pair. On all of them, a 33-byte compressed secp256k1
   point whose `x` is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the name
   their wrong-length check uses.
 
@@ -1884,7 +1884,7 @@ No type from `NSec.*`, `NBitcoin.*`, `Nethermind.*`, or `NetCrypto.Native` in an
 Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8.x). **AC:** dependency-graph check from AC-1.
 
 ### NFR-3 — Input validation
-Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. A method that rejects a value it does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
+Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

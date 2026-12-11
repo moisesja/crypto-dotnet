@@ -52,7 +52,9 @@ public static class JwkConverter
     /// <c>publicKey</c>, rather than the containing <paramref name="keyPair"/> argument, as
     /// <see cref="TransferableKeyMaterial.FromKeyPair"/> does.</exception>
     /// <exception cref="CryptographicException">As for <see cref="ToPublicJwk(KeyType, byte[])"/>.</exception>
-    /// <exception cref="ObjectDisposedException"><paramref name="keyPair"/> has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException"><paramref name="keyPair"/> has been disposed. The key
+    /// type stays readable after disposal and is checked first, so a disposed pair whose key type is
+    /// outside the enum gets the <see cref="ArgumentException"/> naming <c>keyType</c>.</exception>
     public static JsonWebKey ToPublicJwk(KeyPair keyPair)
     {
         ArgumentNullException.ThrowIfNull(keyPair);
@@ -81,7 +83,7 @@ public static class JwkConverter
     /// <exception cref="ArgumentException">As for <see cref="ToPublicJwk(KeyPair)"/>, naming
     /// <c>keyType</c> or <c>publicKey</c>.</exception>
     /// <exception cref="CryptographicException">As for <see cref="ToPublicJwk(KeyType, byte[])"/>.</exception>
-    /// <exception cref="ObjectDisposedException"><paramref name="keyPair"/> has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">As for <see cref="ToPublicJwk(KeyPair)"/>.</exception>
     public static JsonWebKey ToPrivateJwk(KeyPair keyPair)
     {
         ArgumentNullException.ThrowIfNull(keyPair);

@@ -77,12 +77,20 @@ public class UnsupportedInputParameterNameTests
     }
 
     [Theory]
-    [InlineData(KeyType.Ed25519)]
-    [InlineData(KeyType.P256)]
-    public void Verify_PublicKeyOfAWrongLength_NamesPublicKey(KeyType keyType)
+    [InlineData(KeyType.Ed25519, 1, 0x01)]
+    [InlineData(KeyType.P256, 1, 0x02)]
+    [InlineData(KeyType.P384, 1, 0x02)]
+    [InlineData(KeyType.P521, 1, 0x02)]
+    [InlineData(KeyType.P256, 33, 0x05)]   // the compressed length with a prefix SEC1 does not define
+    [InlineData(KeyType.P384, 49, 0x04)]   // the uncompressed prefix at the compressed length
+    [InlineData(KeyType.P521, 133, 0x06)]  // hybrid
+    public void Verify_PublicKeyOfAWrongLengthOrPrefix_NamesPublicKey(KeyType keyType, int length, byte prefix)
     {
         // The ICryptoProvider.Verify documentation's other ArgumentException.
-        FluentActions.Invoking(() => Crypto.Verify(keyType, new byte[] { 1 }, Data, new byte[64]))
+        var publicKey = Key32().Concat(Key32()).Concat(Key32()).Concat(Key32()).Concat(Key32()).Take(length).ToArray();
+        publicKey[0] = prefix;
+
+        FluentActions.Invoking(() => Crypto.Verify(keyType, publicKey, Data, new byte[64]))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
     }
 
@@ -159,13 +167,29 @@ public class UnsupportedInputParameterNameTests
     [MemberData(nameof(KeyPairJwkPaths))]
     public void KeyPairJwkPaths_UndefinedKeyType_NameKeyType_ThePairs(string path)
     {
-        // A member that takes a key pair names the component at fault, not the containing pair, as
-        // TransferableKeyMaterial.FromKeyPair documents and KeyPairSigner does: keyType here,
-        // publicKey for the pair's public half below.
+        // These four name the component at fault, not the containing pair, as
+        // TransferableKeyMaterial.FromKeyPair documents: keyType here, publicKey for the pair's
+        // public half below.
         using var pair = new KeyPair { KeyType = (KeyType)8, PrivateKey = Key32(), PublicKey = Key32() };
 
         FluentActions.Invoking(() => ConvertThrough(path, pair))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("keyType");
+    }
+
+    [Theory]
+    [MemberData(nameof(KeyPairJwkPaths))]
+    public void KeyPairJwkPaths_DisposedPair_UndefinedKeyTypeIsReportedFirst_OtherwiseDisposal(string path)
+    {
+        // The documented order: the key type stays readable after disposal and is checked first.
+        var undefined = new KeyPair { KeyType = (KeyType)8, PrivateKey = Key32(), PublicKey = Key32() };
+        undefined.Dispose();
+        var defined = Generator.Generate(KeyType.Secp256k1);
+        defined.Dispose();
+
+        FluentActions.Invoking(() => ConvertThrough(path, undefined))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("keyType");
+        FluentActions.Invoking(() => ConvertThrough(path, defined))
+            .Should().ThrowExactly<ObjectDisposedException>();
     }
 
     // ── JwkConverter: a compressed secp256k1 point that is not on the curve ──
@@ -223,6 +247,21 @@ public class UnsupportedInputParameterNameTests
             .Should().ThrowExactly<System.Security.Cryptography.CryptographicException>();
         FluentActions.Invoking(() => JwkConverter.ToPublicJwk(KeyType.Secp256k1, uncompressed))
             .Should().ThrowExactly<System.Security.Cryptography.CryptographicException>();
+
+        // The identity (all-zero coordinates) and an off-curve point on the larger curves.
+        foreach (var (keyType, coordinate) in new[] { (KeyType.P256, 32), (KeyType.P384, 48), (KeyType.P521, 66) })
+        {
+            var identity = new byte[1 + 2 * coordinate];
+            identity[0] = 0x04;
+            var offCurve = (byte[])identity.Clone();
+            offCurve[coordinate] = 5;
+            offCurve[2 * coordinate] = 7;
+
+            FluentActions.Invoking(() => JwkConverter.ToPublicJwk(keyType, identity))
+                .Should().ThrowExactly<System.Security.Cryptography.CryptographicException>(keyType.ToString());
+            FluentActions.Invoking(() => JwkConverter.ToPublicJwk(keyType, offCurve))
+                .Should().ThrowExactly<System.Security.Cryptography.CryptographicException>(keyType.ToString());
+        }
     }
 
     // ── JwkConverter.ExtractPublicKey: an unsupported kty or crv ──

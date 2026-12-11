@@ -281,7 +281,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`.
   (#113)
   - `DefaultCryptoProvider.Sign` and `Verify`, all four overloads, name `keyType` for X25519 or a
-    key type outside the enum. So does `KeyPairSigner.SignAsync` over `DefaultCryptoProvider`, for
+    key type outside the enum. The two that take a format check it first, and name `format` when
+    it is undefined. So does `KeyPairSigner.SignAsync` over `DefaultCryptoProvider`, for
     such a key pair: `keyType` is the key pair's key type, not a parameter of `SignAsync`.
     `DeriveSharedSecret` already named `keyType`.
   - `DefaultKeyGenerator.Generate` and `FromPrivateKey` name `keyType` for a value outside the enum.

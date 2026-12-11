@@ -209,7 +209,9 @@ public sealed class KeyPair : IDisposable
     }
 
     /// <summary>JWK representation of the public key.</summary>
-    /// <exception cref="ObjectDisposedException">The key pair has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The key pair has been disposed, unless its
+    /// <see cref="KeyType"/> is outside the enum: that is checked first, as
+    /// <see cref="JwkConverter.ToPublicJwk(KeyPair)"/> describes.</exception>
     /// <exception cref="ArgumentException">As for <see cref="JwkConverter.ToPublicJwk(KeyPair)"/>:
     /// <see cref="KeyType"/> is outside the enum, naming <c>keyType</c>, or <see cref="PublicKey"/> is
     /// refused, naming <c>publicKey</c>.</exception>
@@ -222,7 +224,7 @@ public sealed class KeyPair : IDisposable
     /// The returned JWK carries the private key as a base64url <em>string</em>, which managed code
     /// cannot wipe. Only take this egress when a serialized private JWK is genuinely required.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The key pair has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">As for <see cref="ToPublicJwk"/>.</exception>
     /// <exception cref="ArgumentException">As for <see cref="ToPublicJwk"/>.</exception>
     /// <exception cref="System.Security.Cryptography.CryptographicException">As for
     /// <see cref="ToPublicJwk"/>.</exception>
