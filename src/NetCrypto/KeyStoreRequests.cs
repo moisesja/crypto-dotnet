@@ -70,6 +70,40 @@ public sealed record KeySignRequest(
     string Alias, KeyInstanceId InstanceId, KeyStoreAlgorithmId Algorithm, ReadOnlyMemory<byte> Data);
 
 /// <summary>
+/// A request to sign a caller-supplied 32-byte digest with a stored secp256k1 key, producing a
+/// <see cref="RecoverableSignature"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The by-reference counterpart to <see cref="Secp256k1Recoverable.Sign"/>, which takes a raw
+/// private scalar. The digest is signed as-is: the store applies no hashing, so for EVM flows
+/// the caller computes the Keccak-256 digest. The result carries the raw recovery id (0–3); EVM
+/// <c>v</c>-encoding stays the wallet layer's job.
+/// </para>
+/// <para>
+/// There is no algorithm identifier: <see cref="KeyStoreOperation.SignDigest"/> selects none,
+/// because the key type fixes the curve, there is no pre-hash, and the encoding is
+/// <see cref="RecoverableSignature"/>'s. A key of another type is refused with
+/// <see cref="KeyStoreError.Unsupported"/> before signing.
+/// </para>
+/// <para>
+/// Like the other request records, this one validates nothing itself, so <c>default</c> fields
+/// and <c>with</c> expressions can produce any shape. The store validates every field when the
+/// request arrives and reports a fault against its <c>request</c> parameter.
+/// </para>
+/// </remarks>
+/// <param name="Alias">The alias of the secp256k1 key to sign with, within the store's namespace.</param>
+/// <param name="InstanceId">
+/// The key instance the caller believes the alias holds. A stale id, because the alias was
+/// deleted and re-created, fails rather than signing under a different key.
+/// </param>
+/// <param name="Digest32">
+/// The digest to sign. Must be exactly 32 bytes. Its content is opaque to the store: an
+/// all-zero digest is valid input.
+/// </param>
+public sealed record KeySignDigestRequest(string Alias, KeyInstanceId InstanceId, ReadOnlyMemory<byte> Digest32);
+
+/// <summary>
 /// A request to produce a BBS multi-message signature with a stored BLS12-381 G2 key.
 /// </summary>
 /// <remarks>

@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
+  **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
+  `IKeyStore.SignDigestAsync`. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key
+  instance, so a stale instance is `KeyNotFoundException` instead of a signature under whatever
+  key the alias now holds. The digest is signed as-is and must be exactly 32 bytes; the result is
+  a 64-byte low-S `R‖S` and the raw recovery id. The store checks the result (shape, low-S, and
+  recovery to the instance's public key) before returning it, and reports a failure as
+  `KeyStoreException(Unavailable)`. A key that is not secp256k1 is
+  `KeyStoreException(Unsupported)`. The contract is a valid signature, not the same bytes for a
+  repeated digest: a backend may choose a random nonce on every call. `CapableInMemoryKeyStore`
+  signs with `Secp256k1Recoverable.Sign` (RFC 6979, so deterministically) and advertises
+  `KeyStoreCapability(Secp256k1, SignDigest, null, 32)`. `KeyStoreCapability` refuses a
+  `SignDigest` capability no store can honor, with an `ArgumentException`: one for a key type
+  other than secp256k1 names `KeyType`, and one whose `MaxInputBytes` is not 32 names
+  `MaxInputBytes`. A `with` expression that sets `Operation`, `KeyType` or `MaxInputBytes` is
+  checked the same way, naming the property it sets. (#117)
+- **`ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)`** and
+  **`KeyInstanceSigner`**, the request-based replacement for the alias-only
+  `IKeyStore.CreateSignerAsync` and `KeyStoreSigner`, which #118 removes. The signer is bound to
+  one key instance and one `Sign` algorithm. After the alias is deleted and re-created it fails
+  with `KeyNotFoundException` instead of signing with the new key. It verifies every signature the
+  store returns against its own snapshot of the public key, through a private
+  `DefaultCryptoProvider` on `SignAsync` and by recovery on `SignDigestAsync`, and throws
+  `CryptographicException` for one that does not match. It checks a signature's length before
+  copying it: the length the algorithm fixes or, for a DER algorithm, an upper bound (72, 104
+  and 141 bytes). It returns whatever valid signature the store produced, so it is deterministic
+  exactly when the store is. Its constructor,
+  `(ICapableKeyStore store, StoredKeyInfo info, KeyStoreCapability capability)`, is public so a
+  third-party store can return it; the signer refuses data over the capability's `MaxInputBytes`
+  before copying it or calling the store. An EC public key in the info may be compressed or
+  uncompressed SEC1, and must be a point on the curve; the signer keeps the form it is given.
+  Its `MultibasePublicKey` encodes those bytes as given, as `StoredKeyInfo.MultibasePublicKey`
+  does for the same info, so for an uncompressed key it is not the compressed-key multikey the
+  multicodec table defines, and not an interoperable Multikey or did:key value.
+  What the store throws is classified by origin: `KeyNotFoundException` and `KeyStoreException`
+  pass through as the same instance, `OperationCanceledException` only when the caller's token is
+  cancelled, and `ObjectDisposedException` only from a `CapableInMemoryKeyStore` that is
+  disposed or whose backend is. Anything else, an `ArgumentException` of any subtype included, is
+  `KeyStoreException(Unavailable)` with the store's exception as `InnerException` and no retry
+  hint. (#117)
+- **`ICapableKeyStore.ListKeysAsync()`**, the request-based replacement for the alias-only
+  `IKeyStore.ListAsync`: every key in the namespace with its alias, key type, public key and a
+  non-null `KeyInstanceId`. It is how a caller discovers the instance an alias holds.
+  `CapableInMemoryKeyStore` orders the keys by alias, ordinal. (#117)
+
 ### Changed
 
 - **Breaking change.** Members that used to ignore their cancellation token now throw
@@ -95,6 +142,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call into its crypto provider), or disposing a backend while another thread holds its lock and
   does not release it, now waits for it. That includes a store's generate or import retiring a
   pair its key generator returned and still holds. (#122)
+- **Breaking change** for `ICapableKeyStore` implementers: the interface gains
+  `SignDigestAsync(KeySignDigestRequest)`, `CreateSignerAsync(alias, instanceId, algorithm)` and
+  `ListKeysAsync()`, three members with no default implementation, so an implementation written
+  against 1.x no longer compiles until it adds them. `CapableInMemoryKeyStore` advertises one
+  more capability, so its `Revision` value changes. (#117)
+- **Breaking change.** `IRecoverableDigestSigner.SignDigestAsync` no longer promises RFC 6979
+  determinism, that is, identical bytes when the same digest is signed again. It promises a
+  valid signature: a 64-byte low-S `R‖S` and a raw recovery id 0–3 that recover to `PublicKey`
+  over the digest. `KeyStoreSigner`, `KeyInstanceSigner` and `KeyPairSigner` check that recovery
+  before returning (for `KeyPairSigner` see the next entry). An implementation backed
+  by an HSM or KMS may choose a random nonce on every call. The library's own implementations keep their determinism:
+  `KeyPairSigner` is deterministic, and `KeyStoreSigner` (over `InMemoryKeyStore` or `CapableInMemoryKeyStore`) and `KeyInstanceSigner`
+  (over `CapableInMemoryKeyStore`) return those stores' deterministic signatures. To validate a
+  result, check that it is 64 bytes with a recovery id of 0–3 and `S ≤ n/2` (recovery alone also
+  accepts the high-S twin), then recover the public key from it over the digest you asked to have
+  signed, in the SEC1 form of the key you expect (compressed when it is 33 bytes), and compare the
+  two byte for byte; a recovery that throws means the result is invalid. That cannot tell a retry
+  from a second signing of the same digest, since
+  both recover to the same key: code that compared signature bytes to recognize or deduplicate an
+  operation must use its own application request id instead. (#117)
+- **Breaking change.** `KeyPairSigner.SignDigestAsync` checks that its signature recovers to the
+  key pair's public half byte for byte, as compressed SEC1 when that half is 33 bytes and as
+  uncompressed SEC1 when it is 65, and throws `CryptographicException` when it does not. A public
+  half of any other length is refused the same way before anything is signed. That refuses a
+  public half that belongs to another key, and also one of the right key in any other encoding
+  (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
+  the first one that recovered to another key, the second one whose recovered key did not equal
+  the `PublicKey` bytes the signer advertised. The signer makes no copy of the private key; it
+  copies the public half only once its length is known to be 33 or 65 bytes, and it checks the
+  signature after releasing the key pair's lock, so a `KeyPair.Dispose` waiting for that lock is
+  not held back by signing in a loop. `KeyPairSigner.SignAsync` is unchanged and does not check
+  the halves. (#117)
 
 ### Security
 
@@ -159,6 +238,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching key was already removed and wiped when the clock ran, and a clock that returned got a
   result from the disposed store. A disposed backend has still wiped every key it held, as any backend
   disposal does. (#114)
+
+- `CapableInMemoryKeyStore.SignAsync(KeySignRequest)` checks a DER signature from its crypto
+  provider against an upper bound (72, 104 and 141 bytes for `es256-der`, `es384-der` and
+  `es512-der`) before copying it, and reports a longer one as `KeyStoreException(Unavailable)`.
+  Before, it copied a DER result of any size before verifying it. The fixed-length encodings were
+  already checked before the copy. (#117)
 
 - BBS operations reject message and disclosure-index lists whose encoding would exceed the
   managed byte array limit. They throw `ArgumentException` naming the public argument at the

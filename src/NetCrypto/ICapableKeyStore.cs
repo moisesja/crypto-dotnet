@@ -9,11 +9,21 @@ namespace NetCrypto;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is a purely additive <em>derived</em> interface. <see cref="IKeyStore"/> gains no
-/// member, so every existing store implementation, <see cref="ISigner"/>,
+/// This is a <em>derived</em> interface. <see cref="IKeyStore"/> gains no member, so every
+/// existing <see cref="IKeyStore"/> implementation, <see cref="ISigner"/>,
 /// <see cref="KeyStoreSigner"/>, and <see cref="InMemoryKeyStore"/> caller stays source- and
 /// binary-compatible. A store opts in by implementing this interface; a caller opts in by
 /// type-testing for it.
+/// </para>
+/// <para>
+/// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>,
+/// <see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>
+/// and <see cref="ListKeysAsync(CancellationToken)"/> were added in 2.0.0 (issue #117) as the
+/// request-based replacements for the legacy
+/// <see cref="IKeyStore.SignDigestAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>,
+/// <see cref="IKeyStore.CreateSignerAsync(string, CancellationToken)"/> and
+/// <see cref="IKeyStore.ListAsync(CancellationToken)"/>. They have no default implementation, so
+/// an implementation written against an earlier release must add them.
 /// </para>
 /// <para>
 /// It also adds no export operation anywhere. Discovery, info, and mutation results expose
@@ -62,9 +72,18 @@ namespace NetCrypto;
 /// <see cref="TransferableKeyMaterial"/>, and only where advertised.
 /// </description></item>
 /// <item><description>
-/// <b>Bounds are finite.</b> Every sign, BBS, and agreement capability carries a positive
-/// finite <see cref="KeyStoreCapability.MaxInputBytes"/>; oversize input fails before backend
-/// work.
+/// <b>Bounds are finite.</b> Every sign, digest-sign, BBS, and agreement capability carries a
+/// positive finite <see cref="KeyStoreCapability.MaxInputBytes"/>; oversize input fails before
+/// backend work. For <see cref="KeyStoreOperation.SignDigest"/> the bound is the digest's fixed
+/// 32 bytes, and a digest of any other length is an argument fault.
+/// </description></item>
+/// <item><description>
+/// <b>Produced output speaks for the advertised key.</b> Before a signature from a
+/// request-based member reaches the caller, the store checks it against the public key it
+/// advertises for the addressed key instance, through a verifier independent of whatever
+/// produced it. That covers the recoverable output of
+/// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/> too: its shape, low-S,
+/// and recovery to that public key. Failure is <see cref="KeyStoreError.Unavailable"/>.
 /// </description></item>
 /// <item><description>
 /// <b>Errors are portable.</b> Routed operations surface <see cref="KeyStoreException"/>; no
@@ -193,6 +212,25 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     Task<StoredKeyInfo?> GetInfoAsync(string alias, KeyInstanceId instanceId, CancellationToken ct = default);
 
     /// <summary>
+    /// Lists every key in this instance's namespace, each with its alias, key type, public key,
+    /// and <see cref="KeyInstanceId"/>: the request-based replacement for
+    /// <see cref="IKeyStore.ListAsync(CancellationToken)"/>, and the way a caller discovers the
+    /// instance id an alias currently holds.
+    /// </summary>
+    /// <remarks>
+    /// Every returned <see cref="StoredKeyInfo.InstanceId"/> is non-null and is the id the store
+    /// minted when it generated or imported that key. Keys in other namespaces are never
+    /// listed. The order is unspecified by this interface. Paging is out of scope: the result is
+    /// unbounded, like <see cref="IKeyStore.ListAsync(CancellationToken)"/>.
+    /// </remarks>
+    /// <param name="ct">A token to cancel the operation.</param>
+    /// <returns>
+    /// The public metadata of every key in the namespace; empty when the namespace holds none.
+    /// </returns>
+    /// <exception cref="KeyStoreException">The backend failed.</exception>
+    Task<IReadOnlyList<StoredKeyInfo>> ListKeysAsync(CancellationToken ct = default);
+
+    /// <summary>
     /// Signs the exact supplied bytes with a stored key, under an explicitly named advertised
     /// algorithm and encoding.
     /// </summary>
@@ -214,6 +252,101 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// (<see cref="KeyStoreError.Unsupported"/>), or the backend failed.
     /// </exception>
     Task<byte[]> SignAsync(KeySignRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Signs a caller-supplied 32-byte digest as-is with a stored secp256k1 key, producing a
+    /// recoverable signature: the request-based replacement for
+    /// <see cref="IKeyStore.SignDigestAsync(string, ReadOnlyMemory{byte}, CancellationToken)"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No hashing is applied: the digest is signed exactly as supplied, so for EVM flows the
+    /// caller computes the Keccak-256 digest. The result is a 64-byte low-S <c>R‖S</c> and the
+    /// raw recovery id 0–3; EVM <c>v</c>-encoding is the wallet layer's job.
+    /// </para>
+    /// <para>
+    /// Before returning, a store checks the result through a verifier independent of whatever
+    /// produced it: the signature is 64 bytes, the recovery id is 0–3, <c>S</c> is at most
+    /// <c>n/2</c>, and the signature recovers to the public key the store advertises for the
+    /// addressed instance (FR-7b rule 11). A result that fails is
+    /// <see cref="KeyStoreError.Unavailable"/>, never returned.
+    /// </para>
+    /// <para>
+    /// A key that is not secp256k1, or a store that does not advertise
+    /// <see cref="KeyStoreOperation.SignDigest"/> for the key's type, is refused with
+    /// <see cref="KeyStoreError.Unsupported"/> before anything is signed.
+    /// </para>
+    /// <para>
+    /// The contract is a valid signature, not identical bytes: signing the same digest again may
+    /// give a different valid signature, because a store backed by an HSM or KMS may choose a
+    /// random nonce on every call. To validate a result, check that the signature is 64 bytes, its
+    /// recovery id is 0–3 and its <c>S</c> is at most <c>n/2</c> (recovery alone also accepts the
+    /// high-S twin), then recover the public key from it over the digest you asked to have signed,
+    /// in the SEC1 form of the instance's public key (compressed when it is 33 bytes), and compare
+    /// the two byte for byte. A recovery that throws means the result is invalid. Recovery
+    /// cannot tell a retry from a second signing of the same digest, since both recover to the same
+    /// key, so to recognize or deduplicate an operation use your application's own request id,
+    /// never the signature bytes or the recovered key. <see cref="CapableInMemoryKeyStore"/> uses
+    /// RFC 6979 nonces through <see cref="Secp256k1Recoverable.Sign"/>, so its signatures are
+    /// deterministic.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The digest-signing request.</param>
+    /// <param name="ct">A token to cancel the operation.</param>
+    /// <returns>
+    /// A valid recoverable signature: the 64-byte compact <c>R‖S</c>, low-S normalized
+    /// (<c>S ≤ n/2</c>), and the raw recovery id 0–3, which together recover to the public key the
+    /// store advertises for the instance, over <see cref="KeySignDigestRequest.Digest32"/>.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// The request's alias or instance id is invalid, or
+    /// <see cref="KeySignDigestRequest.Digest32"/> is not exactly 32 bytes.
+    /// </exception>
+    /// <exception cref="KeyNotFoundException">
+    /// The alias holds no key in this namespace, or holds a different key instance than the
+    /// request names.
+    /// </exception>
+    /// <exception cref="KeyStoreException">
+    /// The key is not secp256k1, or the store does not advertise digest signing for its type
+    /// (<see cref="KeyStoreError.Unsupported"/>); or the backend failed, including a produced
+    /// signature that fails the check above (<see cref="KeyStoreError.Unavailable"/>).
+    /// </exception>
+    Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Creates a signer bound to one key instance and one advertised
+    /// <see cref="KeyStoreOperation.Sign"/> algorithm: the request-based replacement for
+    /// <see cref="IKeyStore.CreateSignerAsync(string, CancellationToken)"/>.
+    /// </summary>
+    /// <remarks>
+    /// Every signing call the returned signer makes is a request-based call against the instance
+    /// named here, so once the alias is deleted and re-created the signer fails with
+    /// <see cref="KeyNotFoundException"/> instead of signing with the new key.
+    /// <see cref="KeyInstanceSigner"/> is the signer a store can return; its constructor is
+    /// public for that reason.
+    /// </remarks>
+    /// <param name="alias">The alias of the key, within this instance's namespace.</param>
+    /// <param name="instanceId">The key instance the signer is bound to.</param>
+    /// <param name="algorithm">
+    /// The advertised <see cref="KeyStoreOperation.Sign"/> algorithm the signer signs with, which
+    /// also fixes the encoding of every signature it returns.
+    /// </param>
+    /// <param name="ct">A token to cancel the operation.</param>
+    /// <returns>A signer for the instance.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="alias"/>, <paramref name="instanceId"/>, or <paramref name="algorithm"/>
+    /// is malformed.
+    /// </exception>
+    /// <exception cref="KeyNotFoundException">
+    /// The alias holds no key in this namespace, or holds a different key instance.
+    /// </exception>
+    /// <exception cref="KeyStoreException">
+    /// The algorithm is not an advertised <see cref="KeyStoreOperation.Sign"/> algorithm, or does
+    /// not match the key (<see cref="KeyStoreError.Unsupported"/>), or the backend failed.
+    /// </exception>
+    Task<ISigner> CreateSignerAsync(
+        string alias, KeyInstanceId instanceId, KeyStoreAlgorithmId algorithm, CancellationToken ct = default);
 
     /// <summary>
     /// Produces a BBS multi-message signature with a stored BLS12-381 G2 key — the

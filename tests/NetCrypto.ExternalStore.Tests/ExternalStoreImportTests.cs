@@ -251,4 +251,33 @@ public class ExternalStoreImportTests
         material.Invoking(m => m.Consume<int>(null!))
             .Should().Throw<ArgumentNullException>().WithParameterName("read");
     }
+
+    [Fact]
+    public async Task AnExternalStore_ListsItsKeysWithInstanceIds_AndCanBuildAKeyInstanceSigner()
+    {
+        // Issue #117: ListKeysAsync is the alias-to-instance discovery path, and KeyInstanceSigner's
+        // public constructor is what a third-party store returns from CreateSignerAsync. This
+        // assembly has no InternalsVisibleTo grant, so compiling the construction is the proof.
+        var store = NewStore();
+        using var source = Generator.Generate(KeyType.Ed25519);
+        var result = await store.ImportAsync(new KeyImportRequest(
+            NewOperationId(), "byok", TransferableKeyMaterial.FromKeyPair(source)));
+
+        var listed = await store.ListKeysAsync();
+
+        var info = listed.Should().ContainSingle().Subject;
+        info.InstanceId.Should().Be(result.InstanceId);
+        // A store passes the Sign capability it advertises for the key; this one advertises none,
+        // so the test builds the one a signing store would.
+        var signer = new KeyInstanceSigner(
+            store, info, new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Sign, KeyStoreAlgorithms.Ed25519, 1024));
+        signer.PublicKey.ToArray().Should().Equal(source.PublicKey);
+
+        // This store does not sign, and refuses with NotSupportedException rather than the
+        // taxonomy; the signer reports that as Unavailable, with the store's exception inside.
+        var thrown = await FluentActions.Awaiting(() => signer.SignAsync("x"u8.ToArray()))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.Which.InnerException.Should().BeOfType<NotSupportedException>();
+    }
 }

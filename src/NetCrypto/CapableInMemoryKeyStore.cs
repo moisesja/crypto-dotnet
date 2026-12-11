@@ -42,7 +42,10 @@ namespace NetCrypto;
 /// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different
 /// length is rejected before provider invocation. The request-based overloads report
 /// <see cref="KeyStoreError.Unavailable"/>. The alias-based overloads throw
-/// <see cref="ArgumentException"/> naming <c>privateKey</c>.
+/// <see cref="ArgumentException"/> naming <c>privateKey</c>. Recoverable digest signing
+/// (<see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>) involves no injected
+/// provider: the library's own <see cref="Secp256k1Recoverable.Sign"/> reads the stored key in
+/// place, and the store checks its result like any other.
 /// </para>
 /// <para>
 /// Request-based signing, BBS signing, and agreement report provider argument faults naming
@@ -59,10 +62,13 @@ namespace NetCrypto;
 /// that would break. A real backend gets its atomicity from its own transaction.
 /// </para>
 /// <para>
-/// <b>Cancellation.</b> Discovery, the queries, signing, BBS signing, key agreement, and every
-/// inherited <see cref="IKeyStore"/> member check the token after the checks the store makes on
-/// the call itself (arguments, store disposal, algorithm, capability, input bounds) and before
-/// they copy the input for the provider, read a stored key, generate a key, or invoke a
+/// <b>Cancellation.</b> Discovery, the queries (<see cref="GetInfoAsync(string, KeyInstanceId, CancellationToken)"/>,
+/// <see cref="GetMutationOutcomeAsync"/> and <see cref="ListKeysAsync"/>), signing, recoverable
+/// digest signing, BBS signing, key agreement, signer creation
+/// (<see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>),
+/// and every inherited <see cref="IKeyStore"/> member check the token after the checks the store
+/// makes on the call itself (arguments, store disposal, algorithm, capability, input bounds) and
+/// before they copy the input for the provider, read a stored key, generate a key, or invoke a
 /// provider. All of them except discovery, which does not touch the backend, report a disposed
 /// backend at that check, before the cancellation. Each of them that then takes the backend
 /// lock checks again once it holds the lock: store disposal, then backend disposal, then the
@@ -76,8 +82,8 @@ namespace NetCrypto;
 /// checks take precedence, so an invalid request still reports its own fault with a cancelled
 /// token. A fault that only the stored key or the provider can reveal — an alias that holds no
 /// key, a stored key that cannot perform the operation, a peer key that is not a valid point for
-/// the curve — is not reached. Providers take no token, so once a provider has been invoked the
-/// store does not stop the call for cancellation. The request-based mutations instead check the
+/// the curve — is not reached. Providers, and the recoverable digest signer, take no token, so
+/// once one has been invoked the store does not stop the call for cancellation. The request-based mutations instead check the
 /// token only inside the backend lock, after the replay lookup and before anything changes, so a
 /// recognized replay is still answered (see the cancellation rule on
 /// <see cref="ICapableKeyStore"/>). They check it twice there: before they read the injected
@@ -99,8 +105,8 @@ namespace NetCrypto;
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
 /// <see cref="KeyStoreError.Unsupported"/>, <see cref="KeyStoreError.IdempotencyConflict"/>,
-/// and <see cref="KeyStoreError.Unavailable"/> (for a provider, key-generator or time-provider
-/// failure, including a backend result that fails a return-path check). It never produces
+/// and <see cref="KeyStoreError.Unavailable"/> (for a provider, digest-signer, key-generator or
+/// time-provider failure, including a backend result that fails a return-path check). It never produces
 /// <see cref="KeyStoreError.AccessDenied"/>, <see cref="KeyStoreError.Throttled"/>, or
 /// <see cref="KeyStoreError.OutcomeUnknown"/>: there is no remote call to be denied, throttled,
 /// or lost, and its commit is a single locked write, so an accepted mutation is never
@@ -117,6 +123,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     internal const int MaxAgreementInputBytes = 256;
     internal const int MaxBbsInputBytes = 1024 * 1024;
     internal const int MaxBbsMessageCount = 4096;
+
+    /// <summary>The <see cref="KeyStoreOperation.SignDigest"/> bound: a digest is always exactly 32 bytes.</summary>
+    internal const int MaxDigestInputBytes = 32;
 
     // Two snapshots, because the only thing that varies is whether this process can do BBS —
     // and IBbsCryptoProvider.IsAvailable is fixed for the process lifetime, which is what makes
@@ -142,6 +151,16 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// generator could.
     /// </summary>
     internal Action<KeyPair>? OwnedCopyCreated { get; init; }
+
+    /// <summary>
+    /// Test hook: replaces the producer
+    /// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/> calls, which is
+    /// otherwise <see cref="Secp256k1Recoverable.Sign"/>. It receives the stored private key and
+    /// the store's producer copy of the digest, in that order. The library never sets it. Without
+    /// it the store's own producer cannot return a malformed, high-S, or wrong-key signature, so
+    /// a test could not show that the store checks the result rather than trusting it.
+    /// </summary>
+    internal Func<ReadOnlySpan<byte>, ReadOnlySpan<byte>, (byte[] Signature64, int RecoveryId)>? RecoverableSignOverride { get; init; }
 
     /// <summary>
     /// Creates a store with its own private backend in the default namespace — the shape most
@@ -489,6 +508,36 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// This store returns the keys ordered by alias, compared ordinally, in a new array on every
+    /// call, so changing the returned collection changes neither the store nor a later listing.
+    /// Every key this store holds has an instance id, including keys stored through the legacy
+    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> and
+    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/>; for those, the id is the one
+    /// the returned <see cref="StoredKeyInfo"/> carried. Like
+    /// <see cref="ListAsync(CancellationToken)"/>, the result is unbounded.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read its keys, including while the call waited for the store's lock. A store or backend disposed before the store read its keys, including while the call waited for the lock, reports its own fault first.</exception>
+    public Task<IReadOnlyList<StoredKeyInfo>> ListKeysAsync(CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfDisposedOrCancelled(ct);
+
+        using var operation = OperationScope.Enter();
+        lock (_backend.Gate)
+        {
+            ThrowIfDisposedOrCancelled(ct);
+            IReadOnlyList<StoredKeyInfo> keys = _backend.Keys
+                .Where(pair => string.Equals(pair.Key.Namespace, _namespaceId.Value, StringComparison.Ordinal))
+                .OrderBy(pair => pair.Key.Alias, StringComparer.Ordinal)
+                .Select(pair => pair.Value.Info)
+                .ToArray();
+            return Task.FromResult(keys);
+        }
+    }
+
     // ---------------------------------------------------------------- operations
 
     /// <inheritdoc />
@@ -531,9 +580,167 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 ct,
                 callerInputParameterName: null);
 
-            var checkedSignature = CheckedResult(signature, ExpectedSignatureLength(spec), "signature");
+            var checkedSignature = CheckedSignature(signature, spec);
             RequireSpeaksForTheAdvertisedKey(entry, spec, data, checkedSignature);
             return Task.FromResult(checkedSignature);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>
+    /// The producer is the library's own <see cref="Secp256k1Recoverable.Sign"/> (RFC 6979 nonces,
+    /// low-S), not the injected <see cref="ICryptoProvider"/>, and it reads the stored private key
+    /// in place through <see cref="KeyPair.WithPrivateKey{T}"/>, so the store makes no copy of the key.
+    /// Signatures from this store are therefore deterministic: the same key and digest give the
+    /// same bytes and recovery id.
+    /// </para>
+    /// <para>
+    /// The store still checks every result before returning it, as rule 11 requires: 64 bytes,
+    /// recovery id 0–3, <c>S</c> at most <c>n/2</c>, and recovery, through
+    /// <see cref="Secp256k1Recoverable.RecoverPublicKey"/>, to the public key this store
+    /// advertises for the instance. It checks against its own copy of the digest and hands the
+    /// producer a separate one, and it copies the produced signature before it checks low-S and
+    /// recovery. A result
+    /// that fails, such as one from a pair stored through the legacy
+    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> whose halves do not belong
+    /// together, is reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// </para>
+    /// <para>
+    /// A failure inside the producer, including a stored private key that is not a valid
+    /// secp256k1 scalar, is <see cref="KeyStoreError.Unavailable"/> with the original as the inner
+    /// exception. Two exceptions pass through instead, checked by exception filters: an
+    /// <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled, and an
+    /// <see cref="ObjectDisposedException"/> when this store or its backend is disposed.
+    /// </para>
+    /// <para>
+    /// The digest's fixed 32-byte length is part of the request's shape, so a digest of another
+    /// length is reported with the alias and instance id, ahead of a disposed store. (The data
+    /// bound of <see cref="SignAsync(KeySignRequest, CancellationToken)"/> comes from the
+    /// capability the request's algorithm selects, so it is checked after store disposal.)
+    /// </para>
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the producer threw it after <paramref name="ct"/> was cancelled. An invalid request, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
+    public Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        KeyStoreIdentifier.RequireAlias(request.Alias, MaxAliasBytes, nameof(request), $"{nameof(KeySignDigestRequest)}.{nameof(KeySignDigestRequest.Alias)}");
+        KeyStoreIdentifier.Require(request.InstanceId.Value, nameof(request), $"{nameof(KeySignDigestRequest)}.{nameof(KeySignDigestRequest.InstanceId)}");
+        if (request.Digest32.Length != MaxDigestInputBytes)
+            throw new ArgumentException(
+                $"{nameof(KeySignDigestRequest)}.{nameof(KeySignDigestRequest.Digest32)} must be exactly " +
+                $"{MaxDigestInputBytes} bytes, got {request.Digest32.Length}.", nameof(request));
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Same placement as SignAsync: after the store's own checks on the request, before the
+        // snapshot. The key type, and so the capability, is known only once the key is read.
+        ThrowIfDisposedOrCancelled(ct);
+
+        // Two copies (NFR-6.3). The store checks the result against its own snapshot; the
+        // producer gets a separate one, so a producer that writes to what it was handed and signs
+        // the rewrite fails the check instead of passing it with its own evidence.
+        var digest = request.Digest32.ToArray();
+        var producerDigest = (byte[])digest.Clone();
+
+        using var operation = OperationScope.Enter();
+        lock (_backend.Gate)
+        {
+            ThrowIfDisposedOrCancelled(ct);
+            var entry = RequireEntry(request.Alias, request.InstanceId);
+            RequireCapability(entry.Info.KeyType, KeyStoreOperation.SignDigest, algorithm: null);
+
+            var produce = RecoverableSignOverride ?? Secp256k1Recoverable.Sign;
+            (byte[] Signature64, int RecoveryId) produced;
+            try
+            {
+                produced = entry.KeyPair.WithPrivateKey(privateKey => produce(privateKey, producerDigest));
+            }
+            // The same classification RouteToProvider applies (#46): only a cancellation the
+            // caller made and a disposal that happened pass through.
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException) when (_disposed || _backend.Disposed)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // The request was validated in full above, so nothing the producer throws is the
+                // caller's fault: an invalid stored scalar, the re-entry refusal, anything else.
+                throw new KeyStoreException(
+                    KeyStoreError.Unavailable, "The key store could not complete recoverable digest signing.", ex);
+            }
+
+            try
+            {
+                return Task.FromResult(RecoverableSignatureCheck.CopyAndCheck(
+                    digest, entry.Info.PublicKey, new RecoverableSignature(produced.Signature64, produced.RecoveryId)));
+            }
+            catch (CryptographicException ex)
+            {
+                throw new KeyStoreException(
+                    KeyStoreError.Unavailable,
+                    "The recoverable signature produced does not speak for the public key this store " +
+                    $"advertises for alias '{entry.Info.Alias}'.", ex);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Returns a <see cref="KeyInstanceSigner"/> built with the capability this store advertises
+    /// for the key type and algorithm, so the signer refuses data over the same
+    /// <see cref="KeyStoreCapability.MaxInputBytes"/> before copying it. The algorithm is resolved
+    /// and checked against this store's capabilities before the key is read, so an unadvertised
+    /// algorithm is reported
+    /// ahead of a cancelled token; that the key's type matches the algorithm is checked once the
+    /// key is read. The legacy <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> stores
+    /// a public key as given. An EC public key stored that way in uncompressed SEC1 form is valid,
+    /// and the signer keeps it in that form. One the signer cannot verify against (for an EC key
+    /// type, not a valid SEC1 point on the curve; for Ed25519 or BLS12-381, a length its type does
+    /// not allow) is reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid argument, a store disposed before the call, an unadvertised algorithm, or a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
+    public Task<ISigner> CreateSignerAsync(
+        string alias, KeyInstanceId instanceId, KeyStoreAlgorithmId algorithm, CancellationToken ct = default)
+    {
+        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
+        KeyStoreIdentifier.Require(instanceId.Value, nameof(instanceId), "key instance id");
+        KeyStoreIdentifier.Require(algorithm.Value, nameof(algorithm), "algorithm id");
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var spec = ResolveAlgorithm(algorithm, KeyStoreOperation.Sign, nameof(algorithm), "algorithm id");
+        var capability = RequireCapability(spec.KeyType, KeyStoreOperation.Sign, spec.Algorithm);
+
+        ThrowIfDisposedOrCancelled(ct);
+
+        using var operation = OperationScope.Enter();
+        lock (_backend.Gate)
+        {
+            ThrowIfDisposedOrCancelled(ct);
+            var entry = RequireEntry(alias, instanceId);
+            RequireKeyMatchesAlgorithm(entry, spec);
+
+            ISigner signer;
+            try
+            {
+                signer = new KeyInstanceSigner(this, entry.Info, capability);
+            }
+            catch (ArgumentException ex)
+            {
+                // Every argument was validated above, so this is the stored metadata: the legacy
+                // ImportAsync(alias, KeyPair) stores a pair as given, so its public key can be one
+                // the key type does not allow. That is the store's state, not the caller's fault,
+                // and the signer could not verify anything against it.
+                throw new KeyStoreException(
+                    KeyStoreError.Unavailable,
+                    $"The key stored under alias '{alias}' has public metadata a signer cannot verify against.", ex);
+            }
+
+            return Task.FromResult(signer);
         }
     }
 
@@ -983,6 +1190,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         if (_ownsBackend)
             _backend.Dispose();
     }
+
+    /// <summary>
+    /// Whether this store or its backend is disposed. <see cref="KeyInstanceSigner"/> lets an
+    /// <see cref="ObjectDisposedException"/> from this store through only when this is
+    /// <c>true</c>, as this store's own exception filters do for one from a provider.
+    /// </summary>
+    internal bool IsDisposed => _disposed || _backend.Disposed;
 
     // ---------------------------------------------------------------- internals
 
@@ -1539,9 +1753,14 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <summary>
     /// Validates and defensively copies a provider result before it reaches the caller (NFR-6):
     /// a provider may return a wrongly-sized buffer and may retain and later mutate the array it
-    /// returned. Only the verified private copy is handed out.
+    /// returned. The length is checked before the copy, so an oversized result costs none. Only
+    /// the verified private copy is handed out.
     /// </summary>
-    private static byte[] CheckedResult(byte[] result, int? expectedLength, string what)
+    /// <param name="result">What the provider returned.</param>
+    /// <param name="expectedLength">The exact length the algorithm fixes, if it fixes one.</param>
+    /// <param name="what">What the result is, for the message.</param>
+    /// <param name="maxLength">An upper bound, for an encoding whose length is not fixed.</param>
+    private static byte[] CheckedResult(byte[] result, int? expectedLength, string what, int? maxLength = null)
     {
         if (result is null || result.Length == 0)
             throw new KeyStoreException(
@@ -1553,24 +1772,27 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 $"The cryptographic provider returned a {result.Length}-byte {what}; " +
                 $"the requested algorithm produces {expected} bytes.");
 
+        if (maxLength is { } max && result.Length > max)
+            throw new KeyStoreException(
+                KeyStoreError.Unavailable,
+                $"The cryptographic provider returned a {result.Length}-byte {what}; " +
+                $"the requested algorithm produces at most {max} bytes.");
+
         return (byte[])result.Clone();
     }
 
-    // Lengths the algorithm identifier fixes. DER is deliberately absent: its encoding is
-    // variable-width, so there is nothing honest to assert beyond non-emptiness.
-    private static int? ExpectedSignatureLength(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
+    /// <summary>
+    /// <see cref="CheckedResult"/> for a signature under a <see cref="KeyStoreOperation.Sign"/>
+    /// identifier: the exact length the identifier fixes or, for DER, its upper bound, from the
+    /// table <see cref="KeyInstanceSigner"/> uses too.
+    /// </summary>
+    private static byte[] CheckedSignature(byte[] signature, KeyStoreAlgorithmSpec spec)
     {
-        "ed25519" => 64,
-        "es256-p1363" => 64,
-        "es384-p1363" => 96,
-        "es512-p1363" => 132,
-        "es256k" => 64,
-        // Signature and public key live in opposite groups: a G1 public key pairs with a
-        // 96-byte G2 signature, and a G2 public key with a 48-byte G1 signature.
-        "bls12381g1-basic" => 96,
-        "bls12381g2-basic" => 48,
-        _ => null,
-    };
+        var length = KeyStoreAlgorithmTable.SignatureLengthOf(spec);
+        return length.Exact
+            ? CheckedResult(signature, length.Bound, "signature")
+            : CheckedResult(signature, expectedLength: null, "signature", maxLength: length.Bound);
+    }
 
     private static int? ExpectedSharedSecretLength(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
     {
@@ -1610,6 +1832,11 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
             capabilities.Add(new KeyStoreCapability(spec.KeyType, spec.Operation, spec.Algorithm, maxInputBytes));
         }
+
+        // Recoverable digest signing selects no algorithm: secp256k1 fixes the curve, the digest
+        // is signed as-is, and the encoding is RecoverableSignature's. The bound is the digest.
+        capabilities.Add(new KeyStoreCapability(
+            KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, MaxDigestInputBytes));
 
         return new KeyStoreCapabilitySet(ComputeRevision(capabilities), capabilities);
     }

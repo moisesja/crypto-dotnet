@@ -487,6 +487,107 @@ public class CapableKeyStoreBoundaryTests
     }
 
     [Fact]
+    public async Task AnOversizedDerProviderResult_IsRefusedBeforeItIsCopied()
+    {
+        // PR #125 review finding 3: DER has no fixed length, and the store copied a DER result of
+        // any size before verifying it. It now checks the DER upper bound first (L28).
+        var oversized = new byte[16 * 1024 * 1024];
+        var crypto = new HostileCryptoProvider { SignReturns = () => oversized };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
+        var request = new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256Der, "x"u8.ToArray());
+
+        // Warm the path once so the measurement below sees only the call under test.
+        await FluentActions.Awaiting(() => store.SignAsync(request)).Should().ThrowAsync<KeyStoreException>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Exception? thrown = null;
+        try
+        {
+            await store.SignAsync(request);
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        thrown.Should().BeOfType<KeyStoreException>().Which.Error.Should().Be(KeyStoreError.Unavailable);
+        allocated.Should().BeLessThan(64 * 1024, "an oversized result must be refused before it is copied");
+        thrown!.Message.Should().Contain("at most 72 bytes");
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256, "es256-der", 72)]
+    [InlineData(KeyType.P384, "es384-der", 104)]
+    [InlineData(KeyType.P521, "es512-der", 141)]
+    public async Task ADerProviderResultOneByteOverTheBound_IsRefusedBeforeVerification_AtTheBoundItIsVerified(
+        KeyType keyType, string id, int bound)
+    {
+        var response = Array.Empty<byte>();
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])response.Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", keyType);
+        var request = new KeySignRequest(alias, instanceId, new KeyStoreAlgorithmId(id), "x"u8.ToArray());
+
+        response = new byte[bound + 1];
+        var over = await FluentActions.Awaiting(() => store.SignAsync(request)).Should().ThrowAsync<KeyStoreException>();
+        over.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        over.Which.Message.Should().Contain($"at most {bound} bytes");
+
+        // At the bound the length check admits it, so verification is what refuses these bytes.
+        response = new byte[bound];
+        var at = await FluentActions.Awaiting(() => store.SignAsync(request)).Should().ThrowAsync<KeyStoreException>();
+        at.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        at.Which.Message.Should().NotContain("at most");
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256, "es256-der", 32)]
+    [InlineData(KeyType.P384, "es384-der", 48)]
+    public async Task TheLongestRealDerSignature_FromTheProvider_StillRoundTrips(KeyType keyType, string id, int coordinateLength)
+    {
+        var data = "x"u8.ToArray();
+        using var key = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
+        var order = keyType == KeyType.P256 ? LongestDerSignature.P256Order : LongestDerSignature.P384Order;
+        var longest = await LongestDerSignature.FromAsync(
+            () => Task.FromResult(key.WithPrivateKey(privateKey => CapableStoreTestSupport.CryptoProvider.Sign(
+                keyType, privateKey, data, EcdsaSignatureFormat.IeeeP1363))),
+            coordinateLength, order);
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])longest.Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var info = await store.ImportAsync("k", new KeyPair { KeyType = keyType, PublicKey = key.PublicKey, PrivateKey = key.PrivateKey });
+
+        var signature = await store.SignAsync(new KeySignRequest("k", info.InstanceId!.Value, new KeyStoreAlgorithmId(id), data));
+
+        signature.Should().Equal(longest).And.HaveCount(2 + 2 * (3 + coordinateLength));
+    }
+
+    [Fact]
+    public async Task A139ByteP521DerProviderResult_PassesTheLengthCheck_AndFailsVerification()
+    {
+        // 139 bytes is the longest a real P-521 DER signature can be: its values never need a
+        // leading zero. A bound below it would refuse valid signatures by their length.
+        var shaped = LongestDerSignature.ShapedLikeTheLongestP521();
+        shaped.Should().HaveCount(139, "precondition: r and s with top byte 0x01 give 139 bytes of DER");
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])shaped.Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P521);
+        var request = new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es512Der, "x"u8.ToArray());
+
+        var thrown = await FluentActions.Awaiting(() => store.SignAsync(request)).Should().ThrowExactlyAsync<KeyStoreException>();
+
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.Which.Message.Should().Contain("does not verify under the public key", "the length check admits it; verification refuses it");
+        crypto.SignCalls.Should().Be(1);
+    }
+
+    [Fact]
     public async Task AWronglySizedSharedSecret_IsRejected()
     {
         var crypto = new HostileCryptoProvider { AgreeReturns = () => new byte[16] };

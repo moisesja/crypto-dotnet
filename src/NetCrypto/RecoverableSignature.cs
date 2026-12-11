@@ -19,9 +19,12 @@ namespace NetCrypto;
 /// content), two structurally-identical signatures — including the byte-identical outputs RFC 6979
 /// determinism produces for the same key and digest — are <i>not</i> equal and hash differently.
 /// This matches the raw-tuple return of <see cref="Secp256k1Recoverable.Sign"/>. Callers that need
-/// value comparison (deduplication, replay caches) must compare <see cref="Signature64"/> with
+/// value comparison of two signatures must compare <see cref="Signature64"/> with
 /// <see cref="System.MemoryExtensions.SequenceEqual{T}(System.ReadOnlySpan{T}, System.ReadOnlySpan{T})"/>
-/// (and <see cref="RecoveryId"/>), or key on an encoded form of the bytes.
+/// (and <see cref="RecoveryId"/>), or key on an encoded form of the bytes. Comparing
+/// signatures cannot recognize a repeated signing <em>operation</em>, though: an
+/// <see cref="IRecoverableDigestSigner"/> may sign the same digest twice with different bytes, so
+/// use the application's own request id for that.
 /// </para>
 /// <para>
 /// <b>Content comparison is still not a replay defense for signatures from elsewhere.</b>

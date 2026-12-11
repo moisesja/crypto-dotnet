@@ -74,6 +74,8 @@ public class CapableKeyStoreInputValidationTests
             .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
         await FluentActions.Awaiting(() => store.DeriveSharedSecretAsync((KeyAgreementRequest)null!))
             .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
+        await FluentActions.Awaiting(() => store.SignDigestAsync((KeySignDigestRequest)null!))
+            .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
     }
 
     [Fact]
@@ -119,6 +121,15 @@ public class CapableKeyStoreInputValidationTests
 
         await FluentActions.Awaiting(() => store.GetMutationOutcomeAsync(KeyMutationKind.Generate, default))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("operationId");
+
+        await FluentActions.Awaiting(() => store.SignDigestAsync(new KeySignDigestRequest(alias, default, new byte[32])))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(alias, default(KeyInstanceId), KeyStoreAlgorithms.Es256P1363))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("instanceId");
+
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(alias, instanceId, default(KeyStoreAlgorithmId)))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("algorithm");
     }
 
     [Fact]
@@ -289,6 +300,9 @@ public class CapableKeyStoreInputValidationTests
         FluentActions.Invoking(() => new KeyStoreCapability(
                 KeyType.Ed25519, KeyStoreOperation.Import, KeyStoreAlgorithms.Ed25519, 1024))
             .Should().Throw<ArgumentException>();
+        FluentActions.Invoking(() => new KeyStoreCapability(
+                KeyType.Secp256k1, KeyStoreOperation.SignDigest, KeyStoreAlgorithms.Es256K, 32))
+            .Should().Throw<ArgumentException>();
     }
 
     [Fact]
@@ -298,6 +312,137 @@ public class CapableKeyStoreInputValidationTests
             .Should().Throw<ArgumentException>();
         FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Ed25519, (KeyStoreOperation)42, null, 1))
             .Should().Throw<ArgumentException>();
+    }
+
+    // PR #125 review finding 4: a SignDigest capability no store can honor — another key type, or
+    // a bound other than the digest's 32 bytes — was accepted, and Find returned it.
+
+    [Theory]
+    [InlineData(KeyType.Ed25519, 32)]
+    [InlineData(KeyType.P256, 32)]
+    [InlineData(KeyType.X25519, 32)]
+    [InlineData(KeyType.Ed25519, 7)]
+    [InlineData(KeyType.P256, 1)]
+    [InlineData(KeyType.P256, 0)]
+    [InlineData(KeyType.P256, -1)]
+    [InlineData(KeyType.Ed25519, int.MinValue)]
+    public void ASignDigestCapability_ForAKeyTypeOtherThanSecp256k1_IsRefused_NamingKeyType(KeyType keyType, int maxInputBytes)
+    {
+        // When the bound is wrong too, the key type is named: it is checked first, ahead of the
+        // positive-bound check as well (PR #125 re-review: 0 and -1 used to name MaxInputBytes).
+        FluentActions.Invoking(() => new KeyStoreCapability(keyType, KeyStoreOperation.SignDigest, null, maxInputBytes))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(31)]
+    [InlineData(33)]
+    [InlineData(int.MaxValue)]
+    public void ASignDigestCapability_WithABoundOtherThan32_IsRefused_NamingMaxInputBytes(int maxInputBytes)
+    {
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, maxInputBytes))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+    }
+
+    [Fact]
+    public async Task AWithExpression_CannotMakeASignDigestCapabilityUnsatisfiable_NamingThePropertySet()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var reference = (await store.GetCapabilitiesAsync()).Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 33 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 0 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = -1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256, MaxInputBytes = 0 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256, MaxInputBytes = 1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        (reference with { MaxInputBytes = 32 }).Should().Be(reference, "the one valid bound is accepted");
+
+        var generate = new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 512);
+        FluentActions.Invoking(() => generate with { Operation = KeyStoreOperation.SignDigest })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+        (generate with { MaxInputBytes = 32, Operation = KeyStoreOperation.SignDigest })
+            .Should().Be(reference, "setting the bound first makes the same capability the store advertises");
+
+        var p256 = new KeyStoreCapability(KeyType.P256, KeyStoreOperation.Generate, null, 32);
+        FluentActions.Invoking(() => p256 with { Operation = KeyStoreOperation.SignDigest })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+    }
+
+    [Fact]
+    public async Task AnObjectInitializer_CannotMakeASignDigestCapabilityUnsatisfiable_NamingThePropertySet()
+    {
+        // An object initializer runs the init accessors after the constructor, so it is checked the
+        // way a with expression is: against the values the constructor already validated.
+        using var store = CapableStoreTestSupport.NewStore();
+        var reference = (await store.GetCapabilitiesAsync()).Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 64)
+            {
+                Operation = KeyStoreOperation.SignDigest,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 32)
+            {
+                KeyType = KeyType.P256,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 32)
+            {
+                MaxInputBytes = 64,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 64)
+            {
+                MaxInputBytes = 32,
+                Operation = KeyStoreOperation.SignDigest,
+            }
+            .Should().Be(reference, "setting the bound first makes the same capability the store advertises");
+    }
+
+    [Fact]
+    public void AnObjectInitializer_CannotRepairASignDigestCapabilityTheConstructorRefuses()
+    {
+        // The constructor checks its own arguments before any init accessor runs, so an
+        // initializer that would set a valid value is never reached.
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 64)
+            {
+                MaxInputBytes = 32,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.P256, KeyStoreOperation.SignDigest, null, 32)
+            {
+                KeyType = KeyType.Secp256k1,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+    }
+
+    [Fact]
+    public async Task ACapabilitySet_CannotHoldASignDigestEntryForP256()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var capabilities = await store.GetCapabilitiesAsync();
+        var reference = capabilities.Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => new KeyStoreCapabilitySet("rev", [reference with { KeyType = KeyType.P256 }]))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => capabilities with
+            {
+                Capabilities = [.. capabilities.Capabilities, new KeyStoreCapability(KeyType.P256, KeyStoreOperation.SignDigest, null, 32)],
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        capabilities.Find(KeyType.P256, KeyStoreOperation.SignDigest).Should().BeNull();
     }
 
     [Fact]
@@ -341,6 +486,11 @@ public class CapableKeyStoreInputValidationTests
         await FluentActions.Awaiting(() => store.ListAsync()).Should().ThrowAsync<ObjectDisposedException>();
         await FluentActions.Awaiting(() => store.GetMutationOutcomeAsync(
             KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId())).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.SignDigestAsync(
+            new KeySignDigestRequest(alias, instanceId, new byte[32]))).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.CreateSignerAsync(
+            alias, instanceId, KeyStoreAlgorithms.Es256P1363)).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.ListKeysAsync()).Should().ThrowAsync<ObjectDisposedException>();
 
         store.Invoking(s => s.Dispose()).Should().NotThrow("disposal is idempotent");
     }

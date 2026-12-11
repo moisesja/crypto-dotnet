@@ -62,6 +62,27 @@ public class NamespaceIsolationTests
     }
 
     [Fact]
+    public async Task ANeighbourNamespace_CannotListDigestSignOrCreateASignerForTheKey()
+    {
+        // The issue #117 members are scoped like every other: the request-based replacements for
+        // ListAsync, SignDigestAsync and CreateSignerAsync see only their own namespace.
+        using var tenantA = CapableStoreTestSupport.NewStore(_backend, "tenant-a");
+        using var tenantB = CapableStoreTestSupport.NewStore(_backend, "tenant-b");
+
+        var created = await tenantA.GenerateAsync(
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Secp256k1));
+
+        (await tenantB.ListKeysAsync()).Should().BeEmpty();
+        (await tenantA.ListKeysAsync()).Should().ContainSingle().Which.InstanceId.Should().Be(created.InstanceId);
+
+        var digest = () => tenantB.SignDigestAsync(new KeySignDigestRequest("k", created.InstanceId, new byte[32]));
+        await digest.Should().ThrowExactlyAsync<KeyNotFoundException>();
+
+        var signer = () => tenantB.CreateSignerAsync("k", created.InstanceId, KeyStoreAlgorithms.Es256K);
+        await signer.Should().ThrowExactlyAsync<KeyNotFoundException>();
+    }
+
+    [Fact]
     public async Task ANeighbourNamespace_CannotDeleteTheKey()
     {
         using var tenantA = CapableStoreTestSupport.NewStore(_backend, "tenant-a");
