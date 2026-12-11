@@ -168,6 +168,44 @@ public class KeyInstanceSignerAcceptanceTests
         store.Calls.Should().BeEmpty("the constructor refuses the info without calling the store");
     }
 
+    // Keyed by case name: xUnit serializes theory data, and a lone surrogate does not survive it.
+    private static readonly Dictionary<string, string> MalformedIdByCase = new()
+    {
+        ["empty"] = "",
+        ["control character"] = "id\u0000",
+        ["lone high surrogate"] = "id\uD800",
+        ["513 characters"] = new string('a', 513),
+    };
+
+    public static TheoryData<string> MalformedIdCases => new(MalformedIdByCase.Keys);
+
+    // The same bypass with a malformed rather than default id: KeyInstanceId validates its value on
+    // construction and init, so only code that skips both can produce one, and the signer's own
+    // check is what stands in its way (its constructor documents "a default or malformed instance id").
+    [Theory]
+    [MemberData(nameof(MalformedIdCases))]
+    public void AnInfoThatBypassedItsInitCheck_WithAMalformedInstanceId_IsRefusedByTheSigner(string @case)
+    {
+        using var keyPair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        var info = InfoFor(keyPair, "evm") with { };
+        object malformedId = new KeyInstanceId("placeholder");
+        typeof(KeyInstanceId)
+            .GetField("_value", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(malformedId, MalformedIdByCase[@case]);
+        typeof(StoredKeyInfo)
+            .GetField("_instanceId", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(info, (KeyInstanceId)malformedId);
+        info.InstanceId.Value.Should().Be(MalformedIdByCase[@case], "precondition: the info carries the {0} id", @case);
+        var store = new RecordingCapableStore(keyPair);
+
+        var act = () => new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        act.Should().ThrowExactly<ArgumentException>("a {0} instance id is malformed", @case)
+            .WithParameterName("info")
+            .WithMessage("*InstanceId*");
+        store.Calls.Should().BeEmpty();
+    }
+
     /// <summary>
     /// A hand-written <see cref="ICapableKeyStore"/> standing in for an HSM- or KMS-backed store:
     /// it holds a real <see cref="KeyPair"/> and reads the private key only inside its two signing

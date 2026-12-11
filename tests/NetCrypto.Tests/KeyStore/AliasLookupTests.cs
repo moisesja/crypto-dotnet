@@ -122,9 +122,15 @@ public class AliasLookupTests
     {
         var alias = IllFormedAliasByCase[@case];
         ICapableKeyStore store = CapableStoreTestSupport.NewStore();
+        var (_, instanceId) = await ((CapableInMemoryKeyStore)store).SeedAsync("present", KeyType.Ed25519);
 
         await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
-            .Should().ThrowExactlyAsync<ArgumentException>(@case)
+            .Should().ThrowExactlyAsync<ArgumentException>("the alias-only lookup refuses it ({0})", @case)
+            .WithParameterName("alias");
+        // The instance-checked overload applies the same alias rules (the CHANGELOG migration
+        // table promises them for every member).
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias, instanceId))
+            .Should().ThrowExactlyAsync<ArgumentException>("the instance-checked lookup refuses it ({0})", @case)
             .WithParameterName("alias");
         ((IDisposable)store).Dispose();
     }

@@ -441,7 +441,8 @@ so backend *output* is validated as strictly as backend input on every routed me
 
 **Shape** (1.6.0 shipped it as a derived interface of `IKeyStore`; 2.0.0 added three members
 (issue #117), removed `IKeyStore` and moved its alias-only `GetInfoAsync` here (issue #118), so an
-implementation written against 1.x must add four members and drop its `IKeyStore` ones):
+implementation written against 1.x must add the three #117 members; its `GetInfoAsync(alias)` now
+implements this interface's, and its other alias-only members belong to no interface any more):
 
 - `IKeyStoreCapabilityProvider` — `GetCapabilitiesAsync(ct)`.
 - `KeyStoreCapabilitySet(Revision, Capabilities)` + `KeyStoreCapability(KeyType, Operation,
@@ -1027,9 +1028,9 @@ composition. A paged `ListKeysAsync` is out of scope and tracked separately.
     cannot change its identity. A store that returns a `null` task is `CryptographicException` on
     both paths, not a `NullReferenceException`. A well-behaved double round-trips on both paths.
   - `ListKeysAsync` lists each key once, ordered by alias (ordinal), with its alias, key type,
-    public key and a non-null instance id equal to the id the request-based generate or import
-    returned. Each entry equals `GetInfoAsync(alias, instanceId)` and `GetInfoAsync(alias)`.
-    only the new id; another namespace over the same backend lists only its own keys; an empty
+    public key and an instance id (never `default`) equal to the id the request-based generate or
+    import returned. Each entry equals `GetInfoAsync(alias, instanceId)` and `GetInfoAsync(alias)`.
+    A request delete removes a key; delete and recreate lists only the new id; another namespace over the same backend lists only its own keys; an empty
     namespace lists none; changing the returned array changes neither the store nor a second
     listing. An out-of-assembly store can list its keys and build a `KeyInstanceSigner`.
   - The three members join the cancellation and disposal suites above: a token cancelled before

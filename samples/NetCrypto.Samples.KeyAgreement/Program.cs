@@ -84,8 +84,10 @@ Console.WriteLine("=== Key-store-bound ECDH (ICapableKeyStore.DeriveSharedSecret
 // DeriveSharedSecret computes above, but the private scalar stays put.
 // This is the encryption-side counterpart to the store's SignAsync.
 using var keyStore = new CapableInMemoryKeyStore(keyGen, crypto);
+// `using`: a transfer the store never accepts is wiped here instead of left for the GC.
+using var bobMaterial = TransferableKeyMaterial.FromKeyPair(bobP);
 var bobInStore = await keyStore.ImportAsync(new KeyImportRequest(
-    new KeyOperationId(Guid.NewGuid().ToString("N")), "bob-p256", TransferableKeyMaterial.FromKeyPair(bobP)));
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "bob-p256", bobMaterial));
 bobP.Dispose(); // Bob's P-256 key now lives only in the store
 
 // The request names the key instance the import minted and the ECDH

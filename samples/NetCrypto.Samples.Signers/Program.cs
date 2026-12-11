@@ -134,7 +134,7 @@ Console.WriteLine("=== 5. ImportAsync / ListKeysAsync / DeleteAsync ===");
 // over ONCE, through TransferableKeyMaterial; from then on it is only used
 // through the store. Dispose your own copy as soon as the transfer exists.
 var outsideKey = keyGen.Generate(KeyType.P256);
-var material = TransferableKeyMaterial.FromKeyPair(outsideKey);
+using var material = TransferableKeyMaterial.FromKeyPair(outsideKey); // wiped here if the store never accepts it
 outsideKey.Dispose();
 var imported = await store.ImportAsync(new KeyImportRequest(NewOperationId(), "migrated-p256", material));
 Console.WriteLine($"  Imported '{imported.Info.Alias}' ({imported.Info.KeyType}), instance {imported.InstanceId}");

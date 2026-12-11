@@ -153,7 +153,7 @@ Check(viaKeyPair.Signature64.AsSpan().SequenceEqual(signature) && viaKeyPair.Rec
 using var store = new CapableInMemoryKeyStore(keyGen, crypto);
 using (var toImport = keyGen.FromPrivateKey(KeyType.Secp256k1, privateKey))
 {
-    var material = TransferableKeyMaterial.FromKeyPair(toImport);
+    using var material = TransferableKeyMaterial.FromKeyPair(toImport);
     await store.ImportAsync(new KeyImportRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", material));
 }
 var evmKey = (await store.GetInfoAsync("evm-key"))!; // alias → current instance id

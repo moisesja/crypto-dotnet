@@ -22,8 +22,10 @@ namespace NetCrypto;
 /// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>,
 /// <see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>
 /// and <see cref="ListKeysAsync(CancellationToken)"/> (issue #117). None of these has a default
-/// implementation, so an implementation written against 1.x must add them and drop its
-/// <c>IKeyStore</c> members.
+/// implementation, so an implementation written against 1.x must add the three #117 members. Its
+/// <c>GetInfoAsync(alias)</c>, written for <c>IKeyStore</c>, now implements this interface's (an
+/// explicit <c>IKeyStore.GetInfoAsync</c> implementation must be rewritten), and its other
+/// alias-only members belong to no interface any more.
 /// </para>
 /// <para>
 /// It adds no export operation anywhere. Discovery, info, and mutation results expose

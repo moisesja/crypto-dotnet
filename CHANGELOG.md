@@ -42,8 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `KeyStoreSigner` are gone, and so are the eight alias-only members of
   `CapableInMemoryKeyStore`. `ICapableKeyStore` no longer extends `IKeyStore`; it is NetCrypto's
   only key-store interface and `CapableInMemoryKeyStore` its only store. Every operation that uses
-  a key now names the key instance, so a delete and recreate under the same alias makes a stale
-  call fail with `KeyNotFoundException` instead of using the new key. (#118, supersedes #115)
+  a key now names the key instance, so after a delete and recreate under the same alias a stale
+  sign, digest-sign, agreement, BBS or signer call fails with `KeyNotFoundException` instead of
+  using the new key, a stale delete deletes nothing, and a stale instance-checked
+  `GetInfoAsync(alias, id)` returns `null`. (#118, supersedes #115)
   - `GetInfoAsync(string alias, CancellationToken)` moved onto `ICapableKeyStore`. It returns the
     info of whatever instance the alias holds, always with that instance's id, or `null`. It is how
     a caller first learns the `KeyInstanceId` every other request names; `ListKeysAsync()` and the
@@ -51,8 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.
-  - An `ICapableKeyStore` implementation drops its `IKeyStore` members and implements
-    `GetInfoAsync(alias)`, together with the three members #117 added (below).
+  - An `ICapableKeyStore` implementation adds the three members #117 introduced (below); its `GetInfoAsync(alias)`, which it implemented for `IKeyStore`, now implements `ICapableKeyStore`'s (an explicit `IKeyStore.GetInfoAsync` implementation becomes a public or explicit `ICapableKeyStore` one), and its other alias-only members belong to no interface any more and can be deleted.
   - `AddNetCrypto()` still registers no key store: resolve your own `ICapableKeyStore`.
     `CapableInMemoryKeyStore` is for tests and development.
 
@@ -64,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `new InMemoryKeyStore(generator, provider)` | `new CapableInMemoryKeyStore(generator, provider)` (optionally with an `IBbsCryptoProvider`). It accepts fewer aliases: besides null and empty, it refuses control characters, unpaired surrogates and more than 512 UTF-8 bytes, as `ArgumentException` naming `alias` or, inside a request, `request`. |
   | `IKeyStore` (implementing it) | `ICapableKeyStore`: the contract in the README's "Implementing a capable key store" |
   | `GenerateAsync(alias, keyType)` → `StoredKeyInfo` | `GenerateAsync(new KeyGenerateRequest(opId, alias, keyType))` → `KeyMutationResult` (`.Info`, `.InstanceId`, `.Replayed`) |
-  | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. `FromKeyPair` refuses a pair whose public key is not the canonical encoding for its type (for the EC types, compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed one), and the store refuses one whose public key does not belong to its private key. The removed member stored either as given. |
+  | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. `FromKeyPair` refuses a public key that does not have the canonical length for its type (for the EC types, that of compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed key), and the store refuses any pair whose public key is not the one it derives from the private key, which covers every other non-canonical encoding. The removed member stored the pair as given. |
   | `GetInfoAsync(alias)` | same signature, now on `ICapableKeyStore` (with `InMemoryKeyStore`'s callers getting the alias rules above); `GetInfoAsync(alias, id)` also confirms the alias still holds `id` |
   | `SignAsync(alias, data)` | `SignAsync(new KeySignRequest(alias, id, algorithm, data))`, where the algorithm that gives the removed member's encoding is `KeyStoreAlgorithms.Ed25519` (`ed25519`) for Ed25519, `Es256Der` (`es256-der`) for P-256, `Es384Der` (`es384-der`) for P-384, `Es512Der` (`es512-der`) for P-521, `Es256K` (`es256k`) for secp256k1, `Bls12381G1Basic` / `Bls12381G2Basic` (`bls12381g1-basic` / `bls12381g2-basic`) for BLS12-381 G1 / G2. The `-p1363` ids give JOSE's fixed-width ECDSA instead. |
   | `CreateSignerAsync(alias)` → `KeyStoreSigner` | `CreateSignerAsync(alias, id, algorithm)` → `KeyInstanceSigner`, with the algorithm as for `SignAsync`; a secp256k1 signer is still an `IRecoverableDigestSigner` |
@@ -160,7 +161,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking change** for `ICapableKeyStore` implementers: the interface gains
   `SignDigestAsync(KeySignDigestRequest)`, `CreateSignerAsync(alias, instanceId, algorithm)` and
   `ListKeysAsync()`, three members with no default implementation, so an implementation written
-  against 1.x no longer compiles until it adds them (and, with #118, `GetInfoAsync(alias)`). `CapableInMemoryKeyStore` advertises one
+  against 1.x no longer compiles until it adds them. `CapableInMemoryKeyStore` advertises one
   more capability, so its `Revision` value changes. (#117)
 
 ### Security
