@@ -301,6 +301,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NormalizeToCompressed` validates both coordinates of uncompressed P-256, P-384 and P-521
+  keys before compression. Invalid points and the SEC1 infinity encoding throw
+  `ArgumentException` naming `publicKey`. (#129)
+
 - `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
   requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
   except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`.

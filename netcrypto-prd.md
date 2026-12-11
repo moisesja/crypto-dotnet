@@ -370,6 +370,9 @@ Migrate `DefaultKeyGenerator` verbatim: `Generate`/`FromPrivateKey`/`FromPublicK
 - [ ] Per key type: `Generate(t)` → sign/verify round-trip via `DefaultCryptoProvider` succeeds (BBS types via BLS sign/verify).
 - [ ] Ed25519→X25519 derivation: key-pair path and public-only path produce the same X25519 public key for the same Ed25519 input; derived pair performs successful `KeyAgreement` against an independently generated X25519 pair.
 - [ ] `Generate` and `FromPrivateKey` throw `ArgumentException` naming `keyType` for a value outside the enum (issue #113). `FromPublicKey` names `publicKey` for every invalid input, an undefined key type included, as `IKeyGenerator` documents.
+- [ ] NIST EC public-key import through `FromPublicKey` requires compressed SEC1. An
+  uncompressed input can be converted with `NormalizeToCompressed`, which checks both
+  coordinates before encoding the validated point (FR-19, issue #129).
 - [ ] **BLS12-381 public-key import (issue #54).** `FromPublicKey(Bls12381G1 | Bls12381G2, …)` returns a
   reference only for the canonical compressed encoding (48 / 96 bytes, draft-10 Appendix B.2) of a point
   in the prime-order subgroup other than the identity — draft-irtf-cfrg-bbs-signatures-10 §4.2.4.6
@@ -1660,8 +1663,7 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
 - Compressed SEC1 input (0x02/0x03 prefix; 33/49/67 bytes) → uncompressed `0x04 ‖ X ‖ Y`
   (65/97/133 bytes) for secp256k1, P-256, P-384, and P-521.
 - Uncompressed input of the correct length is a **validated** pass-through returned as a
-  defensive copy (mirrors `NormalizeToCompressed`'s tolerant input handling, but an off-curve
-  point never passes through unchecked — invalid-curve-attack defense as in NFR-3/`EcPointValidator`).
+  defensive copy. The NIST paths validate the copy they return.
 - Key types without a SEC1 point encoding throw `ArgumentException(nameof(keyType))`.
 
 **Acceptance criteria:**
@@ -1677,6 +1679,10 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   never a leaked `CryptographicException` or backend exception. In the other direction,
   `NormalizeToCompressed(Secp256k1, …)` throws `ArgumentException(publicKey)` for a 65-byte `0x04`
   point that is not on the curve (issue #113).
+- [ ] For P-256, P-384 and P-521, `NormalizeToCompressed` checks both coordinates of a
+  fixed-width uncompressed point before encoding X and Y parity. Invalid coordinates and the
+  one-byte SEC1 point-at-infinity encoding fail with `ArgumentException(publicKey)`. The
+  method passes through compressed inputs and other unrecognized encodings (issue #129).
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
@@ -1909,6 +1915,10 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 
 ### NFR-3 — Input validation
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
+
+**NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
+or P-521 key, validate its complete affine point. An invalid point or the SEC1 infinity
+encoding fails with `ArgumentException(publicKey)` (FR-19, issue #129).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
