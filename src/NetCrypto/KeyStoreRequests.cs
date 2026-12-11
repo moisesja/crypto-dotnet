@@ -142,7 +142,6 @@ public sealed record KeyBbsSignRequest(
 /// </summary>
 /// <remarks>
 /// No KDF, truncation, or normalization is applied — identical to
-/// <see cref="IKeyStore.DeriveSharedSecretAsync"/> and
 /// <see cref="ICryptoProvider.DeriveSharedSecret"/>. Apply a NIST SP 800-56A-conformant KDF
 /// (Concat KDF, HKDF, KMAC) before using the result as keying material.
 /// </remarks>

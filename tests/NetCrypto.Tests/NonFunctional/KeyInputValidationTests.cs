@@ -160,8 +160,8 @@ public class KeyInputValidationTests
     // A wrong-length EC PUBLIC (peer) key is a caller bug, not a point-validity failure: it must throw a
     // parameter-named ArgumentException, not the opaque platform CryptographicException that
     // ImportParameters / decompression would otherwise raise (NFR-3; lesson L5). This is the receive-side
-    // counterpart to the wrong-length-private-key guard above, and underpins the IKeyStore.DeriveSharedSecretAsync
-    // contract. (Off-curve / out-of-range points of the CORRECT length remain a CryptographicException.)
+    // counterpart to the wrong-length-private-key guard above, and underpins the
+    // DeriveSharedSecretAsync(KeyAgreementRequest) contract. (Off-curve / out-of-range points of the CORRECT length remain a CryptographicException.)
     [Theory]
     [InlineData(KeyType.P256, 0x02, 32)]   // compressed valid length is 1 + 32 = 33
     [InlineData(KeyType.P256, 0x02, 34)]

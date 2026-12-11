@@ -13,16 +13,17 @@ using NetCrypto;
 // KeyInstanceSigner, KeyStoreException, KeyStoreError
 // ============================================================
 //
-// IKeyStore says "sign with the key behind this alias". That is enough for an
-// in-memory store and not enough for a custody backend — a cloud KMS, an HSM
-// partition, an encrypted software keystore — where you additionally need to
-// know what the backend can do before you use it, which tenant you are allowed
-// to touch, which *key instance* an alias currently holds, how to retry a
-// mutation that may or may not have been applied, and which encoding a
-// signature comes back in.
+// A key store keeps private keys behind a wall: you name a key and ask the
+// store to use it, and the key never comes out. A custody backend — a cloud
+// KMS, an HSM partition, an encrypted software keystore — needs more than that
+// from its interface: you must know what the backend can do before you use it,
+// which tenant you are allowed to touch, which *key instance* an alias
+// currently holds, how to retry a mutation that may or may not have been
+// applied, and which encoding a signature comes back in.
 //
-// ICapableKeyStore adds exactly that, additively: IKeyStore itself gains no
-// member, so every existing store and caller is untouched.
+// ICapableKeyStore is that interface, and NetCrypto's only key-store contract.
+// CapableInMemoryKeyStore is its reference implementation: for tests,
+// development, and as the worked example for store authors — NOT production.
 
 var keyGenerator = new DefaultKeyGenerator();
 var cryptoProvider = new DefaultCryptoProvider();
@@ -96,12 +97,12 @@ var signingOperation = new KeyOperationId(Guid.NewGuid().ToString("N"));
 var generate = new KeyGenerateRequest(signingOperation, "signing-key", KeyType.P256);
 
 KeyMutationResult created = await store.GenerateAsync(generate);
-Console.WriteLine($"  Created  instance={created.InstanceId} replayed={created.Replayed}");
+Console.WriteLine($"  Created  instance={created.Info.InstanceId} replayed={created.Replayed}");
 
 // The acknowledgement was lost; the caller retries the exact same request.
 KeyMutationResult retried = await store.GenerateAsync(generate);
-Console.WriteLine($"  Retried  instance={retried.InstanceId} replayed={retried.Replayed}");
-Console.WriteLine($"  Keys in namespace: {(await store.ListAsync()).Count}");
+Console.WriteLine($"  Retried  instance={retried.Info.InstanceId} replayed={retried.Replayed}");
+Console.WriteLine($"  Keys in namespace: {(await store.ListKeysAsync()).Count}");
 
 // Reusing the id for a DIFFERENT request is a conflict, not a silent overwrite.
 try
@@ -119,7 +120,7 @@ KeyMutationOutcome? outcome = await store.GetMutationOutcomeAsync(KeyMutationKin
 if (outcome is KeyGeneratedOutcome generated)
 {
     Console.WriteLine($"  Receipt  kind={generated.Kind} at={generated.RecordedAt:O}");
-    Console.WriteLine($"           alias={generated.Info.Alias} instance={generated.InstanceId}");
+    Console.WriteLine($"           alias={generated.Info.Alias} instance={generated.Info.InstanceId}");
 }
 
 // -------------------------------------------------------
@@ -128,12 +129,20 @@ if (outcome is KeyGeneratedOutcome generated)
 Console.WriteLine("\n=== 3. Algorithm- and encoding-bearing signing ===");
 
 var payload = "the payload to sign"u8.ToArray();
-StoredKeyInfo? info = await store.GetInfoAsync("signing-key", created.InstanceId);
+
+// A caller that knows only the alias — from configuration, say — first learns
+// which instance it holds through the alias-only GetInfoAsync. Every request
+// after that names the instance; the instance-checked overload re-confirms it
+// (null if the alias has since been rebound to a different key).
+KeyInstanceId signingInstance = (await store.GetInfoAsync("signing-key"))!.InstanceId;
+StoredKeyInfo? info = await store.GetInfoAsync("signing-key", signingInstance);
+Console.WriteLine($"  GetInfoAsync(alias) → instance={signingInstance} " +
+    $"(the one GenerateAsync minted: {signingInstance == created.Info.InstanceId})");
 
 byte[] joseSignature = await store.SignAsync(
-    new KeySignRequest("signing-key", created.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
+    new KeySignRequest("signing-key", signingInstance, KeyStoreAlgorithms.Es256P1363, payload));
 byte[] x509Signature = await store.SignAsync(
-    new KeySignRequest("signing-key", created.InstanceId, KeyStoreAlgorithms.Es256Der, payload));
+    new KeySignRequest("signing-key", signingInstance, KeyStoreAlgorithms.Es256Der, payload));
 
 Console.WriteLine($"  es256-p1363 → {joseSignature.Length} bytes (JOSE / COSE / WebAuthn)");
 Console.WriteLine($"  es256-der   → {x509Signature.Length} bytes (X.509 / CMS)");
@@ -147,7 +156,7 @@ Console.WriteLine($"  P1363 verifies as DER:   " +
 try
 {
     await store.SignAsync(new KeySignRequest(
-        "signing-key", created.InstanceId, KeyStoreAlgorithms.Es384P1363, payload));
+        "signing-key", created.Info.InstanceId, KeyStoreAlgorithms.Es384P1363, payload));
 }
 catch (KeyStoreException ex)
 {
@@ -165,7 +174,7 @@ KeyMutationResult agreementKey = await store.GenerateAsync(
 
 using var peer = keyGenerator.Generate(KeyType.X25519);
 var agreement = new KeyAgreementRequest(
-    "agreement-key", agreementKey.InstanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey);
+    "agreement-key", agreementKey.Info.InstanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey);
 byte[] z = await store.DeriveSharedSecretAsync(agreement);
 
 Console.WriteLine($"  PeerPublicKey: {agreement.PeerPublicKey.Length} bytes in the curve's canonical encoding");
@@ -177,7 +186,9 @@ Console.WriteLine($"  Z: {z.Length} bytes — apply Concat KDF / HKDF before use
 Console.WriteLine("\n=== 5. Import ownership transfer ===");
 
 var externalKey = keyGenerator.Generate(KeyType.Ed25519);
-TransferableKeyMaterial material = TransferableKeyMaterial.FromKeyPair(externalKey);
+// `using`: a transfer the store never accepts (a duplicate alias, a cancelled call) is wiped
+// here; the material is the only handle to that copy of the secret.
+using TransferableKeyMaterial material = TransferableKeyMaterial.FromKeyPair(externalKey);
 externalKey.Dispose(); // the caller's own copy is destroyed straight away
 
 Console.WriteLine($"  Material: keyType={material.KeyType} publicKey={material.PublicKey.Length} bytes " +
@@ -187,7 +198,7 @@ var importOperation = new KeyOperationId(Guid.NewGuid().ToString("N"));
 KeyMutationResult imported = await store.ImportAsync(
     new KeyImportRequest(importOperation, "imported-key", material));
 
-Console.WriteLine($"  Imported instance={imported.InstanceId}; material consumed={material.IsConsumed}");
+Console.WriteLine($"  Imported instance={imported.Info.InstanceId}; material consumed={material.IsConsumed}");
 try
 {
     _ = material.PublicKey;
@@ -198,7 +209,7 @@ catch (ObjectDisposedException)
 }
 
 if (await store.GetMutationOutcomeAsync(KeyMutationKind.Import, importOperation) is KeyImportedOutcome importedOutcome)
-    Console.WriteLine($"  Receipt  alias={importedOutcome.Info.Alias} instance={importedOutcome.InstanceId}");
+    Console.WriteLine($"  Receipt  alias={importedOutcome.Info.Alias} instance={importedOutcome.Info.InstanceId}");
 
 // TransferableKeyMaterial.FromRawKey is the same transfer from raw bytes.
 // `using` guarantees the secret is destroyed even if the import never happens.
@@ -219,7 +230,7 @@ using (var unused = TransferableKeyMaterial.FromRawKey(
 Console.WriteLine("\n=== 5b. The store-side acceptance path ===");
 
 using var arriving = keyGenerator.Generate(KeyType.Ed25519);
-var arrivingMaterial = TransferableKeyMaterial.FromKeyPair(arriving);
+using var arrivingMaterial = TransferableKeyMaterial.FromKeyPair(arriving);
 
 // A real custody backend wraps here (AES-KWP under the custodian's wrapping key) and ships the
 // ciphertext. What matters for the contract is the shape: the private bytes are a
@@ -239,7 +250,7 @@ Console.WriteLine($"  Caller's object afterwards: consumed={arrivingMaterial.IsC
 // again — but must not leave a live copy with the caller either. Discard() is that: destroy
 // without reading.
 using var replayedKey = keyGenerator.Generate(KeyType.Ed25519);
-var replayedMaterial = TransferableKeyMaterial.FromKeyPair(replayedKey);
+using var replayedMaterial = TransferableKeyMaterial.FromKeyPair(replayedKey);
 replayedMaterial.Discard();
 Console.WriteLine($"  Replay path — Discard() destroyed it unread: consumed={replayedMaterial.IsConsumed}");
 
@@ -264,10 +275,10 @@ if (capabilities.Find(KeyType.Bls12381G2, KeyStoreOperation.BbsSign, KeyStoreAlg
     var header = "mandatory-disclosure"u8.ToArray();
 
     byte[] bbsSignature = await store.SignBbsAsync(new KeyBbsSignRequest(
-        "bbs-key", bbsKey.InstanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
+        "bbs-key", bbsKey.Info.InstanceId, KeyStoreAlgorithms.BbsBls12381Sha256,
         claims.Select(c => new ReadOnlyMemory<byte>(c)).ToList(), header));
 
-    StoredKeyInfo? bbsInfo = await store.GetInfoAsync("bbs-key", bbsKey.InstanceId);
+    StoredKeyInfo? bbsInfo = await store.GetInfoAsync("bbs-key", bbsKey.Info.InstanceId);
     Console.WriteLine($"  Signed {claims.Length} messages → {bbsSignature.Length} bytes");
     Console.WriteLine($"  Verifies: {bbsProvider.Verify(bbsInfo!.PublicKey, bbsSignature, claims, header)}");
 
@@ -275,7 +286,7 @@ if (capabilities.Find(KeyType.Bls12381G2, KeyStoreOperation.BbsSign, KeyStoreAlg
     // alone. This is what the W3C bbs-2023 cryptosuite signs when every statement
     // of a credential is mandatory (it binds those through the header).
     byte[] headerOnly = await store.SignBbsAsync(new KeyBbsSignRequest(
-        "bbs-key", bbsKey.InstanceId, KeyStoreAlgorithms.BbsBls12381Sha256, [], header));
+        "bbs-key", bbsKey.Info.InstanceId, KeyStoreAlgorithms.BbsBls12381Sha256, [], header));
     Console.WriteLine($"  Signed 0 messages → {headerOnly.Length} bytes");
     Console.WriteLine($"  Verifies over no messages: {bbsProvider.Verify(bbsInfo.PublicKey, headerOnly, [], header)}");
 }
@@ -290,13 +301,13 @@ else
 // -------------------------------------------------------
 Console.WriteLine("\n=== 7. Namespace isolation ===");
 
-Console.WriteLine($"  issuer sees:    {string.Join(", ", await issuer.ListAsync())}");
-Console.WriteLine($"  neighbour sees: [{string.Join(", ", await neighbour.ListAsync())}]");
+Console.WriteLine($"  issuer sees:    {string.Join(", ", (await issuer.ListKeysAsync()).Select(k => k.Alias))}");
+Console.WriteLine($"  neighbour sees: [{string.Join(", ", (await neighbour.ListKeysAsync()).Select(k => k.Alias))}]");
 
 try
 {
     await neighbour.SignAsync(new KeySignRequest(
-        "signing-key", created.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
+        "signing-key", created.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
 }
 catch (KeyNotFoundException)
 {
@@ -310,7 +321,7 @@ Console.WriteLine("\n=== 8. Instance identity ===");
 
 var deleteOperation = new KeyOperationId(Guid.NewGuid().ToString("N"));
 KeyDeleteResult deleteResult = await store.DeleteAsync(
-    new KeyDeleteRequest(deleteOperation, "signing-key", created.InstanceId));
+    new KeyDeleteRequest(deleteOperation, "signing-key", created.Info.InstanceId));
 Console.WriteLine($"  Deleted={deleteResult.Deleted} replayed={deleteResult.Replayed}");
 
 if (await store.GetMutationOutcomeAsync(KeyMutationKind.Delete, deleteOperation) is KeyDeletionOutcome deletion)
@@ -319,13 +330,13 @@ if (await store.GetMutationOutcomeAsync(KeyMutationKind.Delete, deleteOperation)
 // The alias is recreated, holding a genuinely different key.
 KeyMutationResult recreated = await store.GenerateAsync(new KeyGenerateRequest(
     new KeyOperationId(Guid.NewGuid().ToString("N")), "signing-key", KeyType.P256));
-Console.WriteLine($"  Recreated instance={recreated.InstanceId} (was {created.InstanceId})");
+Console.WriteLine($"  Recreated instance={recreated.Info.InstanceId} (was {created.Info.InstanceId})");
 
 try
 {
     // A stale reference must fail rather than silently sign under the new key.
     await store.SignAsync(new KeySignRequest(
-        "signing-key", created.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
+        "signing-key", created.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
 }
 catch (KeyNotFoundException)
 {
@@ -333,15 +344,14 @@ catch (KeyNotFoundException)
 }
 
 // -------------------------------------------------------
-// 8b. Request-based replacements: discovery, digest signing, bound signers
+// 8b. Discovery, digest signing and bound signers
 // -------------------------------------------------------
-// The legacy ListAsync, SignDigestAsync(alias, …) and CreateSignerAsync(alias) all address a key
-// by alias alone, so none of them can notice that the alias was rebound. Their request-based
-// replacements name the key instance too.
-Console.WriteLine("\n=== 8b. Request-based discovery, digest signing and signers ===");
+// Listing, recoverable digest signing and store-backed signers follow the same rule as everything
+// above: a key is named by alias AND instance, so a rebound alias is always noticed.
+Console.WriteLine("\n=== 8b. Discovery, digest signing and signers ===");
 
-// ListKeysAsync is how a caller learns which instance an alias holds right now: every key in
-// the namespace, each with its alias, key type, public key and KeyInstanceId.
+// ListKeysAsync is the namespace-wide counterpart of GetInfoAsync(alias): every key in the
+// namespace right now, each with its alias, key type, public key and KeyInstanceId.
 foreach (StoredKeyInfo listed in await store.ListKeysAsync())
     Console.WriteLine($"  {listed.Alias,-14} {listed.KeyType,-11} instance={listed.InstanceId}");
 
@@ -357,7 +367,7 @@ KeyMutationResult evmKey = await store.GenerateAsync(new KeyGenerateRequest(
 // The caller computes the digest (Keccak-256 for EVM); the store signs it as-is and returns the
 // raw recovery id 0–3. EVM v-encoding stays the wallet layer's job.
 var digestRequest = new KeySignDigestRequest(
-    "evm-key", evmKey.InstanceId, Keccak256.Hash("an EVM signing payload"u8));
+    "evm-key", evmKey.Info.InstanceId, Keccak256.Hash("an EVM signing payload"u8));
 RecoverableSignature evmSignature = await store.SignDigestAsync(digestRequest);
 byte[] recovered = Secp256k1Recoverable.RecoverPublicKey(
     digestRequest.Digest32.Span, evmSignature.Signature64, evmSignature.RecoveryId, compressed: true);
@@ -368,7 +378,7 @@ Console.WriteLine($"  Recovers to the instance's public key: {recovered.AsSpan()
 // CreateSignerAsync binds a signer to the instance and to one Sign algorithm. The signer is a
 // KeyInstanceSigner: every call names the instance, and it verifies what the store returns
 // against its own copy of the public key before handing it back.
-ISigner boundSigner = await store.CreateSignerAsync("evm-key", evmKey.InstanceId, KeyStoreAlgorithms.Es256K);
+ISigner boundSigner = await store.CreateSignerAsync("evm-key", evmKey.Info.InstanceId, KeyStoreAlgorithms.Es256K);
 byte[] boundSignature = await boundSigner.SignAsync(payload);
 Console.WriteLine($"  {boundSigner.GetType().Name}: {boundSignature.Length}-byte es256k signature, " +
     $"verifies={cryptoProvider.Verify(KeyType.Secp256k1, evmKey.Info.PublicKey, payload, boundSignature, EcdsaSignatureFormat.IeeeP1363)}");
@@ -388,7 +398,7 @@ if (boundSigner is IRecoverableDigestSigner digestSigner)
 
 // Delete and recreate the alias. The old signer is bound to the old instance, so it fails
 // instead of signing with the new key.
-await store.DeleteAsync(new KeyDeleteRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", evmKey.InstanceId));
+await store.DeleteAsync(new KeyDeleteRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", evmKey.Info.InstanceId));
 KeyMutationResult evmKeyAgain = await store.GenerateAsync(new KeyGenerateRequest(
     new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", KeyType.Secp256k1));
 try
@@ -411,25 +421,5 @@ var authored = new KeyInstanceSigner(store, evmKeyAgain.Info, es256kSigning);
 RecoverableSignature authoredSignature = await authored.SignDigestAsync(digestRequest.Digest32);
 Console.WriteLine($"  new KeyInstanceSigner(store, info, capability) → recid={authoredSignature.RecoveryId}, " +
     $"key={authored.MultibasePublicKey[..12]}…");
-
-// -------------------------------------------------------
-// 9. The inherited IKeyStore surface still works, unchanged
-// -------------------------------------------------------
-Console.WriteLine("\n=== 9. The legacy IKeyStore surface ===");
-
-IKeyStore legacy = store;
-await legacy.GenerateAsync("legacy-key", KeyType.Secp256k1);
-ISigner signer = await legacy.CreateSignerAsync("legacy-key");
-byte[] legacySignature = await signer.SignAsync(payload);
-RecoverableSignature recoverable = await legacy.SignDigestAsync("legacy-key", new byte[32]);
-StoredKeyInfo? legacyInfo = await legacy.GetInfoAsync("legacy-key");
-byte[] legacyZ = await legacy.DeriveSharedSecretAsync("agreement-key", peer.PublicKey);
-_ = await legacy.ImportAsync("adopted-key", keyGenerator.Generate(KeyType.Ed25519));
-
-Console.WriteLine($"  Signer:          {signer.KeyType}, {legacySignature.Length}-byte signature");
-Console.WriteLine($"  Recoverable:     recid={recoverable.RecoveryId}");
-Console.WriteLine($"  Info carries an instance id: {legacyInfo!.InstanceId is not null}");
-Console.WriteLine($"  Same Z as the capable path:  {legacyZ.AsSpan().SequenceEqual(z)}");
-Console.WriteLine($"  Deleted legacy-key: {await legacy.DeleteAsync("legacy-key")}");
 
 Console.WriteLine("\nCapable key store sample complete.");

@@ -13,7 +13,7 @@ namespace NetCrypto;
 /// </summary>
 internal static class RecoverableSignatureCheck
 {
-    // n/2 for secp256k1, the same constant KeyStoreSigner uses.
+    // n/2 for secp256k1.
     private static readonly BigInteger HalfCurveOrder = BigInteger.Parse(
         "07FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0",
         NumberStyles.HexNumber);

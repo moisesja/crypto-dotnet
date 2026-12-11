@@ -29,17 +29,38 @@ public sealed record StoredKeyInfo
         }
     }
 
+    private readonly KeyInstanceId _instanceId;
+
     /// <summary>
-    /// The immutable identity of this key instance, when the store that produced the info
-    /// tracks one (see <see cref="ICapableKeyStore"/>).
+    /// The immutable identity of this key instance: the <see cref="KeyInstanceId"/> the store
+    /// minted when it generated or imported the key.
     /// </summary>
     /// <remarks>
-    /// Optional and <c>null</c> by default, so infos produced through the plain
-    /// <see cref="IKeyStore"/> members — which have no instance concept — are unchanged. A
-    /// capable store populates it, letting a caller hold on to the instance and detect later
-    /// alias rebinding instead of silently signing under a different key.
+    /// <para>
+    /// Required: every key an <see cref="ICapableKeyStore"/> holds has an instance, and every
+    /// request that uses the key names it, so a caller holding this info can detect later alias
+    /// rebinding instead of silently signing under a different key. The <c>init</c> accessor
+    /// refuses a <c>default</c> id, so neither an object initializer nor a <c>with</c> expression
+    /// can install one. (Nullable before 2.0.0, when the alias-only <c>IKeyStore</c> members
+    /// produced infos without an instance; issue #118.)
+    /// </para>
+    /// <para>
+    /// An info created without running its initializer can still carry a <c>default</c> id: one
+    /// built by reflection or <c>Activator.CreateInstance</c>, or by a serializer that ignores
+    /// <c>required</c> members. Code that accepts an info from outside, as
+    /// <see cref="KeyInstanceSigner"/>'s constructor does, checks the id itself.
+    /// </para>
     /// </remarks>
-    public KeyInstanceId? InstanceId { get; init; }
+    /// <exception cref="ArgumentException">The id is <c>default</c> (its <see cref="KeyInstanceId.Value"/> is <c>null</c>).</exception>
+    public required KeyInstanceId InstanceId
+    {
+        get => _instanceId;
+        init
+        {
+            KeyStoreIdentifier.Require(value.Value, nameof(InstanceId), $"{nameof(StoredKeyInfo)}.{nameof(InstanceId)}");
+            _instanceId = value;
+        }
+    }
 
     /// <summary>
     /// The multicodec-prefixed, multibase-encoded public key.
@@ -57,7 +78,7 @@ public sealed record StoredKeyInfo
         other is not null
         && Alias == other.Alias
         && KeyType == other.KeyType
-        && Nullable.Equals(InstanceId, other.InstanceId)
+        && _instanceId == other._instanceId
         && _publicKey.AsSpan().SequenceEqual(other._publicKey);
 
     /// <summary>Hash code consistent with the content-based <see cref="Equals(StoredKeyInfo)"/>.</summary>
@@ -66,7 +87,7 @@ public sealed record StoredKeyInfo
         var hash = new HashCode();
         hash.Add(Alias);
         hash.Add(KeyType);
-        hash.Add(InstanceId);
+        hash.Add(_instanceId);
         hash.AddBytes(_publicKey);
         return hash.ToHashCode();
     }

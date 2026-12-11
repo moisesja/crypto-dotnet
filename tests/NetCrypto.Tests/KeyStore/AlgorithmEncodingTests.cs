@@ -123,20 +123,6 @@ public class AlgorithmEncodingTests
     }
 
     [Fact]
-    public async Task LegacySignAsync_KeepsTheDerDefault_Unchanged()
-    {
-        using var store = CapableStoreTestSupport.NewStore();
-        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
-        var data = "payload"u8.ToArray();
-
-        var legacy = await store.SignAsync(alias, data);
-        var explicitDer = await store.SignAsync(new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256Der, data));
-
-        legacy[0].Should().Be(0x30);
-        explicitDer[0].Should().Be(0x30);
-    }
-
-    [Fact]
     public void SignatureLengthOf_PinsTheLengthOfEverySignAlgorithm()
     {
         // The one table the store's output check and KeyInstanceSigner share (PR #125 review

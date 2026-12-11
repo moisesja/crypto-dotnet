@@ -151,7 +151,7 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
             PublicKey = accepted.PublicKey,
             InstanceId = instanceId,
         };
-        var result = new KeyMutationResult(info, instanceId, Replayed: false);
+        var result = new KeyMutationResult(info, Replayed: false);
 
         // Both writes happen under _gate, so no concurrent caller can observe custody without
         // the receipt that makes an exact retry recognizable (or vice versa).
@@ -191,24 +191,31 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     public Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default) => NotThisStore<RecoverableSignature>();
     public Task<ISigner> CreateSignerAsync(string alias, KeyInstanceId instanceId, KeyStoreAlgorithmId algorithm, CancellationToken ct = default) => NotThisStore<ISigner>();
 
-    // Discovery is implemented, like ListAsync: every key in custody, with the instance id the
-    // import minted for it.
+    // Discovery is implemented: every key in custody, with the instance id the import minted for
+    // it, and the alias-only lookup through which a caller learns that id.
     public Task<IReadOnlyList<StoredKeyInfo>> ListKeysAsync(CancellationToken ct = default)
     {
         lock (_gate)
             return Task.FromResult<IReadOnlyList<StoredKeyInfo>>([.. _custody.Values.Select(entry => entry.Info)]);
     }
 
-    public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
-    public Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
-    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default) => NotThisStore<StoredKeyInfo?>();
-    public Task<byte[]> SignAsync(string alias, ReadOnlyMemory<byte> data, CancellationToken ct = default) => NotThisStore<byte[]>();
-    public Task<ISigner> CreateSignerAsync(string alias, CancellationToken ct = default) => NotThisStore<ISigner>();
-    public Task<byte[]> DeriveSharedSecretAsync(string alias, ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default) => NotThisStore<byte[]>();
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
+    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
     {
+        // ICapableKeyStore.GetInfoAsync(alias): an invalid alias is an argument fault naming
+        // `alias`, reported first; then the token; only a valid alias that holds nothing is null.
+        ArgumentException.ThrowIfNullOrEmpty(alias);
+        for (var i = 0; i < alias.Length; i++)
+        {
+            if (char.IsHighSurrogate(alias[i]) && i + 1 < alias.Length && char.IsLowSurrogate(alias[i + 1]))
+            {
+                i++;
+                continue;
+            }
+            if (char.IsControl(alias[i]) || char.IsSurrogate(alias[i]))
+                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", nameof(alias));
+        }
+        ct.ThrowIfCancellationRequested();
         lock (_gate)
-            return Task.FromResult<IReadOnlyList<string>>([.. _custody.Keys]);
+            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
     }
-    public Task<bool> DeleteAsync(string alias, CancellationToken ct = default) => NotThisStore<bool>();
 }

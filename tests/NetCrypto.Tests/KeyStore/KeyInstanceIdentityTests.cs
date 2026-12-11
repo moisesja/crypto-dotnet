@@ -4,8 +4,9 @@ namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
 /// Issue #26 rule 3 — instance identity is immutable and never reused. This generalizes to the
-/// whole custody surface the alias-rebinding defense that <see cref="KeyStoreSigner"/> can only
-/// apply on the recoverable path (issue #21), where a signature happens to encode its own signer.
+/// whole custody surface the alias-rebinding defense that the alias-only <c>KeyStoreSigner</c>
+/// (removed in 2.0.0, issue #118) could only apply on the recoverable path (issue #21), where a
+/// signature happens to encode its own signer.
 /// </summary>
 public class KeyInstanceIdentityTests
 {
@@ -15,10 +16,10 @@ public class KeyInstanceIdentityTests
         using var store = CapableStoreTestSupport.NewStore();
 
         var first = await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
-        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", first.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", first.Info.InstanceId));
         var second = await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
 
-        second.InstanceId.Should().NotBe(first.InstanceId);
+        second.Info.InstanceId.Should().NotBe(first.Info.InstanceId);
         second.Info.PublicKey.Should().NotEqual(first.Info.PublicKey, "a re-created alias holds a genuinely different key");
     }
 
@@ -27,7 +28,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
@@ -39,7 +40,7 @@ public class KeyInstanceIdentityTests
         // The alias still works for whoever holds the current instance — the guard rejects the
         // stale reference, it does not brick the alias.
         var signature = await store.SignAsync(
-            new KeySignRequest("k", current.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
+            new KeySignRequest("k", current.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
         signature.Should().HaveCount(64);
     }
 
@@ -48,7 +49,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519));
@@ -65,14 +66,14 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
         (await store.GetInfoAsync("k", stale)).Should().BeNull();
-        (await store.GetInfoAsync("k", current.InstanceId)).Should().NotBeNull();
+        (await store.GetInfoAsync("k", current.Info.InstanceId)).Should().NotBeNull();
     }
 
     [Fact]
@@ -80,7 +81,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
@@ -89,7 +90,7 @@ public class KeyInstanceIdentityTests
         var result = await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
 
         result.Deleted.Should().BeFalse("a stale reference must never destroy the key that replaced it");
-        (await store.GetInfoAsync("k", current.InstanceId)).Should().NotBeNull();
+        (await store.GetInfoAsync("k", current.Info.InstanceId)).Should().NotBeNull();
     }
 
     [Fact]
@@ -103,9 +104,9 @@ public class KeyInstanceIdentityTests
         {
             var created = await store.GenerateAsync(
                 new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", KeyType.Ed25519));
-            seen.Add(created.InstanceId).Should().BeTrue($"instance id {created.InstanceId.Value} was minted twice");
+            seen.Add(created.Info.InstanceId).Should().BeTrue($"instance id {created.Info.InstanceId.Value} was minted twice");
 
-            await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", created.InstanceId));
+            await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", created.Info.InstanceId));
         }
 
         seen.Should().HaveCount(200);
@@ -119,17 +120,29 @@ public class KeyInstanceIdentityTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
-        created.Info.InstanceId.Should().Be(created.InstanceId);
-        (await store.GetInfoAsync("k", created.InstanceId))!.InstanceId.Should().Be(created.InstanceId);
-        (await store.GetInfoAsync("k"))!.InstanceId.Should().Be(created.InstanceId);
+        created.Info.InstanceId.Should().Be(created.Info.InstanceId);
+        (await store.GetInfoAsync("k", created.Info.InstanceId))!.InstanceId.Should().Be(created.Info.InstanceId);
+        (await store.GetInfoAsync("k"))!.InstanceId.Should().Be(created.Info.InstanceId);
     }
 
     [Fact]
-    public void LegacyStoredKeyInfo_LeavesTheInstanceIdNull()
+    public void StoredKeyInfo_RefusesADefaultInstanceId_InAnInitializerAndAWithExpression()
     {
-        var info = new StoredKeyInfo { Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32] };
+        // Every key a store holds has an instance (issue #118): an info without one would let a
+        // caller fall back to the alias and silently sign under whatever key the alias holds now.
+        var initializer = () => new StoredKeyInfo
+        {
+            Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = default,
+        };
+        initializer.Should().Throw<ArgumentException>().WithParameterName(nameof(StoredKeyInfo.InstanceId));
 
-        info.InstanceId.Should().BeNull("adding the property must not change any pre-existing path");
+        var valid = new StoredKeyInfo
+        {
+            Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = new KeyInstanceId("one"),
+        };
+        var withDefault = () => valid with { InstanceId = default };
+        withDefault.Should().Throw<ArgumentException>().WithParameterName(nameof(StoredKeyInfo.InstanceId));
+        valid.InstanceId.Should().Be(new KeyInstanceId("one"));
     }
 
     [Fact]

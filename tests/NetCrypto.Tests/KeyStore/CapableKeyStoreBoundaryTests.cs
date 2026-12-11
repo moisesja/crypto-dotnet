@@ -23,7 +23,7 @@ public class CapableKeyStoreBoundaryTests
         var act = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519), cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        (await store.ListAsync()).Should().BeEmpty("cancellation before acceptance means nothing happened");
+        (await store.ListKeysAsync()).Should().BeEmpty("cancellation before acceptance means nothing happened");
         (await store.GetMutationOutcomeAsync(KeyMutationKind.Generate, operationId)).Should().BeNull();
     }
 
@@ -42,7 +42,7 @@ public class CapableKeyStoreBoundaryTests
         await act.Should().ThrowAsync<OperationCanceledException>();
         material.IsConsumed.Should().BeFalse();
         material.ReadCount.Should().Be(0);
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -75,7 +75,7 @@ public class CapableKeyStoreBoundaryTests
         var replay = await store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519), cts.Token);
 
         replay.Replayed.Should().BeTrue();
-        replay.InstanceId.Should().Be(created.InstanceId);
+        replay.Info.InstanceId.Should().Be(created.Info.InstanceId);
     }
 
     // ------------------------------------------------------------ rule 9: finite bounds
@@ -308,32 +308,16 @@ public class CapableKeyStoreBoundaryTests
 
     [Theory]
     [MemberData(nameof(UnusablePeerKeys))]
-    public async Task AnUnusablePeerPoint_IsAParameterFault_OnBothTheCapableAndLegacyPaths(KeyType keyType, byte[] peer)
+    public async Task AnUnusablePeerPoint_IsAParameterFault(KeyType keyType, byte[] peer)
     {
+        // On invalid input a leaked platform CryptographicException is an NFR-3 contract violation.
         using var store = CapableStoreTestSupport.NewStore();
         var (alias, instanceId) = await store.SeedAsync("k", keyType);
         var algorithm = keyType == KeyType.X25519 ? KeyStoreAlgorithms.EcdhX25519 : KeyStoreAlgorithms.EcdhP256;
 
-        var capable = () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, instanceId, algorithm, peer));
-        await capable.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        var act = () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, instanceId, algorithm, peer));
 
-        var legacy = () => store.DeriveSharedSecretAsync(alias, peer);
-        await legacy.Should().ThrowAsync<ArgumentException>().WithParameterName("peerPublicKey");
-    }
-
-    [Theory]
-    [MemberData(nameof(UnusablePeerKeys))]
-    public async Task TheOlderInMemoryKeyStore_AlsoReportsAnUnusablePeerPointAsAParameterFault(KeyType keyType, byte[] peer)
-    {
-        // NFR-3 is not waived by "migrate verbatim": that rule covers valid-input behavior, and
-        // on invalid input a leaked platform CryptographicException is a contract violation
-        // wherever it happens.
-        using var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
-        await store.GenerateAsync("k", keyType);
-
-        var act = () => store.DeriveSharedSecretAsync("k", peer);
-
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("peerPublicKey");
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
     }
 
     [Fact]
@@ -359,21 +343,14 @@ public class CapableKeyStoreBoundaryTests
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
         using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
-        var info = await store.ImportAsync("k", new KeyPair
-        {
-            KeyType = KeyType.X25519, PublicKey = peer.PublicKey, PrivateKey = new byte[31],
-        });
+        var instanceId = PlantMalformed(backend, KeyType.X25519, peer.PublicKey, new byte[31]);
 
         var act = () => store.DeriveSharedSecretAsync(
-            new KeyAgreementRequest(info.Alias, info.InstanceId!.Value, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
+            new KeyAgreementRequest("k", instanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("privateKey");
-        crypto.AgreeCalls.Should().Be(0);
-
-        var legacy = () => store.DeriveSharedSecretAsync(info.Alias, peer.PublicKey);
-        await legacy.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
         crypto.AgreeCalls.Should().Be(0);
     }
 
@@ -389,15 +366,13 @@ public class CapableKeyStoreBoundaryTests
     public async Task OutOfRangeStoredSigningKey_IsUnavailable(
         KeyType keyType, string algorithm, int privateKeyLength, byte fill)
     {
-        using var store = CapableStoreTestSupport.NewStore();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, Namespace);
         using var valid = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-        var info = await store.ImportAsync("k", new KeyPair
-        {
-            KeyType = keyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength, fill),
-        });
+        var instanceId = PlantMalformed(backend, keyType, valid.PublicKey, OutOfRangeScalar(privateKeyLength, fill));
 
         var act = () => store.SignAsync(new KeySignRequest(
-            info.Alias, info.InstanceId!.Value, new KeyStoreAlgorithmId(algorithm), "message"u8.ToArray()));
+            "k", instanceId, new KeyStoreAlgorithmId(algorithm), "message"u8.ToArray()));
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
@@ -412,15 +387,13 @@ public class CapableKeyStoreBoundaryTests
     public async Task OutOfRangeStoredAgreementKey_IsUnavailable(
         KeyType keyType, string algorithm, int privateKeyLength, byte fill)
     {
-        using var store = CapableStoreTestSupport.NewStore();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, Namespace);
         using var peer = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
-        var info = await store.ImportAsync("k", new KeyPair
-        {
-            KeyType = keyType, PublicKey = peer.PublicKey, PrivateKey = OutOfRangeScalar(privateKeyLength, fill),
-        });
+        var instanceId = PlantMalformed(backend, keyType, peer.PublicKey, OutOfRangeScalar(privateKeyLength, fill));
 
         var act = () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(
-            info.Alias, info.InstanceId!.Value, new KeyStoreAlgorithmId(algorithm), peer.PublicKey));
+            "k", instanceId, new KeyStoreAlgorithmId(algorithm), peer.PublicKey));
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
@@ -433,15 +406,13 @@ public class CapableKeyStoreBoundaryTests
     [InlineData(byte.MinValue)]
     public async Task OutOfRangeStoredBbsKey_IsUnavailable(byte fill)
     {
-        using var store = CapableStoreTestSupport.NewBbsStore();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, Namespace, bbs: CapableStoreTestSupport.BbsProvider);
         using var valid = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
-        var info = await store.ImportAsync("k", new KeyPair
-        {
-            KeyType = valid.KeyType, PublicKey = valid.PublicKey, PrivateKey = OutOfRangeScalar(32, fill),
-        });
+        var instanceId = PlantMalformed(backend, valid.KeyType, valid.PublicKey, OutOfRangeScalar(32, fill));
 
         var act = () => store.SignBbsAsync(new KeyBbsSignRequest(
-            info.Alias, info.InstanceId!.Value, KeyStoreAlgorithms.BbsBls12381Sha256, ["message"u8.ToArray()], default));
+            "k", instanceId, KeyStoreAlgorithms.BbsBls12381Sha256, ["message"u8.ToArray()], default));
 
         var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
@@ -456,6 +427,21 @@ public class CapableKeyStoreBoundaryTests
         Array.Fill(scalar, fill);
         return scalar;
     }
+
+    private const string Namespace = "ns";
+
+    /// <summary>
+    /// Plants a pair with <paramref name="privateKey"/> under alias <c>k</c> in <see cref="Namespace"/>.
+    /// Every public import validates the private key now (the alias-only import that stored a pair
+    /// as given was removed, issue #118), so the store's defense against its own malformed state
+    /// is reached by writing the backend directly.
+    /// </summary>
+    private static KeyInstanceId PlantMalformed(
+        InMemoryKeyStoreBackend backend, KeyType keyType, byte[] publicKey, byte[] privateKey)
+        => CapableStoreTestSupport.PlantUnchecked(backend, Namespace, "k", new KeyPair
+        {
+            KeyType = keyType, PublicKey = publicKey, PrivateKey = privateKey,
+        });
 
     [Fact]
     public async Task AMalformedPeerKey_IsAParameterFault_NotABackendCondition()
@@ -560,9 +546,9 @@ public class CapableKeyStoreBoundaryTests
         var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])longest.Clone() };
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
-        var info = await store.ImportAsync("k", new KeyPair { KeyType = keyType, PublicKey = key.PublicKey, PrivateKey = key.PrivateKey });
+        var (alias, instanceId) = await store.ImportPairAsync("k", key);
 
-        var signature = await store.SignAsync(new KeySignRequest("k", info.InstanceId!.Value, new KeyStoreAlgorithmId(id), data));
+        var signature = await store.SignAsync(new KeySignRequest(alias, instanceId, new KeyStoreAlgorithmId(id), data));
 
         signature.Should().Equal(longest).And.HaveCount(2 + 2 * (3 + coordinateLength));
     }
@@ -651,7 +637,7 @@ public class CapableKeyStoreBoundaryTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<DllNotFoundException>();
-        (await store.ListAsync()).Should().BeEmpty("a failed generate leaves no partial state");
+        (await store.ListKeysAsync()).Should().BeEmpty("a failed generate leaves no partial state");
     }
 
     [Fact]

@@ -3,14 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
-// RS0026 (do not add multiple overloads with optional parameters) guards against an added
-// overload silently changing how existing source resolves. It cannot apply here: every member
-// below is on a type introduced in this release, so there is no existing source calling it, and
-// the request-bearing overloads take types that did not exist before either. The legacy
-// IKeyStore overloads they sit beside are inherited unchanged — IKeyStore itself gains no
-// member, which is the whole point of shipping this as a derived interface.
-#pragma warning disable RS0026
-
 namespace NetCrypto;
 
 /// <summary>
@@ -21,14 +13,15 @@ namespace NetCrypto;
 /// </summary>
 /// <remarks>
 /// <para>
-/// It is deliberately a sibling of <see cref="InMemoryKeyStore"/> rather than a change to it:
-/// its request-based operations add capability and instance checks. Both stores own the key
-/// material they hold. Deletion destroys the key and disposal zeroizes what remains.
+/// The store owns the key material it holds. Deletion destroys the key and disposal zeroizes
+/// what remains. It is NetCrypto's only key store: 2.0.0 removed the alias-only
+/// <c>InMemoryKeyStore</c> and the <c>IKeyStore</c> members this store used to implement
+/// (issue #118).
 /// </para>
 /// <para>
 /// What it demonstrates, in the order a backend author will need it: GUID-based
 /// <see cref="KeyInstanceId"/>s that make alias rebinding detectable; namespace enforcement on
-/// every member, including the inherited <see cref="IKeyStore"/> ones; a mutation ledger keyed
+/// every member; a mutation ledger keyed
 /// by <c>(namespace, kind, operation id)</c> holding a canonical request fingerprint next to
 /// each receipt; <see cref="TransferableKeyMaterial"/> acceptance with pinned-buffer
 /// zeroization; the ECDSA encoding identifiers wired through the format-bearing
@@ -40,9 +33,10 @@ namespace NetCrypto;
 /// store wipes that copy on success or failure and keeps the stored key isolated from writes.
 /// Provider-backed signing (including BBS) and agreement require the raw key length: 48 bytes
 /// for P-384, 66 for P-521 and 32 for the other supported types. For a supported operation, a different
-/// length is rejected before provider invocation. The request-based overloads report
-/// <see cref="KeyStoreError.Unavailable"/>. The alias-based overloads throw
-/// <see cref="ArgumentException"/> naming <c>privateKey</c>. Recoverable digest signing
+/// length is rejected before provider invocation and reported as
+/// <see cref="KeyStoreError.Unavailable"/>. Every key this store holds was generated or imported
+/// through a member that checks both lengths, so this guards the store's own state rather than
+/// anything a caller can send. Recoverable digest signing
 /// (<see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/>) involves no injected
 /// provider: the library's own <see cref="Secp256k1Recoverable.Sign"/> reads the stored key in
 /// place, and the store checks its result like any other.
@@ -62,23 +56,18 @@ namespace NetCrypto;
 /// that would break. A real backend gets its atomicity from its own transaction.
 /// </para>
 /// <para>
-/// <b>Cancellation.</b> Discovery, the queries (<see cref="GetInfoAsync(string, KeyInstanceId, CancellationToken)"/>,
-/// <see cref="GetMutationOutcomeAsync"/> and <see cref="ListKeysAsync"/>), signing, recoverable
-/// digest signing, BBS signing, key agreement, signer creation
-/// (<see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>),
-/// and every inherited <see cref="IKeyStore"/> member check the token after the checks the store
-/// makes on the call itself (arguments, store disposal, algorithm, capability, input bounds) and
+/// <b>Cancellation.</b> Discovery, the queries (both <see cref="GetInfoAsync(string, CancellationToken)"/>
+/// overloads, <see cref="GetMutationOutcomeAsync"/> and <see cref="ListKeysAsync"/>), signing,
+/// recoverable digest signing, BBS signing, key agreement, and signer creation
+/// (<see cref="CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>)
+/// check the token after the checks the store makes on the call itself (arguments, store disposal, algorithm, capability, input bounds) and
 /// before they copy the input for the provider, read a stored key, generate a key, or invoke a
 /// provider. All of them except discovery, which does not touch the backend, report a disposed
 /// backend at that check, before the cancellation. Each of them that then takes the backend
 /// lock checks again once it holds the lock: store disposal, then backend disposal, then the
 /// token. So a store or backend disposed while the call waited is reported, and a token
-/// cancelled while it waited is honored. The exception is the legacy
-/// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/>: it generates the key before
-/// it takes the lock, so it checks the token only before it generates, and under the lock it
-/// re-checks disposal only. A token found cancelled at either check throws
-/// <see cref="OperationCanceledException"/> and the call has no effect;
-/// a <see cref="KeyPair"/> passed to the legacy import stays the caller's. The store's own
+/// cancelled while it waited is honored. A token found cancelled at either check throws
+/// <see cref="OperationCanceledException"/> and the call has no effect. The store's own
 /// checks take precedence, so an invalid request still reports its own fault with a cancelled
 /// token. A fault that only the stored key or the provider can reveal — an alias that holds no
 /// key, a stored key that cannot perform the operation, a peer key that is not a valid point for
@@ -92,15 +81,6 @@ namespace NetCrypto;
 /// under the lock, before the replay lookup, so a store or backend disposed while one waited is
 /// reported before any read or change. A transferred import's material is then left unread and
 /// still the caller's.
-/// </para>
-/// <para>
-/// <b>Keys the legacy generate does not keep.</b> The legacy
-/// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> generates its key pair before
-/// it takes the lock. The pair stays the method's to wipe until the backend stores it. Any
-/// failure between generation and storage disposes it, so its private key is wiped rather than
-/// abandoned. That covers a store or backend disposed in that window (for example while the call
-/// waits for the lock), an alias that already exists, and an exception such as an interrupted
-/// wait.
 /// </para>
 /// <para>
 /// <b>Which errors it can raise.</b> Of the portable taxonomy, this store produces
@@ -288,7 +268,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             {
                 RequireSameRequest(recorded, fingerprint, KeyMutationKind.Generate, request.OperationId);
                 var previous = (KeyGeneratedOutcome)recorded.Outcome;
-                return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
+                return Task.FromResult(new KeyMutationResult(previous.Info, Replayed: true));
             }
 
             // Nothing has happened yet. An already-cancelled call stops here, before the clock is
@@ -320,13 +300,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
                 var instanceId = NewInstanceId();
                 var info = NewInfo(request.Alias, request.KeyType, publicKey, instanceId);
-                var outcome = new KeyGeneratedOutcome(request.OperationId, recordedAt, info, instanceId);
+                var outcome = new KeyGeneratedOutcome(request.OperationId, recordedAt, info);
 
                 _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
                 stored = true;
                 _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
 
-                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+                return Task.FromResult(new KeyMutationResult(info, Replayed: false));
             }
             finally
             {
@@ -374,7 +354,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 // the material of a replayed import.
                 material.Discard();
                 var previous = (KeyImportedOutcome)recorded.Outcome;
-                return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
+                return Task.FromResult(new KeyMutationResult(previous.Info, Replayed: true));
             }
 
             ct.ThrowIfCancellationRequested();
@@ -405,13 +385,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
                 var instanceId = NewInstanceId();
                 var info = NewInfo(request.Alias, keyPair, instanceId);
-                var outcome = new KeyImportedOutcome(request.OperationId, recordedAt, info, instanceId);
+                var outcome = new KeyImportedOutcome(request.OperationId, recordedAt, info);
 
                 _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
                 stored = true;
                 _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
 
-                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+                return Task.FromResult(new KeyMutationResult(info, Replayed: false));
             }
             finally
             {
@@ -489,6 +469,28 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     // ---------------------------------------------------------------- queries
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Every key this store holds was stored by <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/>
+    /// or <see cref="ImportAsync(KeyImportRequest, CancellationToken)"/>, which mint its instance
+    /// id, so the returned info always carries one.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid alias, or a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
+    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
+    {
+        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfDisposedOrCancelled(ct);
+
+        using var operation = OperationScope.Enter();
+        lock (_backend.Gate)
+        {
+            ThrowIfDisposedOrCancelled(ct);
+            return Task.FromResult(_backend.Keys.TryGetValue(KeyKey(alias), out var entry) ? entry.Info : null);
+        }
+    }
+
+    /// <inheritdoc />
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid alias or instance id, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
     public Task<StoredKeyInfo?> GetInfoAsync(string alias, KeyInstanceId instanceId, CancellationToken ct = default)
     {
@@ -512,11 +514,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <remarks>
     /// This store returns the keys ordered by alias, compared ordinally, in a new array on every
     /// call, so changing the returned collection changes neither the store nor a later listing.
-    /// Every key this store holds has an instance id, including keys stored through the legacy
-    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> and
-    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/>; for those, the id is the one
-    /// the returned <see cref="StoredKeyInfo"/> carried. Like
-    /// <see cref="ListAsync(CancellationToken)"/>, the result is unbounded.
+    /// The result is unbounded.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read its keys, including while the call waited for the store's lock. A store or backend disposed before the store read its keys, including while the call waited for the lock, reports its own fault first.</exception>
@@ -601,10 +599,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <see cref="Secp256k1Recoverable.RecoverPublicKey"/>, to the public key this store
     /// advertises for the instance. It checks against its own copy of the digest and hands the
     /// producer a separate one, and it copies the produced signature before it checks low-S and
-    /// recovery. A result
-    /// that fails, such as one from a pair stored through the legacy
-    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> whose halves do not belong
-    /// together, is reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// recovery. A result that fails is reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// Every pair this store holds had its halves independently checked before it was stored, so
+    /// the check guards the producer and the store's own state, not anything a caller can send.
     /// </para>
     /// <para>
     /// A failure inside the producer, including a stored private key that is not a valid
@@ -696,11 +693,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// and checked against this store's capabilities before the key is read, so an unadvertised
     /// algorithm is reported
     /// ahead of a cancelled token; that the key's type matches the algorithm is checked once the
-    /// key is read. The legacy <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> stores
-    /// a public key as given. An EC public key stored that way in uncompressed SEC1 form is valid,
-    /// and the signer keeps it in that form. One the signer cannot verify against (for an EC key
-    /// type, not a valid SEC1 point on the curve; for Ed25519 or BLS12-381, a length its type does
-    /// not allow) is reported as <see cref="KeyStoreError.Unavailable"/>.
+    /// key is read. A stored public key the signer cannot verify against (for an EC key type, not a
+    /// valid SEC1 point on the curve; for Ed25519 or BLS12-381, a length its type does not allow) is
+    /// reported as <see cref="KeyStoreError.Unavailable"/>. Generate and import store only the
+    /// canonical public key they derived from the private key, so this guards the store's own state.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">This store or its backend is disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock. An invalid argument, a store disposed before the call, an unadvertised algorithm, or a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
@@ -731,10 +727,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             }
             catch (ArgumentException ex)
             {
-                // Every argument was validated above, so this is the stored metadata: the legacy
-                // ImportAsync(alias, KeyPair) stores a pair as given, so its public key can be one
-                // the key type does not allow. That is the store's state, not the caller's fault,
-                // and the signer could not verify anything against it.
+                // Every argument was validated above, so this is the stored metadata. Generate and
+                // import store only the canonical public key they derived and checked, so this
+                // guards the store's own state: it is not the caller's fault, and the signer could
+                // not verify anything against it.
                 throw new KeyStoreException(
                     KeyStoreError.Unavailable,
                     $"The key stored under alias '{alias}' has public metadata a signer cannot verify against.", ex);
@@ -925,254 +921,6 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 callerSuppliedKeyMaterial: true);
 
             return Task.FromResult(CheckedResult(z, ExpectedSharedSecretLength(spec), "shared secret"));
-        }
-    }
-
-    // ---------------------------------------------------------------- IKeyStore (legacy surface)
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Scoped to <see cref="NamespaceId"/> like every other member, and it still mints a
-    /// <see cref="KeyInstanceId"/> so the returned info carries one. It is <b>not</b> idempotent
-    /// — the legacy signature has nowhere to put an operation id — so use
-    /// <see cref="GenerateAsync(KeyGenerateRequest, CancellationToken)"/> where a retry is
-    /// possible.
-    /// </remarks>
-    public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        RequireDefinedKeyType(keyType, nameof(keyType));
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        // Scope entered before the generator runs, matching the request-based path — a
-        // reentrant key generator is refused on both.
-        using var operation = OperationScope.Enter();
-        var keyPair = _keyGenerator.Generate(keyType);
-
-        // The freshly generated pair has not escaped, so it is this method's to wipe until the
-        // backend stores it. Every failure before insertion destroys it rather than orphan it:
-        // a duplicate alias, and a store or backend disposed while the call waited for the lock.
-        var stored = false;
-        try
-        {
-            lock (_backend.Gate)
-            {
-                ThrowIfDisposed();
-                if (_backend.Keys.ContainsKey(KeyKey(alias)))
-                    throw new InvalidOperationException($"Key alias '{alias}' already exists.");
-
-                var instanceId = NewInstanceId();
-                var info = NewInfo(alias, keyPair, instanceId);
-                _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-                stored = true;
-                return Task.FromResult(info);
-            }
-        }
-        finally
-        {
-            if (!stored)
-                keyPair?.Dispose();
-        }
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// The store owns the key pair from this point on: it is zeroized on delete or dispose. For
-    /// a transfer that also revokes the caller's own access to the secret, use
-    /// <see cref="ImportAsync(KeyImportRequest, CancellationToken)"/> with a
-    /// <see cref="TransferableKeyMaterial"/>.
-    /// </remarks>
-    public Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ArgumentNullException.ThrowIfNull(keyPair);
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (_backend.Keys.ContainsKey(KeyKey(alias)))
-                throw new InvalidOperationException($"Key alias '{alias}' already exists.");
-
-            var instanceId = NewInstanceId();
-            var info = NewInfo(alias, keyPair, instanceId);
-            _backend.Keys[KeyKey(alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
-            return Task.FromResult(info);
-        }
-    }
-
-    /// <inheritdoc />
-    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            return Task.FromResult(_backend.Keys.TryGetValue(KeyKey(alias), out var entry) ? entry.Info : null);
-        }
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Signs with the algorithm bound to the key type and, for the NIST curves, the DER default
-    /// — unchanged from <see cref="InMemoryKeyStore"/>, which also means <b>no return-path
-    /// identity check</b>: this overload does not verify the produced signature against the
-    /// advertised public key, and it carries no <see cref="KeyInstanceId"/> guard. Use
-    /// <see cref="SignAsync(KeySignRequest, CancellationToken)"/> to choose the encoding and get
-    /// both integrity checks.
-    /// </remarks>
-    public Task<byte[]> SignAsync(string alias, ReadOnlyMemory<byte> data, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
-                throw new KeyNotFoundException($"Key alias '{alias}' not found.");
-
-            var signature = entry.KeyPair.WithProviderKey(KeyStoreOperation.Sign,
-                privateKey => _cryptoProvider.Sign(entry.KeyPair.KeyType, privateKey, data.Span));
-            return Task.FromResult(signature);
-        }
-    }
-
-    /// <inheritdoc />
-    public Task<RecoverableSignature> SignDigestAsync(string alias, ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (digest32.Length != 32)
-            throw new ArgumentException($"Digest must be 32 bytes, got {digest32.Length}.", nameof(digest32));
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
-                throw new KeyNotFoundException($"Key alias '{alias}' not found.");
-            if (entry.KeyPair.KeyType != KeyType.Secp256k1)
-                throw new NotSupportedException(
-                    $"Recoverable digest signing requires a secp256k1 key; alias '{alias}' holds {entry.KeyPair.KeyType}.");
-
-            var (signature, recoveryId) = entry.KeyPair.WithPrivateKey(
-                privateKey => Secp256k1Recoverable.Sign(privateKey, digest32.Span));
-            return Task.FromResult(new RecoverableSignature(signature, recoveryId));
-        }
-    }
-
-    /// <inheritdoc />
-    public Task<ISigner> CreateSignerAsync(string alias, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
-                throw new KeyNotFoundException($"Key alias '{alias}' not found.");
-
-            ISigner signer = new KeyStoreSigner(this, alias, entry.Info.KeyType, entry.Info.PublicKey);
-            return Task.FromResult(signer);
-        }
-    }
-
-    /// <inheritdoc />
-    public Task<byte[]> DeriveSharedSecretAsync(string alias, ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
-                throw new KeyNotFoundException($"Key alias '{alias}' not found.");
-
-            byte[] z;
-            try
-            {
-                z = entry.KeyPair.WithProviderKey(KeyStoreOperation.KeyAgreement,
-                    privateKey => _cryptoProvider.DeriveSharedSecret(entry.KeyPair.KeyType, privateKey, peerPublicKey.Span));
-            }
-            catch (ArgumentException ex) when (ex.ParamName == "publicKey")
-            {
-                // Re-surface the provider's parameter-named failure under THIS method's
-                // parameter, exactly as InMemoryKeyStore does.
-                throw new ArgumentException(
-                    "The peer public key is invalid for the stored key's algorithm.", nameof(peerPublicKey), ex);
-            }
-            catch (CryptographicException ex)
-            {
-                // An off-curve, low-order, or otherwise unusable peer point reaches the backend
-                // as a CryptographicException. NFR-3 forbids that type doubling as the catch-all
-                // for malformed input, and this is new surface, so it does not inherit the
-                // older store's leak. (Verbatim migration covers valid-input behavior; on
-                // invalid input the NFR wins.)
-                throw new ArgumentException(
-                    "The peer public key is invalid for the stored key's algorithm.", nameof(peerPublicKey), ex);
-            }
-
-            return Task.FromResult(z);
-        }
-    }
-
-    /// <inheritdoc />
-    /// <remarks>Lists only the aliases in this instance's <see cref="NamespaceId"/>.</remarks>
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            IReadOnlyList<string> aliases = _backend.Keys.Keys
-                .Where(key => string.Equals(key.Namespace, _namespaceId.Value, StringComparison.Ordinal))
-                .Select(key => key.Alias)
-                .ToList();
-            return Task.FromResult(aliases);
-        }
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Destroys whatever instance the alias currently holds. Not idempotent, and it cannot
-    /// express "delete only if this is still the key I mean" — use
-    /// <see cref="DeleteAsync(KeyDeleteRequest, CancellationToken)"/> for either.
-    /// </remarks>
-    public Task<bool> DeleteAsync(string alias, CancellationToken ct = default)
-    {
-        KeyStoreIdentifier.RequireAlias(alias, MaxAliasBytes, nameof(alias), "alias");
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ThrowIfDisposedOrCancelled(ct);
-
-        using var operation = OperationScope.Enter();
-        lock (_backend.Gate)
-        {
-            ThrowIfDisposedOrCancelled(ct);
-            if (!_backend.Keys.Remove(KeyKey(alias), out var entry))
-                return Task.FromResult(false);
-
-            entry.KeyPair.Dispose(); // delete destroys the key material, not just the entry
-            return Task.FromResult(true);
         }
     }
 
@@ -1402,12 +1150,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <see cref="TransferableKeyMaterial.Consume{T}"/>; the caller, <see cref="ConsumeAndDerive"/>,
     /// keeps it under its own cleanup until that call has returned.
     /// </para>
-    /// <para> The request paths never store the generator's
-    /// instance, so disposing it cannot wipe a key they stored. The legacy
-    /// <see cref="GenerateAsync(string, KeyType, CancellationToken)"/> and
-    /// <see cref="ImportAsync(string, KeyPair, CancellationToken)"/> still store the pair they are
-    /// given, so a pair one of them stored can be wiped if a generator later returns that same
-    /// instance here (issue #118 removes the legacy surface). An instance returned again after this
+    /// <para> The store never stores the generator's
+    /// instance, so disposing it cannot wipe a key the store holds. An instance returned again after this
     /// disposed it cannot be borrowed. Neither can a pair the generator disposed before the copy.
     /// The <see cref="ObjectDisposedException"/> reaches the caller's classification like any other
     /// validation failure. Request calls on one backend run the generator under its lock, so a
@@ -1603,8 +1347,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         if (!_backend.Keys.TryGetValue(KeyKey(alias), out var entry))
             throw new KeyNotFoundException($"Key alias '{alias}' not found.");
 
-        // The instance check is what generalizes the KeyStoreSigner alias-rebinding defense to
-        // the whole surface: an alias that was deleted and re-created holds a different key, and
+        // The instance check is what generalizes the recoverable path's alias-rebinding defense
+        // (FR-12b) to the whole surface: an alias that was deleted and re-created holds a different key, and
         // a stale reference must fail rather than silently speak for it.
         if (entry.InstanceId != instanceId)
             throw new KeyNotFoundException(
@@ -1721,8 +1465,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <remarks>
     /// Length is not identity. A provider is an arbitrary injected implementation, and a
     /// length-only check accepts a signature made under a completely different key — the exact
-    /// failure <see cref="KeyStoreSigner"/> already defends against on the recoverable path,
-    /// where a signature happens to encode its own signer. Verification runs through a private
+    /// failure the recoverable path defends against by recovery, where a signature happens to
+    /// encode its own signer. Verification runs through a private
     /// <see cref="DefaultCryptoProvider"/> rather than the injected one, so a provider cannot
     /// both forge the signature and bless it.
     /// </remarks>

@@ -206,27 +206,25 @@ public class ReviewRegressionTests
         Provider.Verify(keyType, pk, data, sig, EcdsaSignatureFormat.IeeeP1363).Should().BeFalse();
     }
 
-    // ── InMemoryKeyStore public methods formerly threw NRE / accepted null on bad arguments ──
-
-    [Fact]
-    public async Task InMemoryKeyStore_NullKeyPair_ThrowsArgumentNullException()
-    {
-        var store = new InMemoryKeyStore(KeyGen, Provider);
-        await ((Func<Task>)(() => store.ImportAsync("alias", null!)))
-            .Should().ThrowAsync<ArgumentNullException>().WithParameterName("keyPair");
-    }
+    // ── Key-store public methods formerly threw NRE / accepted null on bad arguments ──
+    // Found on the alias-only InMemoryKeyStore members, which 2.0.0 removed (issue #118). The
+    // request-based members that replaced them carry the alias inside the request, so the fault
+    // names the request; the alias-only query names the alias.
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    public async Task InMemoryKeyStore_NullOrEmptyAlias_ThrowsArgumentException(string? alias)
+    public async Task CapableKeyStore_NullOrEmptyAlias_ThrowsArgumentException(string? alias)
     {
-        var store = new InMemoryKeyStore(KeyGen, Provider);
-        await ((Func<Task>)(() => store.GenerateAsync(alias!, KeyType.Ed25519)))
-            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
-        await ((Func<Task>)(() => store.SignAsync(alias!, new byte[] { 1 })))
-            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
-        await ((Func<Task>)(() => store.DeleteAsync(alias!)))
+        using var store = new CapableInMemoryKeyStore(KeyGen, Provider);
+        var instanceId = new KeyInstanceId("instance-1");
+        await ((Func<Task>)(() => store.GenerateAsync(new KeyGenerateRequest(new KeyOperationId("op-1"), alias!, KeyType.Ed25519))))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        await ((Func<Task>)(() => store.SignAsync(new KeySignRequest(alias!, instanceId, KeyStoreAlgorithms.Ed25519, new byte[] { 1 }))))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        await ((Func<Task>)(() => store.DeleteAsync(new KeyDeleteRequest(new KeyOperationId("op-2"), alias!, instanceId))))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        await ((Func<Task>)(() => store.GetInfoAsync(alias!)))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
     }
 
@@ -317,7 +315,10 @@ public class ReviewRegressionTests
     [Fact]
     public void StoredKeyInfo_PublicKey_IsDefensivelyCopied()
     {
-        var info = new StoredKeyInfo { Alias = "a", KeyType = KeyType.Ed25519, PublicKey = new byte[32] };
+        var info = new StoredKeyInfo
+        {
+            Alias = "a", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = new KeyInstanceId("i"),
+        };
         var multibaseBefore = info.MultibasePublicKey;
 
         info.PublicKey[0] = 0xFF;
@@ -332,7 +333,10 @@ public class ReviewRegressionTests
             .Should().Throw<ArgumentNullException>();
         ((Action)(() => _ = new PublicKeyReference { KeyType = KeyType.Ed25519, PublicKey = null! }))
             .Should().Throw<ArgumentNullException>();
-        ((Action)(() => _ = new StoredKeyInfo { Alias = "a", KeyType = KeyType.Ed25519, PublicKey = null! }))
+        ((Action)(() => _ = new StoredKeyInfo
+            {
+                Alias = "a", KeyType = KeyType.Ed25519, PublicKey = null!, InstanceId = new KeyInstanceId("i"),
+            }))
             .Should().Throw<ArgumentNullException>();
     }
 
@@ -341,15 +345,16 @@ public class ReviewRegressionTests
     [Fact]
     public void StoredKeyInfo_ValueIdenticalInstances_AreEqual()
     {
-        var a = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [1, 2, 3] };
-        var b = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [1, 2, 3] };
+        var id = new KeyInstanceId("i");
+        var a = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [1, 2, 3], InstanceId = id };
+        var b = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [1, 2, 3], InstanceId = id };
 
         a.Should().Be(b);
         a.GetHashCode().Should().Be(b.GetHashCode());
         new HashSet<StoredKeyInfo> { a, b }.Should().HaveCount(1, "value-identical infos must dedup");
 
-        var differentKey = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [9, 2, 3] };
-        var differentAlias = new StoredKeyInfo { Alias = "x", KeyType = KeyType.P256, PublicKey = [1, 2, 3] };
+        var differentKey = new StoredKeyInfo { Alias = "k", KeyType = KeyType.P256, PublicKey = [9, 2, 3], InstanceId = id };
+        var differentAlias = new StoredKeyInfo { Alias = "x", KeyType = KeyType.P256, PublicKey = [1, 2, 3], InstanceId = id };
         a.Should().NotBe(differentKey);
         a.Should().NotBe(differentAlias);
     }

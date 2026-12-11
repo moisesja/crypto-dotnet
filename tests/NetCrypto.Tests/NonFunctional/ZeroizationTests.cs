@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using FluentAssertions;
 using NBitcoin.Secp256k1;
+using NetCrypto.Tests.KeyStore;
 
 namespace NetCrypto.Tests.NonFunctional;
 
@@ -9,7 +10,8 @@ namespace NetCrypto.Tests.NonFunctional;
 /// Issue #17 (FR-18) — deterministic on-disposal zeroization of asymmetric key material.
 /// Covers the acceptance criteria: disposing a <see cref="KeyPair"/> zeroizes its backing store
 /// and makes key-material access throw; the borrow API lends the secret without cloning;
-/// <see cref="InMemoryKeyStore.DeleteAsync"/> destroys (not merely unlists) the evicted key;
+/// <see cref="CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest, CancellationToken)"/> destroys
+/// (not merely unlists) the evicted key, and disposing a store that owns its backend destroys every key it holds;
 /// <see cref="KeyPairSigner"/> ownership semantics; non-disposing callers are unaffected.
 /// </summary>
 public class ZeroizationTests
@@ -365,77 +367,123 @@ public class ZeroizationTests
         KeyGenerator.Invoking(g => g.DeriveX25519FromEd25519(ed)).Should().Throw<ObjectDisposedException>();
     }
 
-    // --- InMemoryKeyStore ---
+    // --- CapableInMemoryKeyStore ---
 
-    [Fact]
-    public async Task InMemoryKeyStore_Delete_DestroysTheEvictedKey()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestDelete_DestroysTheEvictedKey(bool imported)
     {
-        using var store = new InMemoryKeyStore(KeyGenerator, CryptoProvider);
-        var imported = KeyGenerator.Generate(KeyType.Ed25519);
-        var backing = BackingPrivateKey(imported);
-        await store.ImportAsync("alias", imported);
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(backend, new KeyStoreNamespaceId("ns"), KeyGenerator, CryptoProvider);
+        using var source = KeyGenerator.Generate(KeyType.Ed25519);
+        var (alias, instanceId) = imported
+            ? await store.ImportPairAsync("alias", source)
+            : await store.SeedAsync("alias", KeyType.Ed25519);
+        var stored = backend.Keys[("ns", alias)].KeyPair;
+        var backing = BackingPrivateKey(stored);
+        backing.Should().Contain(b => b != 0, "a real private key cannot be all zeros");
 
-        (await store.DeleteAsync("alias")).Should().BeTrue();
+        var result = await store.DeleteAsync(
+            new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), alias, instanceId));
 
+        result.Deleted.Should().BeTrue();
         backing.Should().OnlyContain(b => b == 0, "DeleteAsync must zeroize, not merely unlist, the key");
-        imported.Invoking(p => p.PrivateKey).Should().Throw<ObjectDisposedException>();
+        stored.Invoking(p => p.PrivateKey).Should().Throw<ObjectDisposedException>();
+        BackingPrivateKey(source).Should().Contain(b => b != 0,
+            "the store deleted its own copy; the pair an import was made from is still the caller's");
     }
 
     [Fact]
-    public async Task InMemoryKeyStore_Dispose_DestroysAllKeys_AndFurtherOpsThrow()
+    public async Task OwningStoreDispose_DestroysAllKeys_AndFurtherOpsThrow()
     {
-        var store = new InMemoryKeyStore(KeyGenerator, CryptoProvider);
-        var imported = KeyGenerator.Generate(KeyType.Ed25519);
-        var backing = BackingPrivateKey(imported);
-        await store.ImportAsync("a", imported);
-        await store.GenerateAsync("b", KeyType.P256);
+        var copies = new List<KeyPair>();
+        // The default constructor: the store owns its backend, so disposing the store disposes it.
+        var store = new CapableInMemoryKeyStore(KeyGenerator, CryptoProvider) { OwnedCopyCreated = copies.Add };
+        using var source = KeyGenerator.Generate(KeyType.Ed25519);
+        var (_, importedId) = await store.ImportPairAsync("a", source);
+        await store.SeedAsync("b", KeyType.P256);
+        copies.Should().HaveCount(2, "the store made its own copy of the imported and of the generated key");
+        var backings = copies.Select(BackingPrivateKey).ToArray();
+        backings.Should().AllSatisfy(backing => backing.Should().Contain(b => b != 0));
 
         store.Dispose();
 
-        backing.Should().OnlyContain(b => b == 0);
-        await store.Invoking(s => s.SignAsync("a", new byte[] { 1 })).Should().ThrowAsync<ObjectDisposedException>();
-        await store.Invoking(s => s.GenerateAsync("c", KeyType.Ed25519)).Should().ThrowAsync<ObjectDisposedException>();
-        await store.Invoking(s => s.ListAsync()).Should().ThrowAsync<ObjectDisposedException>();
-        await store.Invoking(s => s.DeleteAsync("a")).Should().ThrowAsync<ObjectDisposedException>();
+        backings.Should().AllSatisfy(backing => backing.Should().OnlyContain(b => b == 0,
+            "disposing the store zeroizes every key it held"));
+        await store.Invoking(s => s.SignAsync(new KeySignRequest("a", importedId, KeyStoreAlgorithms.Ed25519, new byte[] { 1 })))
+            .Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await store.Invoking(s => s.GenerateAsync(
+                new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "c", KeyType.Ed25519)))
+            .Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await store.Invoking(s => s.ListKeysAsync()).Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await store.Invoking(s => s.DeleteAsync(
+                new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "a", importedId)))
+            .Should().ThrowExactlyAsync<ObjectDisposedException>();
         store.Invoking(s => s.Dispose()).Should().NotThrow("Dispose is idempotent");
     }
 
-    [Fact]
-    public async Task InMemoryKeyStore_DuplicateGenerate_DisposesTheOrphanPair_AndKeepsOriginal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestMutation_OfAnAliasThatExists_KeepsTheOriginalIntact(bool import)
     {
-        using var store = new InMemoryKeyStore(KeyGenerator, CryptoProvider);
-        await store.GenerateAsync("alias", KeyType.Ed25519);
+        // The request path checks the alias under the lock before it generates a key or reads
+        // import material, so a refused duplicate leaves no orphan pair to wipe and must leave
+        // the stored key exactly as it was.
+        var generator = new RecordingKeyGenerator();
+        var copies = new CopyRecorder();
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = new CapableInMemoryKeyStore(backend, new KeyStoreNamespaceId("ns"), generator, CryptoProvider)
+        {
+            OwnedCopyCreated = copies.Record,
+        };
+        var (alias, instanceId) = await store.SeedAsync("alias", KeyType.Ed25519);
+        var stored = backend.Keys[("ns", alias)].KeyPair;
+        using var other = KeyGenerator.Generate(KeyType.Ed25519);
+        using var material = TransferableKeyMaterial.FromKeyPair(other);
 
-        await store.Invoking(s => s.GenerateAsync("alias", KeyType.Ed25519))
-            .Should().ThrowAsync<InvalidOperationException>();
+        Func<Task> duplicate = import
+            ? () => store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), alias, material))
+            : () => store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), alias, KeyType.Ed25519));
+
+        await duplicate.Should().ThrowExactlyAsync<InvalidOperationException>("the alias already holds a key");
+        generator.GenerateCalls.Should().Be(1, "only the original key was generated");
+        copies.Copies.Should().ContainSingle("the refused call made no copy, so there is nothing to orphan");
+        material.IsConsumed.Should().BeFalse("a refused import leaves the material with the caller");
+        backend.Keys[("ns", alias)].KeyPair.Should().BeSameAs(stored, "the refused call replaced nothing");
 
         // The original key must still be fully usable.
         var data = "still works"u8.ToArray();
-        var signature = await store.SignAsync("alias", data);
-        var info = await store.GetInfoAsync("alias");
+        var signature = await store.SignAsync(new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Ed25519, data));
+        var info = await store.GetInfoAsync(alias, instanceId);
         CryptoProvider.Verify(info!.KeyType, info.PublicKey, data, signature).Should().BeTrue();
     }
 
     [Fact]
-    public async Task InMemoryKeyStore_SignAndDerive_DoNotDisturbTheStoredKey()
+    public async Task RequestSignAndDerive_DoNotDisturbTheStoredKey()
     {
-        using var store = new InMemoryKeyStore(KeyGenerator, CryptoProvider);
-        await store.GenerateAsync("sig", KeyType.Ed25519);
-        await store.GenerateAsync("ecdh", KeyType.X25519);
-        var peer = KeyGenerator.Generate(KeyType.X25519);
+        using var store = new CapableInMemoryKeyStore(KeyGenerator, CryptoProvider);
+        var (sigAlias, sigInstance) = await store.SeedAsync("sig", KeyType.Ed25519);
+        var (ecdhAlias, ecdhInstance) = await store.SeedAsync("ecdh", KeyType.X25519);
+        using var peer = KeyGenerator.Generate(KeyType.X25519);
 
         // Repeated borrows must keep producing valid results (the borrow must not wipe the key).
         var data = "data"u8.ToArray();
-        var info = await store.GetInfoAsync("sig");
+        var info = await store.GetInfoAsync(sigAlias, sigInstance);
         for (var i = 0; i < 3; i++)
         {
-            var signature = await store.SignAsync("sig", data);
+            var signature = await store.SignAsync(new KeySignRequest(sigAlias, sigInstance, KeyStoreAlgorithms.Ed25519, data));
             CryptoProvider.Verify(info!.KeyType, info.PublicKey, data, signature).Should().BeTrue();
         }
 
-        var z1 = await store.DeriveSharedSecretAsync("ecdh", peer.PublicKey);
-        var z2 = await store.DeriveSharedSecretAsync("ecdh", peer.PublicKey);
+        var agreement = new KeyAgreementRequest(ecdhAlias, ecdhInstance, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey);
+        var z1 = await store.DeriveSharedSecretAsync(agreement);
+        var z2 = await store.DeriveSharedSecretAsync(agreement);
         z1.Should().Equal(z2);
+        var ecdhInfo = await store.GetInfoAsync(ecdhAlias, ecdhInstance);
+        peer.WithPrivateKey(privateKey => CryptoProvider.DeriveSharedSecret(KeyType.X25519, privateKey, ecdhInfo!.PublicKey))
+            .Should().Equal(z2, "the stored key still agrees with the peer after repeated borrows");
     }
 
     // --- KeyPairSigner ownership ---

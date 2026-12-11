@@ -18,9 +18,9 @@ namespace NetCrypto;
 /// <para>
 /// <b>Validity, not identical bytes.</b> The contract is a <em>valid</em> recoverable
 /// signature: a 64-byte <c>R‖S</c> with <c>S ≤ n/2</c> and a raw recovery id 0–3 that recovers,
-/// over the given digest, to <see cref="PublicKey"/>. All three implementations in this library
-/// check that recovery before they return a signature: <see cref="KeyStoreSigner"/> and
-/// <see cref="KeyInstanceSigner"/> against their snapshot of the public key, and
+/// over the given digest, to <see cref="PublicKey"/>. Both implementations in this library
+/// check that recovery before they return a signature: <see cref="KeyInstanceSigner"/> against
+/// its snapshot of the public key, and
 /// <see cref="KeyPairSigner"/> against its <see cref="KeyPair"/>'s public half, so a pair
 /// assembled from mismatched halves gets a <see cref="System.Security.Cryptography.CryptographicException"/>.
 /// The contract does not promise the same bytes when the same digest is signed again: an
@@ -34,9 +34,8 @@ namespace NetCrypto;
 /// the same digest, since both recover to the same key, so to recognize or deduplicate an operation
 /// use your application's own request id, never the signature bytes or the recovered key. In this library <see cref="KeyPairSigner"/>
 /// is deterministic (RFC 6979 nonces, through <see cref="Secp256k1Recoverable.Sign"/>).
-/// <see cref="KeyInstanceSigner"/> and <see cref="KeyStoreSigner"/> return what their store
-/// produced, so they are deterministic exactly when the store is, as
-/// <see cref="CapableInMemoryKeyStore"/> and <see cref="InMemoryKeyStore"/> are.
+/// <see cref="KeyInstanceSigner"/> returns what its store produced, so it is deterministic
+/// exactly when the store is, as <see cref="CapableInMemoryKeyStore"/> is.
 /// </para>
 /// </remarks>
 public interface IRecoverableDigestSigner
@@ -67,7 +66,7 @@ public interface IRecoverableDigestSigner
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
     /// <exception cref="System.Security.Cryptography.CryptographicException">Among other
     /// implementation-specific causes: the implementation produced, or was handed, a signature
-    /// that is not a valid result as defined above. The library's three implementations throw it
+    /// that is not a valid result as defined above. The library's two implementations throw it
     /// rather than return such a signature.</exception>
     /// <exception cref="NotSupportedException">The backing key's type does not support
     /// recoverable ECDSA (non-secp256k1 in this library).</exception>

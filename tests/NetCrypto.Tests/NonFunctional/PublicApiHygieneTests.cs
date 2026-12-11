@@ -74,6 +74,75 @@ public class PublicApiHygieneTests
     }
 
     [Fact]
+    public void TheLegacyKeyStoreSurface_IsGoneFromTheBuiltAssembly()
+    {
+        // Issue #118 (2.0.0): IKeyStore, InMemoryKeyStore and KeyStoreSigner were removed, with the
+        // alias-only members of CapableInMemoryKeyStore; GetInfoAsync(alias) moved onto
+        // ICapableKeyStore. Checked against the compiled assembly, by name, so a type or member
+        // that came back under the same name fails here whatever it looks like.
+        var assembly = typeof(KeyType).Assembly;
+        string[] removedTypes = ["IKeyStore", "InMemoryKeyStore", "KeyStoreSigner"];
+
+        assembly.GetTypes().Select(t => t.Name).Should().NotContain(removedTypes,
+            "the removed types must not survive, public or internal");
+
+        typeof(ICapableKeyStore).GetInterfaces().Should().Equal(
+            [typeof(IKeyStoreCapabilityProvider)],
+            "ICapableKeyStore extends nothing but the capability provider");
+
+        var aliasOnly = typeof(ICapableKeyStore).GetMethod(
+            nameof(ICapableKeyStore.GetInfoAsync), [typeof(string), typeof(CancellationToken)]);
+        aliasOnly.Should().NotBeNull("the alias-only lookup moved onto the interface");
+        aliasOnly!.ReturnType.Should().Be(typeof(Task<StoredKeyInfo?>));
+
+        var storeMethods = typeof(CapableInMemoryKeyStore).GetMethods(DeclaredPublic);
+        storeMethods.Select(m => m.Name).Should().NotContain("ListAsync");
+
+        // Every remaining operation that addresses a key takes a request record or an instance
+        // id; the only member that takes a bare alias and nothing else is the moved lookup.
+        string[] requestShaped =
+            ["GenerateAsync", "ImportAsync", "DeleteAsync", "SignAsync", "SignDigestAsync", "SignBbsAsync", "DeriveSharedSecretAsync"];
+        foreach (var method in storeMethods.Where(m => requestShaped.Contains(m.Name)))
+        {
+            method.GetParameters()[0].ParameterType.Name.Should().EndWith("Request",
+                $"{method.Name} survives only in its request-based form");
+        }
+        storeMethods.Where(m => m.Name == "CreateSignerAsync").Should().ContainSingle()
+            .Which.GetParameters().Select(p => p.ParameterType).Should().Equal(
+                typeof(string), typeof(KeyInstanceId), typeof(KeyStoreAlgorithmId), typeof(CancellationToken));
+        storeMethods.Where(m => m.Name == "GetInfoAsync").Should().HaveCount(2);
+
+        // No signature anywhere in the exported surface still mentions a removed type by name.
+        var mentions = new List<string>();
+        foreach (var type in assembly.GetExportedTypes())
+        {
+            foreach (var method in type.GetMethods(DeclaredPublic))
+            {
+                foreach (var t in method.GetParameters().Select(p => p.ParameterType).Append(method.ReturnType))
+                    if (removedTypes.Contains(t.Name))
+                        mentions.Add($"{type.Name}.{method.Name}");
+            }
+            foreach (var ctor in type.GetConstructors(DeclaredPublic))
+                foreach (var p in ctor.GetParameters())
+                    if (removedTypes.Contains(p.ParameterType.Name))
+                        mentions.Add($"{type.Name}..ctor");
+        }
+        mentions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void StoredKeyInfoInstanceId_IsARequiredNonNullableId()
+    {
+        // Issue #118: with the alias-only members gone every info comes from a store that mints
+        // instance ids, so the property is no longer nullable and an initializer must set it.
+        var property = typeof(StoredKeyInfo).GetProperty(nameof(StoredKeyInfo.InstanceId))!;
+
+        property.PropertyType.Should().Be(typeof(KeyInstanceId));
+        property.IsDefined(typeof(System.Runtime.CompilerServices.RequiredMemberAttribute), inherit: false)
+            .Should().BeTrue("an object initializer that omits the instance id must not compile");
+    }
+
+    [Fact]
     public void BackendAssemblies_AreActuallyReferenced_SoTheBlocklistIsMeaningful()
     {
         // Canary: if the backend packages were ever renamed, the prefix blocklist above would

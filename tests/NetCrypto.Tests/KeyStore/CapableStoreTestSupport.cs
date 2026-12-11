@@ -104,8 +104,72 @@ internal static class CapableStoreTestSupport
         this CapableInMemoryKeyStore store, string alias, KeyType keyType)
     {
         var result = await store.GenerateAsync(new KeyGenerateRequest(NewOperationId(), alias, keyType));
-        return (alias, result.InstanceId);
+        return (alias, result.Info.InstanceId);
     }
+
+    /// <summary>
+    /// Imports <paramref name="pair"/> through the request path
+    /// (<see cref="TransferableKeyMaterial.FromKeyPair"/>), the replacement for the removed
+    /// alias-only <c>ImportAsync(alias, KeyPair)</c>. The store copies the material, so the
+    /// caller still owns <paramref name="pair"/>.
+    /// </summary>
+    internal static async Task<(string Alias, KeyInstanceId InstanceId)> ImportPairAsync(
+        this ICapableKeyStore store, string alias, KeyPair pair, CancellationToken ct = default)
+    {
+        using var material = TransferableKeyMaterial.FromKeyPair(pair);
+        var result = await store.ImportAsync(new KeyImportRequest(NewOperationId(), alias, material), ct);
+        return (alias, result.Info.InstanceId);
+    }
+
+    /// <summary>
+    /// Deletes whatever instance <paramref name="alias"/> currently holds, through the request
+    /// path: the replacement for the removed alias-only <c>DeleteAsync(alias)</c>. Returns
+    /// <c>false</c> when the alias holds no key.
+    /// </summary>
+    internal static async Task<bool> DeleteAliasAsync(this ICapableKeyStore store, string alias, CancellationToken ct = default)
+    {
+        var info = await store.GetInfoAsync(alias, ct);
+        if (info is null)
+            return false;
+        var result = await store.DeleteAsync(new KeyDeleteRequest(NewOperationId(), alias, info.InstanceId), ct);
+        return result.Deleted;
+    }
+
+    /// <summary>The aliases <see cref="ICapableKeyStore.ListKeysAsync"/> reports, in its order.</summary>
+    internal static async Task<IReadOnlyList<string>> ListAliasesAsync(this ICapableKeyStore store, CancellationToken ct = default)
+        => (await store.ListKeysAsync(ct)).Select(info => info.Alias).ToArray();
+
+    /// <summary>
+    /// Plants <paramref name="pair"/> in <paramref name="backend"/> under
+    /// <paramref name="alias"/> in namespace <paramref name="ns"/> <b>without any of the
+    /// store's checks</b>, and returns the instance id it was given. The store takes ownership:
+    /// deleting the alias or disposing the backend wipes the pair.
+    /// </summary>
+    /// <remarks>
+    /// Test seam only. Before 2.0.0 the alias-only <c>ImportAsync(alias, KeyPair)</c> stored a
+    /// pair as given, which is how tests reached the store's defenses against its own malformed
+    /// state (mismatched halves, wrong-length keys). That member is gone (issue #118) and every
+    /// public path now validates, so those defenses are reached by writing the backend directly.
+    /// <paramref name="publicKeyOverride"/> replaces the advertised public key in the stored info.
+    /// </remarks>
+    internal static KeyInstanceId PlantUnchecked(
+        InMemoryKeyStoreBackend backend, string ns, string alias, KeyPair pair, byte[]? publicKeyOverride = null)
+    {
+        var instanceId = new KeyInstanceId(Guid.NewGuid().ToString("N"));
+        var info = new StoredKeyInfo
+        {
+            Alias = alias,
+            KeyType = pair.KeyType,
+            PublicKey = publicKeyOverride ?? pair.PublicKey,
+            InstanceId = instanceId,
+        };
+        lock (backend.Gate)
+            backend.Keys[(ns, alias)] = new InMemoryKeyStoreBackend.StoredEntry(pair, info, instanceId);
+        return instanceId;
+    }
+
+    /// <summary>The namespace a store created without an explicit one operates in.</summary>
+    internal const string DefaultNamespace = CapableInMemoryKeyStore.DefaultNamespaceValue;
 
     /// <summary>
     /// Asserts that <paramref name="pair"/> was disposed, and so wiped: a disposed

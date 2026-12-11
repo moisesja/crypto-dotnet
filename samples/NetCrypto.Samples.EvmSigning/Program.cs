@@ -146,18 +146,33 @@ RecoverableSignature viaKeyPair = await keyPairSigner.SignDigestAsync(digest);
 Check(viaKeyPair.Signature64.AsSpan().SequenceEqual(signature) && viaKeyPair.RecoveryId == recoveryId,
     "KeyPairSigner.SignDigestAsync matches the primitive (RFC 6979 determinism)");
 
-// Any IKeyStore can opt in (InMemoryKeyStore does; the interface default throws
-// NotSupportedException, so stores that predate the member keep compiling). The
-// signer from CreateSignerAsync pattern-matches to the new interface — this is
-// how a wallet flow accepts "any secp256k1 signer, extractable or not".
-using var store = new InMemoryKeyStore(keyGen, crypto);
-await store.ImportAsync("evm-key", keyGen.FromPrivateKey(KeyType.Secp256k1, privateKey));
-var storeSigner = await store.CreateSignerAsync("evm-key");
+// A key store holds the key by reference. Import hands the scalar over once
+// (TransferableKeyMaterial is unreadable afterwards); every later call names
+// the alias AND the KeyInstanceId the store minted, so a key re-created under
+// the same alias is never signed with by mistake.
+using var store = new CapableInMemoryKeyStore(keyGen, crypto);
+using (var toImport = keyGen.FromPrivateKey(KeyType.Secp256k1, privateKey))
+{
+    using var material = TransferableKeyMaterial.FromKeyPair(toImport);
+    await store.ImportAsync(new KeyImportRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), "evm-key", material));
+}
+var evmKey = (await store.GetInfoAsync("evm-key"))!; // alias → current instance id
+
+// The store's own request path: a KeySignDigestRequest signs the digest as-is
+// and returns the same raw RecoverableSignature — no keccak, no v.
+var viaRequest = await store.SignDigestAsync(new KeySignDigestRequest("evm-key", evmKey.InstanceId, digest));
+Check(viaRequest.Signature64.AsSpan().SequenceEqual(signature) && viaRequest.RecoveryId == recoveryId,
+    "SignDigestAsync(KeySignDigestRequest) matches — the private key never left the store");
+
+// The signer from CreateSignerAsync pattern-matches to IRecoverableDigestSigner
+// — this is how a wallet flow accepts "any secp256k1 signer, extractable or
+// not". The es256k algorithm id is what its ordinary SignAsync would use.
+var storeSigner = await store.CreateSignerAsync("evm-key", evmKey.InstanceId, KeyStoreAlgorithms.Es256K);
 Check(storeSigner is IRecoverableDigestSigner, "the store's signer supports recoverable digest signing");
 var viaStore = await ((IRecoverableDigestSigner)storeSigner).SignDigestAsync(digest);
 Console.WriteLine($"  Store-held key signed the digest; recid {viaStore.RecoveryId} (raw, as always)");
 Check(viaStore.Signature64.AsSpan().SequenceEqual(signature),
-    "key-store signature matches — the private key never left the store");
+    "store-backed signer matches the primitive byte for byte");
 Console.WriteLine();
 
 Console.WriteLine("Done! All EVM signing examples completed successfully.");

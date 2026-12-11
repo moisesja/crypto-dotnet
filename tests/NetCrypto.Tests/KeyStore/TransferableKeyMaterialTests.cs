@@ -342,7 +342,7 @@ public class TransferableKeyMaterialTests
 
         var data = "payload"u8.ToArray();
         var signature = await store.SignAsync(
-            new KeySignRequest("k", imported.InstanceId, KeyStoreAlgorithms.Es256P1363, data));
+            new KeySignRequest("k", imported.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, data));
 
         CapableStoreTestSupport.CryptoProvider
             .Verify(KeyType.P256, publicKey, data, signature, EcdsaSignatureFormat.IeeeP1363)
@@ -408,7 +408,7 @@ public class TransferableKeyMaterialTests
         var replay = await store.ImportAsync(new KeyImportRequest(operationId, "k", retryMaterial));
 
         replay.Replayed.Should().BeTrue();
-        replay.InstanceId.Should().Be(original.InstanceId);
+        replay.Info.InstanceId.Should().Be(original.Info.InstanceId);
         retryMaterial.ReadCount.Should().Be(0, "private material is never re-read on a replay");
         retryMaterial.IsConsumed.Should().BeTrue("but it is not left lying around either");
         backing.Should().OnlyContain(b => b == 0);
@@ -425,7 +425,7 @@ public class TransferableKeyMaterialTests
         var act = () => store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material));
 
         await act.Should().ThrowAsync<ObjectDisposedException>();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]

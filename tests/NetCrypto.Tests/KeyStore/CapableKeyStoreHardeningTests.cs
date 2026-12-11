@@ -79,11 +79,14 @@ public class CapableKeyStoreHardeningTests
         var provider = new HostileBbsProvider();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", bbs: provider);
         using var valid = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
-        var info = await store.ImportAsync("issuer", new KeyPair
+        // Every public import validates the private key, so the wrong-length key the store must
+        // still defend against is planted in the backend (issue #118 removed the alias-only
+        // import that stored a pair as given).
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(backend, "ns", "issuer", new KeyPair
         {
             KeyType = valid.KeyType, PublicKey = valid.PublicKey, PrivateKey = new byte[length],
         });
-        var request = new KeyBbsSignRequest(info.Alias, info.InstanceId!.Value,
+        var request = new KeyBbsSignRequest("issuer", instanceId,
             KeyStoreAlgorithms.BbsBls12381Sha256, [], ReadOnlyMemory<byte>.Empty);
 
         var act = () => store.SignBbsAsync(request);
@@ -106,18 +109,24 @@ public class CapableKeyStoreHardeningTests
         actual.Message.Should().Be(message);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MalformedEd25519Pair_LegacyAgreementRejectsKeyType(bool capable)
+    [Fact]
+    public async Task MalformedEd25519Pair_AgreementIsRefusedOnTheKeyType_BeforeTheKeyIsRead()
     {
+        // The key type decides first: a signing-only key asked for ECDH is Unsupported, however
+        // malformed its stored material, and the provider is never reached. The malformed pair is
+        // planted because every public import now validates it.
+        var crypto = new HostileCryptoProvider();
         using var backend = new InMemoryKeyStoreBackend();
-        using var legacy = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
-        using var capableStore = CapableStoreTestSupport.NewStore(backend, "ns");
-        IKeyStore store = capable ? capableStore : legacy;
-        await store.ImportAsync("k", new KeyPair { KeyType = KeyType.Ed25519, PrivateKey = [1], PublicKey = [2] });
-        var agree = () => store.DeriveSharedSecretAsync("k", Payload);
-        (await agree.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("keyType");
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(
+            backend, "ns", "k", new KeyPair { KeyType = KeyType.Ed25519, PrivateKey = [1], PublicKey = [2] });
+
+        var agree = () => store.DeriveSharedSecretAsync(
+            new KeyAgreementRequest("k", instanceId, KeyStoreAlgorithms.EcdhX25519, new byte[32]));
+
+        var thrown = (await agree.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unsupported);
+        crypto.AgreeCalls.Should().Be(0);
     }
 
     [Fact]
@@ -132,28 +141,28 @@ public class CapableKeyStoreHardeningTests
         using var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false);
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", provider);
-        var info = await store.ImportAsync("k", pair);
+        // Every public import refuses a 64-byte Ed25519 private key, so the store's own defense
+        // is reached by planting the pair (the backend owns and wipes this second instance).
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(backend, "ns", "k", new KeyPair
+        {
+            KeyType = KeyType.Ed25519, PublicKey = generated.PublicKey, PrivateKey = new byte[64],
+        });
 
         var direct = () => signer.SignAsync(Payload);
-        var byRequest = () => store.SignAsync(new KeySignRequest("k", info.InstanceId!.Value,
+        var byRequest = () => store.SignAsync(new KeySignRequest("k", instanceId,
             KeyStoreAlgorithms.Ed25519, Payload));
 
         (await direct.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("privateKey");
         var thrown = (await byRequest.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("privateKey");
-
-        var legacy = () => store.SignAsync("k", Payload);
-        await legacy.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
         provider.SignCalls.Should().Be(0);
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task InjectedCryptoProvider_ReceivesIndependentKey(bool sign, bool useRequest)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InjectedCryptoProvider_ReceivesIndependentKey(bool sign)
     {
         using var backend = new InMemoryKeyStoreBackend();
         var provider = new HostileCryptoProvider();
@@ -166,18 +175,13 @@ public class CapableKeyStoreHardeningTests
         bool? overlaps = null;
         provider.ObserveKey = key => overlaps = key.Overlaps(stored);
 
-        if (sign && useRequest)
+        if (sign)
             await store.SignAsync(new KeySignRequest(alias, id, KeyStoreAlgorithms.Ed25519, Payload));
-        else if (sign)
-            await store.SignAsync(alias, Payload);
         else
         {
             using var peer = CapableStoreTestSupport.KeyGenerator.Generate(type);
-            if (useRequest)
-                await store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, id,
-                    KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
-            else
-                await store.DeriveSharedSecretAsync(alias, peer.PublicKey);
+            await store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, id,
+                KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
         }
 
         overlaps.Should().BeFalse();
@@ -188,28 +192,32 @@ public class CapableKeyStoreHardeningTests
     [InlineData("store signer")]
     [InlineData("store agreement")]
     [InlineData("pair signer")]
-    public async Task SimpleProviderPaths_ReceiveIndependentKeys(string path)
+    public async Task EcdsaAndPairSignerProviderPaths_ReceiveIndependentKeys(string path)
     {
         using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384);
         var field = typeof(KeyPair).GetField("_privateKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        var stored = (byte[])field.GetValue(pair)!;
+        using var backend = new InMemoryKeyStoreBackend();
+        var provider = new HostileCryptoProvider();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", provider);
+        var (alias, id) = await store.ImportPairAsync("k", pair);
+        // The store copies imported material, so a store path must not lend out the backend's
+        // array; the pair signer must not lend out the caller's.
+        var stored = (byte[])field.GetValue(path == "pair signer" ? pair : backend.Keys[("ns", alias)].KeyPair)!;
         bool? overlaps = null;
-        var provider = new HostileCryptoProvider { ObserveKey = key => overlaps = key.Overlaps(stored) };
-        using var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, provider);
-        await store.ImportAsync("k", pair);
+        provider.ObserveKey = key => overlaps = key.Overlaps(stored);
 
         switch (path)
         {
             case "store sign":
-                await store.SignAsync("k", Payload);
+                await store.SignAsync(new KeySignRequest(alias, id, KeyStoreAlgorithms.Es384Der, Payload));
                 break;
             case "store signer":
-                var aliasSigner = await store.CreateSignerAsync("k");
-                await aliasSigner.SignAsync(Payload);
+                var instanceSigner = await store.CreateSignerAsync(alias, id, KeyStoreAlgorithms.Es384Der);
+                await instanceSigner.SignAsync(Payload);
                 break;
             case "store agreement":
                 using (var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P384))
-                    await store.DeriveSharedSecretAsync("k", peer.PublicKey);
+                    await store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, id, KeyStoreAlgorithms.EcdhP384, peer.PublicKey));
                 break;
             case "pair signer":
                 using (var signer = new KeyPairSigner(pair, provider, ownsKeyPair: false))
@@ -367,7 +375,7 @@ public class CapableKeyStoreHardeningTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<DllNotFoundException>();
-        (await store.ListAsync()).Should().BeEmpty("a failed ingestion must not commit a key");
+        (await store.ListKeysAsync()).Should().BeEmpty("a failed ingestion must not commit a key");
         material.IsConsumed.Should().BeTrue("the store saw the secret, so the transfer is spent");
     }
 
@@ -394,7 +402,7 @@ public class CapableKeyStoreHardeningTests
             var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
             thrown.Error.Should().Be(KeyStoreError.Unavailable);
             thrown.InnerException.Should().BeSameAs(failure);
-            (await store.ListAsync()).Should().BeEmpty();
+            (await store.ListKeysAsync()).Should().BeEmpty();
         }
     }
 
@@ -424,7 +432,7 @@ public class CapableKeyStoreHardeningTests
             thrown.Error.Should().Be(KeyStoreError.Unavailable);
             thrown.InnerException.Should().BeSameAs(failure);
             material.IsConsumed.Should().BeTrue("the generator saw the secret before failing");
-            (await store.ListAsync()).Should().BeEmpty();
+            (await store.ListKeysAsync()).Should().BeEmpty();
         }
     }
 
@@ -444,7 +452,7 @@ public class CapableKeyStoreHardeningTests
 
         (await act.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("request");
         material.IsConsumed.Should().BeTrue();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Theory]
@@ -474,7 +482,7 @@ public class CapableKeyStoreHardeningTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeAssignableTo<Exception>();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
 
         // Issue #39: the store checks the generator's pair's type and both lengths, against the
         // algorithm table, before it allocates anything. A pair of the right shape is copied, the
@@ -556,7 +564,7 @@ public class CapableKeyStoreHardeningTests
         }
 
         material.IsConsumed.Should().BeTrue();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -577,7 +585,7 @@ public class CapableKeyStoreHardeningTests
         var thrown = (await act.Should().ThrowAsync<KeyStoreException>()).Which;
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
         CapableStoreTestSupport.ShouldBeWiped(generator.Returned!, "the store wipes the generator's instance");
         copies.Copies.Should().ContainSingle("the store made its own copy before it refused the pair");
         CapableStoreTestSupport.ShouldBeWiped(copies.Copies[0], "the store wipes the copy it rejects");
@@ -600,7 +608,7 @@ public class CapableKeyStoreHardeningTests
         thrown.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.InnerException.Should().BeOfType<InvalidOperationException>();
         material.IsConsumed.Should().BeTrue();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -734,22 +742,27 @@ public class CapableKeyStoreHardeningTests
     }
 
     [Fact]
-    public async Task AReentrantKeyGenerator_IsRefusedOnTheLegacyGeneratePathToo()
+    public async Task AReentrantKeyGenerator_IsRefused_AndReportedAsUnavailable()
     {
-        // PR #27 LGTM note 2: the legacy overload generated the key before entering the
-        // operation scope, so a reentrant generator was caught on one path but not the other.
+        // PR #27 LGTM note 2: generating before entering the operation scope let a reentrant
+        // generator through the reentrant backend lock. The generator runs inside the scope, so
+        // its call back into the store is refused, and like every generator failure it is
+        // reported as Unavailable with nothing created.
         using var backend = new InMemoryKeyStoreBackend();
         CapableInMemoryKeyStore store = null!;
         using var _ = store = new CapableInMemoryKeyStore(
             backend, new KeyStoreNamespaceId("ns"),
-            new ReentrantKeyGenerator(() => store.ListAsync().GetAwaiter().GetResult()),
+            new ReentrantKeyGenerator(() => store.ListKeysAsync().GetAwaiter().GetResult()),
             CapableStoreTestSupport.CryptoProvider);
 
-        var act = () => store.GenerateAsync("k", KeyType.Ed25519);
+        var act = () => store.GenerateAsync(
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
-            .Where(e => e.Message.Contains("re-entered"));
-        (await store.ListAsync()).Should().BeEmpty();
+        var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeOfType<InvalidOperationException>()
+            .Which.Message.Should().Contain("re-entered");
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     private sealed class BackendFailingGenerator : IKeyGenerator
@@ -1060,7 +1073,7 @@ public class CapableKeyStoreHardeningTests
             await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
         }
 
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -1081,13 +1094,13 @@ public class CapableKeyStoreHardeningTests
         using var store = CapableStoreTestSupport.NewStore();
         var operationId = CapableStoreTestSupport.NewOperationId();
 
-        await store.GenerateAsync(new KeyGenerateRequest(operationId, "�", KeyType.Ed25519));
+        var created = await store.GenerateAsync(new KeyGenerateRequest(operationId, "�", KeyType.Ed25519));
 
         // U+FFFD is a legal alias and encodes to the same bytes a lone surrogate would.
         var act = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "\ud800", KeyType.Ed25519));
 
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
-        (await store.ListAsync()).Should().ContainSingle().Which.Should().Be("�");
+        (await store.ListKeysAsync()).Should().ContainSingle().Which.Should().Be(created.Info);
     }
 
     [Fact]
@@ -1159,7 +1172,7 @@ public class CapableKeyStoreHardeningTests
         var act = () => store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "forged", forged));
 
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
-        (await store.ListAsync()).Should().BeEmpty("nothing may be committed under a mismatched identity");
+        (await store.ListKeysAsync()).Should().BeEmpty("nothing may be committed under a mismatched identity");
         forged.IsConsumed.Should().BeTrue("the store saw the secret, so the transfer is spent either way");
     }
 
@@ -1178,7 +1191,7 @@ public class CapableKeyStoreHardeningTests
         imported.Info.PublicKey.Should().Equal(publicKey);
 
         var signature = await store.SignAsync(
-            new KeySignRequest("k", imported.InstanceId, KeyStoreAlgorithms.Es256P1363, Payload));
+            new KeySignRequest("k", imported.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, Payload));
         CapableStoreTestSupport.CryptoProvider
             .Verify(KeyType.P256, publicKey, Payload, signature, EcdsaSignatureFormat.IeeeP1363)
             .Should().BeTrue();
@@ -1216,7 +1229,8 @@ public class CapableKeyStoreHardeningTests
         using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
         var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
 
-        crypto.OnSign = () => store.DeleteAsync(alias).GetAwaiter().GetResult();
+        crypto.OnSign = () => store.DeleteAsync(
+            new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), alias, instanceId)).GetAwaiter().GetResult();
 
         var act = () => store.SignAsync(new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256P1363, Payload));
 
@@ -1236,42 +1250,8 @@ public class CapableKeyStoreHardeningTests
             (await store.SignAsync(new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256P1363, Payload)))
                 .Should().HaveCount(64);
 
-        var signer = await store.CreateSignerAsync(alias);
-        (await signer.SignAsync(Payload)).Should().NotBeEmpty();
-    }
-
-    // ---------------------------------------------------------- one alias grammar per store
-
-    [Theory]
-    [InlineData("a\0b")]
-    [InlineData("a\nb")]
-    public async Task TheLegacyMembersRejectAliasesTheCapableMembersCouldNeverAddress(string alias)
-    {
-        using var store = CapableStoreTestSupport.NewStore();
-
-        var act = () => store.GenerateAsync(alias, KeyType.Ed25519);
-
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
-    }
-
-    [Fact]
-    public async Task TheLegacyMembersRejectAnOverLongAlias()
-    {
-        using var store = CapableStoreTestSupport.NewStore();
-
-        var act = () => store.GenerateAsync(new string('a', 100_000), KeyType.Ed25519);
-
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
-    }
-
-    [Fact]
-    public async Task TheLegacyGenerateNamesItsParameterForAnUndefinedKeyType()
-    {
-        using var store = CapableStoreTestSupport.NewStore();
-
-        var act = () => store.GenerateAsync("k", (KeyType)999);
-
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("keyType");
+        var signer = await store.CreateSignerAsync(alias, instanceId, KeyStoreAlgorithms.Es256P1363);
+        (await signer.SignAsync(Payload)).Should().HaveCount(64);
     }
 
     // ---------------------------------------------------------- honest parameter names
