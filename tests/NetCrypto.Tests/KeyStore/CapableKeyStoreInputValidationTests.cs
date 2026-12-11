@@ -323,14 +323,20 @@ public class CapableKeyStoreInputValidationTests
     [InlineData(KeyType.X25519, 32)]
     [InlineData(KeyType.Ed25519, 7)]
     [InlineData(KeyType.P256, 1)]
+    [InlineData(KeyType.P256, 0)]
+    [InlineData(KeyType.P256, -1)]
+    [InlineData(KeyType.Ed25519, int.MinValue)]
     public void ASignDigestCapability_ForAKeyTypeOtherThanSecp256k1_IsRefused_NamingKeyType(KeyType keyType, int maxInputBytes)
     {
-        // When the bound is wrong too, the key type is named: it is checked first.
+        // When the bound is wrong too, the key type is named: it is checked first, ahead of the
+        // positive-bound check as well (PR #125 re-review: 0 and -1 used to name MaxInputBytes).
         FluentActions.Invoking(() => new KeyStoreCapability(keyType, KeyStoreOperation.SignDigest, null, maxInputBytes))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
     [InlineData(1)]
     [InlineData(31)]
     [InlineData(33)]
@@ -353,6 +359,12 @@ public class CapableKeyStoreInputValidationTests
             .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
         FluentActions.Invoking(() => reference with { MaxInputBytes = 33 })
             .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = 0 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { MaxInputBytes = -1 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => reference with { KeyType = KeyType.P256, MaxInputBytes = 0 })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
         FluentActions.Invoking(() => reference with { KeyType = KeyType.P256, MaxInputBytes = 1 })
             .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
         (reference with { MaxInputBytes = 32 }).Should().Be(reference, "the one valid bound is accepted");

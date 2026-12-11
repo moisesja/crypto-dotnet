@@ -27,6 +27,54 @@ public class RecoverableDigestSignerTests
 
     private InMemoryKeyStore NewStore() => new(_keyGen, _crypto);
 
+    // --- PR #125 re-review: KeyPairSigner must not break the interface's recovery guarantee ---
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_MismatchedKeyPairHalves_AreRejected_NotSignedForAnotherKey()
+    {
+        // A KeyPair is caller-assembled: its public half can belong to another key. The interface
+        // promises a signature that recovers to PublicKey, so the signer refuses rather than
+        // return one that recovers to the private key's own public key.
+        using var a = _keyGen.Generate(KeyType.Secp256k1);
+        using var b = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = b.PublicKey, PrivateKey = a.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("mismatched halves"u8);
+
+        var act = () => signer.SignDigestAsync(digest);
+
+        await act.Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not belong to its private key*");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_UncompressedPublicHalfOfTheSameKey_IsAccepted_AndRecoversInThatForm()
+    {
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(key.PublicKey);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = uncompressed, PrivateKey = key.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("uncompressed public half"u8);
+
+        var (signature64, recoveryId) = await signer.SignDigestAsync(digest);
+
+        Secp256k1Recoverable.RecoverPublicKey(digest, signature64, recoveryId, compressed: false)
+            .Should().Equal(uncompressed).And.Equal(signer.PublicKey.ToArray());
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_ConsistentKeyPair_IsAccepted_AndRecoversToPublicKey()
+    {
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = key.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("consistent halves"u8);
+
+        var (signature64, recoveryId) = await signer.SignDigestAsync(digest);
+
+        Secp256k1Recoverable.RecoverPublicKey(digest, signature64, recoveryId, compressed: true)
+            .Should().Equal(signer.PublicKey.ToArray());
+    }
+
     // --- Round-trip through the in-repo oracle: recovered key == signer's public key ---
 
     [Fact]
