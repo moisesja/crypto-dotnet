@@ -102,30 +102,40 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <remarks>
     /// Deterministic: this signer signs through <see cref="Secp256k1Recoverable.Sign"/>, with
     /// RFC 6979 nonces, so the same key and digest always give the same signature and recovery id.
-    /// It reads both halves of the key pair in place, in one borrow, so no call copies the
-    /// private key or a public half of any length. A public half that is neither 33 nor 65 bytes
-    /// can never be what a secp256k1 signature recovers to, so it is refused before anything is
-    /// signed. Otherwise, before returning, it checks that the signature recovers, over its own
-    /// copy of the digest, to <see cref="PublicKey"/> byte for byte, as
-    /// <see cref="IRecoverableDigestSigner"/> promises: as compressed SEC1 when the key pair's
-    /// public half is 33 bytes, and as uncompressed SEC1 when it is 65. A <see cref="KeyPair"/> whose public half belongs to another
+    /// It reads both halves of the key pair in one borrow, under the pair's lock, and keeps that
+    /// borrow short: it checks the public half's length, signs, and copies the public half (at
+    /// most 65 bytes, after the length check), then releases the lock before checking the result,
+    /// so a <see cref="KeyPair.Dispose"/> waiting for the lock is not held back by the check. This
+    /// signer makes no copy of the private key (the backend's own internal copies are a separate,
+    /// documented matter), and never copies a public half of any other length. A public half that
+    /// is neither 33 nor 65 bytes can never be what a secp256k1 signature recovers to, so it is
+    /// refused before anything is signed. Otherwise, before returning, it checks that the
+    /// signature recovers, over its own copy of the digest, to <see cref="PublicKey"/> byte for
+    /// byte, as <see cref="IRecoverableDigestSigner"/> promises: as compressed SEC1 when the key
+    /// pair's public half is 33 bytes, and as uncompressed SEC1 when it is 65. A
+    /// <see cref="KeyPair"/> whose public half belongs to another
     /// key, or holds the right key in another encoding (hybrid <c>0x06</c>/<c>0x07</c>, raw
     /// <c>x‖y</c>, a stray prefix or trailing byte), therefore gets a
     /// <see cref="CryptographicException"/>, never a signature that does not recover to
     /// <see cref="PublicKey"/>.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
-    /// <exception cref="CryptographicException">The signature does not recover to
-    /// <see cref="PublicKey"/>: the key pair's public half belongs to another key, or is not a
-    /// compressed (33-byte) or uncompressed (65-byte) SEC1 encoding.</exception>
+    /// <exception cref="ObjectDisposedException">The signer has been disposed; or the key pair
+    /// has been disposed, either elsewhere (for a signer that does not own it) or by this signer's
+    /// <see cref="Dispose"/> while the call was in flight. The exception names whichever object
+    /// was disposed.</exception>
+    /// <exception cref="CryptographicException">The key pair's public half is neither 33 nor 65
+    /// bytes, refused before anything is signed; or the signature does not recover to
+    /// <see cref="PublicKey"/>, because the public half belongs to another key or is not a
+    /// compressed or uncompressed SEC1 encoding of this one.</exception>
     /// <exception cref="ArgumentException">The key pair's private key is not a valid secp256k1
     /// scalar (not 32 bytes, zero, or not below the curve order); the exception names
     /// <c>privateKey</c>, the key pair's, not a parameter of this method. A public half that is
     /// neither 33 nor 65 bytes is reported first, as <see cref="CryptographicException"/>.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not
-    /// secp256k1 are reported first; a fault that only borrowing the private key can reveal is
-    /// not reached.</exception>
+    /// secp256k1 are reported first; a fault that only the borrow of the key pair's material can
+    /// reveal (a pair disposed elsewhere, a public half of an impossible length, an invalid
+    /// private scalar) is not reached.</exception>
     public Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -139,35 +149,21 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
         // One snapshot of the digest, so the check below covers exactly the bytes that were signed.
         var digest = digest32.ToArray();
 
-        // One borrow of both halves, in place. Reading KeyPair.PrivateKey would leave an unzeroed
+        // One short borrow of both halves. Reading KeyPair.PrivateKey would leave an unzeroed
         // private-key copy on the heap per signature, and reading KeyPair.PublicKey would copy a
-        // public half of whatever length the pair's creator supplied, on every call.
-        return Task.FromResult(_keyPair.WithKeyMaterial(
-            (_, publicKey, privateKey) => SignAndCheck(publicKey, privateKey, digest)));
-    }
+        // public half of whatever length the pair's creator supplied, on every call. The borrow
+        // holds the pair's lock, which KeyPair.Dispose waits for, so only the length check, the
+        // signature and a copy of the (now bounded) public half happen inside it.
+        var (signature, recoveryId, publicKey) = _keyPair.WithKeyMaterial(
+            (_, publicHalf, privateKey) => SignUnderBorrow(publicHalf, privateKey, digest));
 
-    /// <summary>
-    /// Signs <paramref name="digest"/> and checks the result against the key pair's public half,
-    /// both read in place during one borrow. The interface promises a signature that recovers to
-    /// <see cref="PublicKey"/>, and a <see cref="KeyPair"/>'s public half is whatever its creator
-    /// supplied, so it is checked rather than assumed.
-    /// </summary>
-    private static RecoverableSignature SignAndCheck(
-        ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> privateKey, byte[] digest)
-    {
-        // A secp256k1 signature recovers to a compressed (33-byte) or uncompressed (65-byte) SEC1
-        // point. A public half of any other length can never match, so it is refused before
-        // anything is signed for it.
-        if (publicKey.Length is not (33 or 65))
-            throw new CryptographicException(
-                $"This signer's key pair holds a {publicKey.Length}-byte public half; a secp256k1 signature recovers " +
-                "to a 33-byte compressed or 65-byte uncompressed SEC1 point, so it cannot recover to PublicKey.");
-
-        var (signature, recoveryId) = Secp256k1Recoverable.Sign(privateKey, digest);
+        // The interface promises a signature that recovers to PublicKey, and a KeyPair's public
+        // half is whatever its creator supplied, so it is checked rather than assumed, with the
+        // lock released.
         try
         {
-            return RecoverableSignatureCheck.CopyAndCheck(
-                digest, publicKey, new RecoverableSignature(signature, recoveryId));
+            return Task.FromResult(RecoverableSignatureCheck.CopyAndCheck(
+                digest, publicKey, new RecoverableSignature(signature, recoveryId)));
         }
         catch (CryptographicException ex)
         {
@@ -175,6 +171,26 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
                 "The signature does not recover to this signer's PublicKey: the key pair's public half belongs " +
                 "to another key, or is not a compressed or uncompressed SEC1 encoding.", ex);
         }
+    }
+
+    /// <summary>
+    /// The part of <see cref="SignDigestAsync"/> that needs the key pair's material, run under its
+    /// lock: refuses a public half of a length no secp256k1 signature can recover to before
+    /// signing, signs, and returns a copy of the public half, which is then at most 65 bytes.
+    /// </summary>
+    private static (byte[] Signature64, int RecoveryId, byte[] PublicKey) SignUnderBorrow(
+        ReadOnlySpan<byte> publicHalf, ReadOnlySpan<byte> privateKey, byte[] digest)
+    {
+        // A secp256k1 signature recovers to a compressed (33-byte) or uncompressed (65-byte) SEC1
+        // point. A public half of any other length can never match, so it is refused before
+        // anything is signed for it, and before anything sized by it is allocated.
+        if (publicHalf.Length is not (33 or 65))
+            throw new CryptographicException(
+                $"This signer's key pair holds a {publicHalf.Length}-byte public half; a secp256k1 signature recovers " +
+                "to a 33-byte compressed or 65-byte uncompressed SEC1 point, so it cannot recover to PublicKey.");
+
+        var (signature, recoveryId) = Secp256k1Recoverable.Sign(privateKey, digest);
+        return (signature, recoveryId, publicHalf.ToArray());
     }
 
     /// <summary>
