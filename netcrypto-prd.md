@@ -1258,7 +1258,8 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   require the raw private-key width for the pair's type. P-384 requires 48 bytes, P-521 requires
   66, and each other supported type requires 32. A wrong length throws
   `ArgumentException(privateKey)` after public conversion succeeds. The transient private
-  copy is wiped even when the length check fails.
+  copy is wiped even when the length check fails. Source review verifies this by construction.
+  The length check and encoding share the `try` whose `finally` wipes the copy.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the

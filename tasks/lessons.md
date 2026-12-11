@@ -1014,5 +1014,12 @@ cases preserve established behavior, and reruns the build and the available conf
 suite against the reviewed base. The task record identifies the limits of the defensive
 review and the scope of the test filter.
 
+The next review found that the new guards' revert evidence had been left out again and
+that the task plan still described the old automatic closing link. It also found that
+the phrase "cannot run in this environment" obscured a safety boundary behind wording
+that sounded like a tool failure. The updated record cites each review separately,
+checks GitHub's current closing references, and identifies the reason for the local
+filter. It records the JWK cleanup guarantee as source-reviewed control flow.
+
 → Rule: AGENTS.md §4 and [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md),
 step 4. See [the external review](https://github.com/moisesja/crypto-dotnet/pull/132#pullrequestreview-6302096529).
