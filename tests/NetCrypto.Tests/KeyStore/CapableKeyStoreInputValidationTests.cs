@@ -220,7 +220,8 @@ public class CapableKeyStoreInputValidationTests
 
         FluentActions.Invoking(() => new KeyMutationResult(null!, false))
             .Should().Throw<ArgumentNullException>().WithParameterName("Info");
-        FluentActions.Invoking(() => result with { Info = null! }).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => result with { Info = null! })
+            .Should().ThrowExactly<ArgumentNullException>().WithParameterName("Info");
     }
 
     [Fact]

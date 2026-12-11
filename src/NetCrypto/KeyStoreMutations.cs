@@ -28,8 +28,8 @@ public enum KeyMutationKind
 /// issue #118 removed it.
 /// </remarks>
 /// <param name="Info">
-/// Public metadata for the key, including its <see cref="StoredKeyInfo.InstanceId"/>. Never
-/// contains private key material, and never <c>null</c>.
+/// Public metadata for the key, including its <see cref="StoredKeyInfo.InstanceId"/>, which must
+/// not be <c>default</c>. Never contains private key material, and never <c>null</c>.
 /// </param>
 /// <param name="Replayed">
 /// <c>true</c> when this call matched an earlier mutation under the same
@@ -45,17 +45,41 @@ public enum KeyMutationKind
 /// </param>
 public sealed record KeyMutationResult(StoredKeyInfo Info, bool Replayed)
 {
-    private readonly StoredKeyInfo _info = Info ?? throw new ArgumentNullException(nameof(Info));
+    private readonly StoredKeyInfo _info = MutationInfo.Require(Info, nameof(Info));
 
     /// <inheritdoc cref="KeyMutationResult" />
     /// <remarks>
-    /// Null-checked on <c>init</c> rather than only in the constructor, because a <c>with</c>
-    /// expression skips a property initializer.
+    /// Checked on <c>init</c> as well as in the constructor, because a <c>with</c> expression skips
+    /// a property initializer: the info must not be <c>null</c>, and its
+    /// <see cref="StoredKeyInfo.InstanceId"/>, the result's only instance id, must not be
+    /// <c>default</c>. (A <see cref="StoredKeyInfo"/> refuses a <c>default</c> id itself, but one
+    /// built by a serializer that ignores <c>required</c> members can still carry one.)
     /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">The value's <see cref="StoredKeyInfo.InstanceId"/> is <c>default</c>.</exception>
     public StoredKeyInfo Info
     {
         get => _info;
-        init => _info = value ?? throw new ArgumentNullException(nameof(Info));
+        init => _info = MutationInfo.Require(value, nameof(Info));
+    }
+}
+
+/// <summary>
+/// The check every mutation result and receipt applies to the <see cref="StoredKeyInfo"/> that
+/// carries its key's instance id.
+/// </summary>
+internal static class MutationInfo
+{
+    /// <summary>
+    /// Returns <paramref name="info"/> when it is not <c>null</c> and its instance id is not
+    /// <c>default</c>; otherwise throws, naming <paramref name="paramName"/>.
+    /// </summary>
+    internal static StoredKeyInfo Require(StoredKeyInfo? info, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(info, paramName);
+        KeyStoreIdentifier.Require(
+            info.InstanceId.Value, paramName, $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.InstanceId)}");
+        return info;
     }
 }
 
@@ -128,11 +152,14 @@ public sealed record KeyGeneratedOutcome : KeyMutationOutcome
     /// <param name="recordedAt">The store's own clock reading for the generation.</param>
     /// <param name="info">Public metadata for the created key, including its instance id.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="operationId"/> is <c>default</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationId"/> is <c>default</c>, or <paramref name="info"/>'s instance id is
+    /// <c>default</c>.
+    /// </exception>
     public KeyGeneratedOutcome(KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info)
         : base(operationId, KeyMutationKind.Generate, recordedAt)
     {
-        Info = info ?? throw new ArgumentNullException(nameof(info));
+        Info = MutationInfo.Require(info, nameof(info));
     }
 
     /// <summary>
@@ -154,11 +181,14 @@ public sealed record KeyImportedOutcome : KeyMutationOutcome
     /// <param name="recordedAt">The store's own clock reading for the import.</param>
     /// <param name="info">Public metadata for the imported key, including its instance id.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="operationId"/> is <c>default</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationId"/> is <c>default</c>, or <paramref name="info"/>'s instance id is
+    /// <c>default</c>.
+    /// </exception>
     public KeyImportedOutcome(KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info)
         : base(operationId, KeyMutationKind.Import, recordedAt)
     {
-        Info = info ?? throw new ArgumentNullException(nameof(info));
+        Info = MutationInfo.Require(info, nameof(info));
     }
 
     /// <summary>

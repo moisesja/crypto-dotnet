@@ -40,6 +40,8 @@ public class MutationResultIdentityTests
         fresh.Replayed.Should().BeFalse();
         fresh.Info.InstanceId.Should().Be(stored.InstanceId, "the fresh result names the instance the store holds");
         fresh.Info.Should().Be(stored);
+        (await store.GetInfoAsync("gen", fresh.Info.InstanceId)).Should().NotBeNull(
+            "the instance-checked lookup resolves the id the result reports");
         replayed.Replayed.Should().BeTrue();
         replayed.Info.Should().Be(fresh.Info, "a replay reports the original result, id included");
         receipt.Should().BeOfType<KeyGeneratedOutcome>()
@@ -66,6 +68,8 @@ public class MutationResultIdentityTests
         fresh.Replayed.Should().BeFalse();
         fresh.Info.InstanceId.Should().Be(stored.InstanceId);
         fresh.Info.Should().Be(stored);
+        (await store.GetInfoAsync("imp", fresh.Info.InstanceId)).Should().NotBeNull(
+            "the instance-checked lookup resolves the id the result reports");
         replayed.Replayed.Should().BeTrue();
         replayed.Info.Should().Be(fresh.Info);
         receipt.Should().BeOfType<KeyImportedOutcome>().Which.Info.Should().Be(fresh.Info);
@@ -109,6 +113,48 @@ public class MutationResultIdentityTests
         replayed.Info.InstanceId.Should().Be(original.Info.InstanceId).And.NotBe(recreated);
     }
 
+    [Fact]
+    public async Task AnImportReplayAfterTheKeyWasDeletedAndRecreated_StillReportsTheOriginalInstance()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        using var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P256);
+        var operationId = CapableStoreTestSupport.NewOperationId();
+        KeyMutationResult original;
+        using (var material = TransferableKeyMaterial.FromKeyPair(pair))
+            original = await store.ImportAsync(new KeyImportRequest(operationId, "k", material));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", original.Info.InstanceId));
+        var (_, recreated) = await store.ImportPairAsync("k", pair);
+
+        KeyMutationResult replayed;
+        using (var again = TransferableKeyMaterial.FromKeyPair(pair))
+            replayed = await store.ImportAsync(new KeyImportRequest(operationId, "k", again));
+
+        replayed.Replayed.Should().BeTrue();
+        replayed.Info.InstanceId.Should().Be(original.Info.InstanceId).And.NotBe(recreated,
+            "a replay reports the instance its original import created, not the one the alias holds now");
+    }
+
+    [Fact]
+    public async Task ADeleteThatDeletedNothing_ItsReceiptNamesTheAddressedInstance()
+    {
+        // The alias holds a newer instance than the delete names: nothing is deleted, and the
+        // receipt records the instance the request addressed, not the one the alias holds.
+        using var store = CapableStoreTestSupport.NewStore();
+        var (alias, stale) = await store.SeedAsync("k", KeyType.Ed25519);
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), alias, stale));
+        var (_, current) = await store.SeedAsync("k", KeyType.Ed25519);
+        var operationId = CapableStoreTestSupport.NewOperationId();
+
+        var result = await store.DeleteAsync(new KeyDeleteRequest(operationId, alias, stale));
+        var receipt = await store.GetMutationOutcomeAsync(KeyMutationKind.Delete, operationId);
+
+        result.Deleted.Should().BeFalse();
+        var deletion = receipt.Should().BeOfType<KeyDeletionOutcome>().Which;
+        deletion.Deleted.Should().BeFalse();
+        deletion.InstanceId.Should().Be(stale).And.NotBe(current);
+        (await store.GetInfoAsync(alias, current)).Should().NotBeNull("the newer instance was not touched");
+    }
+
     // ------------------------------------------------------------ receipts refuse default ids
 
     [Fact]
@@ -136,6 +182,36 @@ public class MutationResultIdentityTests
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("info");
         FluentActions.Invoking(() => new KeyImportedOutcome(new KeyOperationId("op"), At, null!))
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("info");
+    }
+
+    private static StoredKeyInfo InfoWithADefaultInstanceId()
+    {
+        // What a serializer that ignores `required` members (Newtonsoft, for one) leaves behind:
+        // StoredKeyInfo refuses a default id on init, so the backing field is reset directly.
+        var info = Info() with { };
+        typeof(StoredKeyInfo).GetField("_instanceId", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(info, default(KeyInstanceId));
+        info.InstanceId.Value.Should().BeNull("precondition");
+        return info;
+    }
+
+    [Fact]
+    public void ResultsAndReceipts_RefuseAnInfoWhoseInstanceIdIsDefault()
+    {
+        // The info carries the only instance id these records have, so an info without one is
+        // refused on every path that can install it: the result's constructor and its init (which
+        // `with` calls), and both info-bearing receipts' constructors.
+        var bad = InfoWithADefaultInstanceId();
+        var good = new KeyMutationResult(Info(), Replayed: false);
+
+        FluentActions.Invoking(() => new KeyMutationResult(bad, Replayed: false))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Info");
+        FluentActions.Invoking(() => good with { Info = bad })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Info");
+        FluentActions.Invoking(() => new KeyGeneratedOutcome(new KeyOperationId("op"), At, bad))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("info");
+        FluentActions.Invoking(() => new KeyImportedOutcome(new KeyOperationId("op"), At, bad))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("info");
     }
 
     [Fact]

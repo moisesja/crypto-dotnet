@@ -108,9 +108,9 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <param name="request">The generation request, carrying its idempotency key.</param>
     /// <param name="ct">A token to cancel the operation before acceptance.</param>
     /// <returns>
-    /// The created key's public metadata and instance id, with
-    /// <see cref="KeyMutationResult.Replayed"/> indicating whether this call did the work or
-    /// matched an earlier one.
+    /// The created key's public metadata in <see cref="KeyMutationResult.Info"/>, including its
+    /// instance id (<c>Info.InstanceId</c>), with <see cref="KeyMutationResult.Replayed"/>
+    /// indicating whether this call did the work or matched an earlier one.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">
@@ -135,7 +135,10 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// </remarks>
     /// <param name="request">The import request, carrying its idempotency key and the material.</param>
     /// <param name="ct">A token to cancel the operation before acceptance.</param>
-    /// <returns>The imported key's public metadata and instance id.</returns>
+    /// <returns>
+    /// The imported key's public metadata in <see cref="KeyMutationResult.Info"/>, including its
+    /// instance id (<c>Info.InstanceId</c>).
+    /// </returns>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="request"/> or its <see cref="KeyImportRequest.Material"/> is <c>null</c>.
     /// </exception>
