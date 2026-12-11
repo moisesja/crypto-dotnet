@@ -76,6 +76,11 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // The same alias rule as the lookup below, checked before the replay lookup and the read:
+        // an alias GetInfoAsync would refuse can never be stored, and a refused import leaves the
+        // material unread and usable. Like the reference store, the fault names `request`.
+        RequireValidAlias(request.Alias, nameof(request));
+
         // The in-memory gate stands in for a real backend's atomic transaction. It serializes
         // the replay lookup, alias check, acceptance read, custody write, and receipt write, so
         // concurrent exact retries cannot both consume material or observe a partial commit.
@@ -203,7 +208,18 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     {
         // ICapableKeyStore.GetInfoAsync(alias): an invalid alias is an argument fault naming
         // `alias`, reported first; then the token; only a valid alias that holds nothing is null.
-        ArgumentException.ThrowIfNullOrEmpty(alias);
+        RequireValidAlias(alias, nameof(alias));
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
+            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
+    }
+
+    // The one alias rule for import and lookup: non-null, non-empty, well-formed UTF-16 without
+    // control characters. Null is ArgumentNullException, anything else ArgumentException, both
+    // naming paramName.
+    private static void RequireValidAlias(string alias, string paramName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(alias, paramName);
         for (var i = 0; i < alias.Length; i++)
         {
             if (char.IsHighSurrogate(alias[i]) && i + 1 < alias.Length && char.IsLowSurrogate(alias[i + 1]))
@@ -212,10 +228,7 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
                 continue;
             }
             if (char.IsControl(alias[i]) || char.IsSurrogate(alias[i]))
-                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", nameof(alias));
+                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", paramName);
         }
-        ct.ThrowIfCancellationRequested();
-        lock (_gate)
-            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
     }
 }

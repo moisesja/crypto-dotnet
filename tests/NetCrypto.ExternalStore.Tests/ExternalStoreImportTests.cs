@@ -323,6 +323,43 @@ public class ExternalStoreImportTests
             .Should().ThrowExactlyAsync<ArgumentNullException>().WithParameterName("alias");
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("empty")]
+    [InlineData("control character")]
+    [InlineData("lone high surrogate")]
+    public async Task AnImportUnderAnInvalidAlias_IsRefusedBeforeTheRead_AndTheMaterialStaysUsable(string @case)
+    {
+        // #126 review follow-up: the import used to accept an alias its own lookup refuses (an
+        // empty alias consumed the material and listed a key no lookup could reach). Import and
+        // lookup now share one rule, and import applies it before accepting, as the reference
+        // store does. Keyed by case name for the same xUnit serialization reason as above.
+        var alias = @case switch
+        {
+            "null" => null!,
+            "empty" => "",
+            "control character" => "a\u0000b",
+            _ => "a\uD800",
+        };
+        var store = NewStore();
+        using var source = Generator.Generate(KeyType.Ed25519);
+        var expectedPrivateKey = source.PrivateKey;
+        var material = TransferableKeyMaterial.FromKeyPair(source);
+
+        await FluentActions.Awaiting(() => store.ImportAsync(new KeyImportRequest(NewOperationId(), alias, material)))
+            .Should().ThrowAsync<ArgumentException>(@case).WithParameterName("request");
+
+        store.ReaderEntries.Should().Be(0, "a refused alias is refused before the read");
+        material.IsConsumed.Should().BeFalse("nothing was accepted, so nothing was spent");
+        (await store.ListKeysAsync()).Should().BeEmpty();
+
+        // Usable, not merely unconsumed: the same material imports under a valid alias, and the
+        // true secret crosses.
+        await store.ImportAsync(new KeyImportRequest(NewOperationId(), "byok", material));
+        store.ReaderEntries.Should().Be(1);
+        store.Unwrap("byok").Should().Equal(expectedPrivateKey);
+    }
+
     [Fact]
     public async Task TheAliasOnlyLookup_HonorsAnAlreadyCancelledToken_AfterTheArgumentChecks()
     {
