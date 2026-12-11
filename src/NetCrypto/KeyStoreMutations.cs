@@ -109,11 +109,22 @@ public sealed record KeyDeleteResult(bool Deleted, bool Replayed);
 /// <para>
 /// The taxonomy is closed: <see cref="KeyGeneratedOutcome"/>, <see cref="KeyImportedOutcome"/>,
 /// and <see cref="KeyDeletionOutcome"/> are the only forms, one per
-/// <see cref="KeyMutationKind"/>.
+/// <see cref="KeyMutationKind"/>, so a receipt's <see cref="Kind"/> always matches its type. No
+/// type outside this library can derive from this record (since 2.0.0, issue #118; before, one
+/// could, through the record's protected copy constructor).
 /// </para>
 /// </remarks>
 public abstract record KeyMutationOutcome
 {
+    // Closes the family. An unsealed record's copy constructor must be public or protected
+    // (CS8878), and the compiler synthesizes a protected one, so a private protected constructor
+    // alone leaves derivation open: another assembly can declare a record that chains to the copy
+    // constructor. A type outside this assembly cannot override a private protected member, so it
+    // can never implement this one, and any such derived type is incomplete (CS0534). The
+    // ExternalStore test project, which has no InternalsVisibleTo grant, proves that by compiling
+    // the derivation and asserting the error.
+    private protected abstract void ClosedToOtherAssemblies();
+
     private protected KeyMutationOutcome(KeyOperationId operationId, KeyMutationKind kind, DateTimeOffset recordedAt)
     {
         // A receipt is found by its operation id, so one without an id answers no lookup. A
@@ -167,6 +178,10 @@ public sealed record KeyGeneratedOutcome : KeyMutationOutcome
     /// Never contains private key material.
     /// </summary>
     public StoredKeyInfo Info { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 }
 
 /// <summary>Receipt for a completed key import.</summary>
@@ -196,6 +211,10 @@ public sealed record KeyImportedOutcome : KeyMutationOutcome
     /// Never contains private key material.
     /// </summary>
     public StoredKeyInfo Info { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 }
 
 /// <summary>Receipt for a completed delete.</summary>
@@ -222,6 +241,10 @@ public sealed record KeyDeletionOutcome : KeyMutationOutcome
 
     /// <summary>The key instance the delete addressed.</summary>
     public KeyInstanceId InstanceId { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 
     /// <summary>
     /// Whether a key was actually destroyed, or nothing matched the alias and instance id.
