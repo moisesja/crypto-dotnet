@@ -277,4 +277,23 @@ public class ExternalStoreImportTests
         await FluentActions.Awaiting(() => signer.SignAsync("x"u8.ToArray()))
             .Should().ThrowExactlyAsync<NotSupportedException>();
     }
+
+    [Fact]
+    public async Task AnExternalStore_ImplementsTheAliasOnlyLookup_ThroughTheInterface()
+    {
+        // Issue #118: GetInfoAsync(alias) moved from the removed IKeyStore onto ICapableKeyStore.
+        // An out-of-assembly store implements it, and a caller holding only the interface learns
+        // the instance id an alias holds from it.
+        ICapableKeyStore store = NewStore();
+        using var source = Generator.Generate(KeyType.Ed25519);
+        var result = await store.ImportAsync(new KeyImportRequest(
+            NewOperationId(), "byok", TransferableKeyMaterial.FromKeyPair(source)));
+
+        var info = await store.GetInfoAsync("byok");
+
+        info.Should().NotBeNull();
+        info!.InstanceId.Should().Be(result.InstanceId);
+        info.Should().Be(result.Info);
+        (await store.GetInfoAsync("absent")).Should().BeNull();
+    }
 }

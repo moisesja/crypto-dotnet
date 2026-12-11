@@ -191,24 +191,18 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     public Task<RecoverableSignature> SignDigestAsync(KeySignDigestRequest request, CancellationToken ct = default) => NotThisStore<RecoverableSignature>();
     public Task<ISigner> CreateSignerAsync(string alias, KeyInstanceId instanceId, KeyStoreAlgorithmId algorithm, CancellationToken ct = default) => NotThisStore<ISigner>();
 
-    // Discovery is implemented, like ListAsync: every key in custody, with the instance id the
-    // import minted for it.
+    // Discovery is implemented: every key in custody, with the instance id the import minted for
+    // it, and the alias-only lookup through which a caller learns that id.
     public Task<IReadOnlyList<StoredKeyInfo>> ListKeysAsync(CancellationToken ct = default)
     {
         lock (_gate)
             return Task.FromResult<IReadOnlyList<StoredKeyInfo>>([.. _custody.Values.Select(entry => entry.Info)]);
     }
 
-    public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
-    public Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default) => NotThisStore<StoredKeyInfo>();
-    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default) => NotThisStore<StoredKeyInfo?>();
-    public Task<byte[]> SignAsync(string alias, ReadOnlyMemory<byte> data, CancellationToken ct = default) => NotThisStore<byte[]>();
-    public Task<ISigner> CreateSignerAsync(string alias, CancellationToken ct = default) => NotThisStore<ISigner>();
-    public Task<byte[]> DeriveSharedSecretAsync(string alias, ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default) => NotThisStore<byte[]>();
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default)
+    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(alias);
         lock (_gate)
-            return Task.FromResult<IReadOnlyList<string>>([.. _custody.Keys]);
+            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
     }
-    public Task<bool> DeleteAsync(string alias, CancellationToken ct = default) => NotThisStore<bool>();
 }

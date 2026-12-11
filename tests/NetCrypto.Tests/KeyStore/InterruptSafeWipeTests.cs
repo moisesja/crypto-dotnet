@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Security.Cryptography;
 using FluentAssertions;
@@ -30,7 +29,6 @@ public class InterruptSafeWipeTests
     private static readonly TimeSpan HolderBound = TimeSpan.FromSeconds(60);
     private const string HolderGaveUp =
         "the lock holder's own deadline lapsed, so it released the lock before the test did";
-    private static readonly byte[] Payload = "payload"u8.ToArray();
 
     // How long a call has to stay blocked after the interrupt to count as still waiting. Before
     // #122 the interrupted call returned at once, well inside this.
@@ -322,12 +320,15 @@ public class InterruptSafeWipeTests
             CapableStoreTestSupport.ShouldBeWiped(stored, "disposing the backend wipes every stored key");
     }
 
-    [Fact]
-    public async Task StoreDispose_OfAnOwnedBackend_Interrupted_WhileAnOperationHoldsTheLock_StillWipesTheStoredKey()
+    [Theory]
+    [MemberData(nameof(AllTimings))]
+    public async Task StoreDispose_OfAnOwnedBackend_Interrupted_WhileAnOperationHoldsTheLock_StillWipesTheStoredKey(Timing timing)
     {
         // The store marks itself disposed before it waits to dispose the backend it owns. Before
         // #122 an interrupt in that wait left the backend undisposed for good: the backend is
-        // private to the store, and a second Dispose returns early.
+        // private to the store, and a second Dispose returns early. Every timing, including an
+        // interrupt already pending when Dispose starts (the case the removed InMemoryKeyStore's
+        // own dispose test pinned, issue #118).
         var copies = new List<KeyPair>();
         using var blocking = new ManualResetEventSlim();
         Action? whileHeldInGenerator = null;
@@ -360,7 +361,7 @@ public class InterruptSafeWipeTests
                 }
             },
             store.Dispose,
-            Timing.WhileWaiting);
+            timing);
 
         disposer.Fault.Should().BeNull("an interrupt must not make Dispose throw");
         disposer.InterruptPendingAfterwards.Should().BeTrue("the interrupt is delayed, not swallowed");
@@ -373,13 +374,15 @@ public class InterruptSafeWipeTests
     [Fact]
     public async Task RequestDelete_Interrupted_WhileAnotherThreadHoldsTheStoredPairsLock_WipesItAndRecordsTheDelete()
     {
-        // Delete wipes through KeyPair.Dispose. Only a pair the legacy import stored is reachable
-        // by another thread, which can then hold its lock. Before #122 the interrupt removed the
-        // key without wiping it and wrote no receipt, so a retry reported Deleted: false.
-        var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
-        using var store = CapableStoreTestSupport.NewStore();
-        await store.ImportAsync("k", pair);
-        var instanceId = (await store.GetInfoAsync("k"))!.InstanceId!.Value;
+        // Delete wipes through KeyPair.Dispose, which waits for the stored pair's lock. Before
+        // #122 an interrupt in that wait removed the key without wiping it and wrote no receipt,
+        // so a retry reported Deleted: false. Since 2.0.0 (#118) every stored pair is the store's
+        // own copy, which no caller references, so the test takes it from the backend and holds
+        // its lock from another thread.
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns");
+        var (_, instanceId) = await store.SeedAsync("k", KeyType.Ed25519);
+        var pair = backend.Keys[("ns", "k")].KeyPair;
         var operationId = CapableStoreTestSupport.NewOperationId();
         KeyDeleteResult? result = null;
 
@@ -402,270 +405,48 @@ public class InterruptSafeWipeTests
             .Should().Be(new KeyDeleteResult(Deleted: true, Replayed: true), "a retry replays the recorded delete");
     }
 
-    // ---------------------------------------------------------- the legacy InMemoryKeyStore
-
     [Fact]
-    public async Task LegacyStoreDispose_TakesNoneOfItsDictionarysLocks_SoAPendingInterruptCannotStopTheWipe()
+    public async Task StoreDispose_ReleasesItsKeyPairs_EvenWhileASignerKeepsTheStoreAlive()
     {
-        // The legacy store keeps its keys in a ConcurrentDictionary. A wait for one of its internal
-        // locks can be ended by an interrupt, and Dispose used to take them (Keys, TryRemove)
-        // after marking the store disposed, so an interrupt left every key unwiped for good. Here
-        // another thread holds all of them and an interrupt is already pending.
-        var generator = new RecordingKeyGenerator();
-        var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
-        await store.GenerateAsync("a", KeyType.Ed25519);
-        await store.GenerateAsync("b", KeyType.P256);
-        var locks = DictionaryLocksOf(store);
-        using var held = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        Exception? holderFault = null;
-        var holderTimedOut = false;
-        var holder = new Thread(() =>
-        {
-            var taken = 0;
-            try
-            {
-                foreach (var gate in locks)
-                {
-                    Monitor.Enter(gate);
-                    taken++;
-                }
-
-                held.Set();
-                holderTimedOut = !release.Wait(HolderBound);
-            }
-            catch (Exception ex)
-            {
-                holderFault = ex;
-            }
-            finally
-            {
-                for (var i = taken - 1; i >= 0; i--)
-                    Monitor.Exit(locks[i]);
-            }
-        }) { IsBackground = true };
-        var disposer = new Worker(store.Dispose, interruptFirst: true);
-
-        try
-        {
-            holder.Start();
-            held.Wait(Bound).Should().BeTrue("the holder must take every lock of the store's dictionary");
-            disposer.Start();
-            disposer.Thread.Join(Bound).Should().BeTrue("Dispose must not wait for the dictionary's locks");
-        }
-        finally
-        {
-            release.Set();
-        }
-
-        holder.Join(Bound).Should().BeTrue();
-        holderFault.Should().BeNull();
-        holderTimedOut.Should().BeFalse(HolderGaveUp);
-        disposer.Fault.Should().BeNull("a pending interrupt must not make Dispose throw");
-        disposer.InterruptPendingAfterwards.Should().BeTrue("the interrupt is left pending");
-        generator.Returned.Should().HaveCount(2);
-        foreach (var stored in generator.Returned)
-            CapableStoreTestSupport.ShouldBeWiped(stored, "disposing the store wipes every stored key");
-    }
-
-    [Fact]
-    public async Task LegacyStoreDispose_ReleasesItsKeyPairs_EvenWhileASignerKeepsTheStoreAlive()
-    {
-        // PR #124 review P2-1. A signer the store created references the store, so a signer that
-        // outlives the store keeps the store reachable. Dispose must release the store's
-        // references to its key pairs, not only wipe them; the first #122 revision left every
-        // entry in the dictionary, and 64 of 64 pairs survived a full collection. Here the signer
-        // is the only thing that keeps the disposed store alive.
+        // PR #124 review P2-1, for the reference store. A signer the store created references the
+        // store, so a signer that outlives the store keeps the store reachable. Disposing a store
+        // that owns its backend must release the backend's references to its key pairs, not only
+        // wipe them. Here the signer is the only thing that keeps the disposed store alive.
         const int count = 64;
-        var (signer, store, pairs) = await ImportPairsCreateASignerAndDispose(count);
+        var (signer, store, pairs) = await GenerateKeysCreateASignerAndDispose(count);
 
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
 
         store.IsAlive.Should().BeTrue("the signer keeps the disposed store reachable");
+        pairs.Should().HaveCount(count, "the store made one copy of each key it stored");
         pairs.Count(pair => pair.IsAlive).Should().Be(0, "a disposed store keeps none of its key pairs reachable");
-
-        // Members that race Dispose read the dictionary the store holds afterwards, so it must be a
-        // usable empty one, not the original and not null.
-        var held = DictionaryOf((InMemoryKeyStore)store.Target!);
-        held.Should().NotBeNull("a call racing Dispose reads this dictionary");
-        held.Should().BeEmpty("Dispose detached the dictionary that held the pairs");
         GC.KeepAlive(signer);
     }
 
     // Not inlined, so no local of the test method can keep the store or a pair reachable.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static async Task<(ISigner Signer, WeakReference Store, WeakReference[] Pairs)> ImportPairsCreateASignerAndDispose(int count)
+    private static async Task<(ISigner Signer, WeakReference Store, List<WeakReference> Pairs)> GenerateKeysCreateASignerAndDispose(
+        int count)
     {
-        var store = new InMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider);
-        var pairs = new WeakReference[count];
+        // Weak references only: each copy is the pair the backend stores.
+        var pairs = new List<WeakReference>();
+        var store = new CapableInMemoryKeyStore(CapableStoreTestSupport.KeyGenerator, CapableStoreTestSupport.CryptoProvider)
+        {
+            OwnedCopyCreated = copy => pairs.Add(new WeakReference(copy)),
+        };
+        KeyInstanceId first = default;
         for (var i = 0; i < count; i++)
-            pairs[i] = await ImportOne(store, $"k{i}");
-        var signer = await store.CreateSignerAsync("k0");
+        {
+            var (_, instanceId) = await store.SeedAsync($"k{i}", KeyType.Ed25519);
+            if (i == 0)
+                first = instanceId;
+        }
+
+        var signer = await store.CreateSignerAsync("k0", first, KeyStoreAlgorithms.Ed25519);
         store.Dispose();
         return (signer, new WeakReference(store), pairs);
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static async Task<WeakReference> ImportOne(InMemoryKeyStore store, string alias)
-    {
-        var pair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Ed25519);
-        await store.ImportAsync(alias, pair);
-        return new WeakReference(pair);
-    }
-
-    [Fact]
-    public void LegacyStoreGenerate_InterruptedWhileWaitingForItsDictionary_WipesTheGeneratedPair()
-    {
-        // The pair the generator made is the call's to wipe until the dictionary holds it. An
-        // interrupt that ends the wait for the dictionary's lock used to orphan it unwiped.
-        var generator = new RecordingKeyGenerator();
-        using var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
-        var locks = DictionaryLocksOf(store);
-        using var held = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        Exception? holderFault = null;
-        var holderTimedOut = false;
-        var holder = new Thread(() =>
-        {
-            var taken = 0;
-            try
-            {
-                foreach (var gate in locks)
-                {
-                    Monitor.Enter(gate);
-                    taken++;
-                }
-
-                held.Set();
-                holderTimedOut = !release.Wait(HolderBound);
-            }
-            catch (Exception ex)
-            {
-                holderFault = ex;
-            }
-            finally
-            {
-                for (var i = taken - 1; i >= 0; i--)
-                    Monitor.Exit(locks[i]);
-            }
-        }) { IsBackground = true };
-        var caller = new Worker(() => store.GenerateAsync("k", KeyType.Ed25519).GetAwaiter().GetResult());
-
-        try
-        {
-            holder.Start();
-            held.Wait(Bound).Should().BeTrue("the holder must take every lock of the store's dictionary");
-            caller.Start();
-            WaitUntilBlocked(caller.Thread).Should().BeTrue("the generate must wait to add its key");
-            caller.Thread.Interrupt();
-            caller.Thread.Join(Bound).Should().BeTrue("an interrupt ends the wait to add the key");
-        }
-        finally
-        {
-            release.Set();
-        }
-
-        holder.Join(Bound).Should().BeTrue();
-        holderFault.Should().BeNull();
-        holderTimedOut.Should().BeFalse(HolderGaveUp);
-        caller.Fault.Should().BeOfType<ThreadInterruptedException>("the generate stopped before it stored anything");
-        generator.Returned.Should().ContainSingle();
-        CapableStoreTestSupport.ShouldBeWiped(generator.Returned[0], "a generated pair the store did not keep is wiped");
-    }
-
-    [Fact]
-    public async Task LegacyStoreGenerate_InterruptedAfterStoringTheKey_LeavesTheStoredKeyIntact()
-    {
-        // Adversarial round 2 F1. ConcurrentDictionary.TryAdd stores the entry, releases its stripe
-        // lock, and may then wait for its first lock to grow the table. An interrupt there makes
-        // TryAdd throw although the dictionary already holds the pair. The cleanup must not wipe the
-        // pair the store holds under the alias: that leaves an alias advertising a key it can no
-        // longer sign with.
-        // Another thread holds only the first lock, and the test generates aliases until one call
-        // is seen waiting with its alias already stored.
-        var generator = new RecordingKeyGenerator();
-        using var store = new InMemoryKeyStore(generator, CapableStoreTestSupport.CryptoProvider);
-        if (DictionaryLocksOf(store).Length < 2)
-        {
-            // The dictionary has one lock per CPU. With only one, every TryAdd waits for the first
-            // lock before it stores anything, so no call could be caught waiting after storing.
-            typeof(InMemoryKeyStore).GetField("_keys", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .SetValue(store, new ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>(2, 31));
-        }
-
-        var dictionary = DictionaryOf(store);
-        var firstLock = DictionaryLocksOf(store)[0];
-        using var held = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        Exception? holderFault = null;
-        var holderTimedOut = false;
-        var holder = new Thread(() =>
-        {
-            try
-            {
-                lock (firstLock)
-                {
-                    held.Set();
-                    holderTimedOut = !release.Wait(HolderBound);
-                }
-            }
-            catch (Exception ex)
-            {
-                holderFault = ex;
-            }
-        }) { IsBackground = true };
-
-        string? alias = null;
-        Worker? caller = null;
-        try
-        {
-            holder.Start();
-            held.Wait(Bound).Should().BeTrue("the holder must take the dictionary's first lock");
-            for (var i = 0; i < 1000 && alias is null; i++)
-            {
-                var candidate = $"k{i}";
-                var worker = new Worker(() => store.GenerateAsync(candidate, KeyType.Ed25519).GetAwaiter().GetResult());
-                worker.Start();
-                if (worker.Thread.Join(TimeSpan.FromMilliseconds(200)))
-                {
-                    worker.Fault.Should().BeNull($"generating {candidate} with the lock free elsewhere succeeds");
-                    continue;
-                }
-
-                WaitUntilBlocked(worker.Thread).Should().BeTrue($"generating {candidate} is waiting for the held lock");
-                if (dictionary.ContainsKey(candidate))
-                {
-                    alias = candidate;
-                    caller = worker;
-                    break;
-                }
-
-                // Waiting before it stored anything: the earlier case, covered by the test above.
-                worker.Thread.Interrupt();
-                worker.Thread.Join(Bound).Should().BeTrue();
-            }
-
-            alias.Should().NotBeNull("some call must wait to grow the table after storing its key");
-            caller!.Thread.Interrupt();
-            caller.Thread.Join(Bound).Should().BeTrue("an interrupt ends the wait to grow the table");
-        }
-        finally
-        {
-            release.Set();
-        }
-
-        holder.Join(Bound).Should().BeTrue();
-        holderFault.Should().BeNull();
-        holderTimedOut.Should().BeFalse(HolderGaveUp);
-        caller.Fault.Should().BeOfType<ThreadInterruptedException>("TryAdd threw after storing the entry");
-        dictionary.TryGetValue(alias!, out var entry).Should().BeTrue("the store holds the key");
-        entry.KeyPair.Should().BeSameAs(generator.Returned[^1]);
-        entry.KeyPair.Invoking(p => p.PublicKey).Should().NotThrow("the cleanup must not wipe the pair the store holds under the alias");
-        var signature = await store.SignAsync(alias!, Payload);
-        CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, entry.Info.PublicKey, Payload, signature)
-            .Should().BeTrue("the stored key still signs under the key it advertises");
     }
 
     // ---------------------------------------------------------- harness
@@ -804,32 +585,6 @@ public class InterruptSafeWipeTests
         var field = typeof(TransferableKeyMaterial).GetField("_gate", BindingFlags.NonPublic | BindingFlags.Instance);
         field.Should().NotBeNull("the test holds the material's own lock");
         return field!.GetValue(material)!;
-    }
-
-    /// <summary>
-    /// The internal lock objects of the legacy store's <c>ConcurrentDictionary</c>, by reflection on
-    /// runtime internals. If the runtime renames them, this fails loudly rather than letting the
-    /// tests pass without holding anything.
-    /// </summary>
-    private static object[] DictionaryLocksOf(InMemoryKeyStore store)
-    {
-        var dictionary = DictionaryOf(store);
-        var tablesField = dictionary.GetType().GetField("_tables", BindingFlags.NonPublic | BindingFlags.Instance);
-        tablesField.Should().NotBeNull("the test reaches the dictionary's lock table");
-        var tables = tablesField!.GetValue(dictionary)!;
-        var locks = tables.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)
-            .Where(f => f.FieldType == typeof(object[]))
-            .Select(f => (object[])f.GetValue(tables)!)
-            .SingleOrDefault();
-        locks.Should().NotBeNullOrEmpty("the test holds the dictionary's own locks");
-        return locks!;
-    }
-
-    private static ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)> DictionaryOf(InMemoryKeyStore store)
-    {
-        var keysField = typeof(InMemoryKeyStore).GetField("_keys", BindingFlags.NonPublic | BindingFlags.Instance);
-        keysField.Should().NotBeNull("the test reaches the store's dictionary");
-        return (ConcurrentDictionary<string, (KeyPair KeyPair, StoredKeyInfo Info)>)keysField!.GetValue(store)!;
     }
 
     private static byte[] BackingArray(object owner, string name)

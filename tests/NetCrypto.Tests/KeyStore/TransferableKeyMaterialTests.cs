@@ -425,7 +425,7 @@ public class TransferableKeyMaterialTests
         var act = () => store.ImportAsync(new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "k", material));
 
         await act.Should().ThrowAsync<ObjectDisposedException>();
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]

@@ -253,9 +253,9 @@ public class InputValidationFuzzTests
 
         await AssertKeyStoreContractAsync("GenerateAsync", $"alias '{Describe(alias)}'",
             () => store.GenerateAsync(new KeyGenerateRequest(operationId, alias, KeyType.Ed25519)));
-        await AssertKeyStoreContractAsync("legacy GenerateAsync", $"alias '{Describe(alias)}'",
-            () => store.GenerateAsync(alias, KeyType.Ed25519));
-        await AssertKeyStoreContractAsync("GetInfoAsync", $"alias '{Describe(alias)}'",
+        await AssertKeyStoreContractAsync("GetInfoAsync(alias)", $"alias '{Describe(alias)}'",
+            () => store.GetInfoAsync(alias));
+        await AssertKeyStoreContractAsync("GetInfoAsync(alias, instanceId)", $"alias '{Describe(alias)}'",
             () => store.GetInfoAsync(alias, new KeyInstanceId("i")));
     }
 
@@ -303,8 +303,6 @@ public class InputValidationFuzzTests
 
             await AssertKeyStoreContractAsync("DeriveSharedSecretAsync", $"{Shape(size)} peer key ({keyType})",
                 () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, created.InstanceId, algorithm, peer)));
-            await AssertKeyStoreContractAsync("legacy DeriveSharedSecretAsync", $"{Shape(size)} peer key ({keyType})",
-                () => store.DeriveSharedSecretAsync(alias, peer));
         }
     }
 
@@ -449,7 +447,7 @@ public class InputValidationFuzzTests
             or KeyNotFoundException or ObjectDisposedException or InvalidOperationException)
         {
             // Within the FR-7b contract. (InvalidOperationException is the documented duplicate-
-            // alias signal inherited from InMemoryKeyStore.)
+            // alias signal of the request-based generate and import.)
         }
         catch (Exception ex)
         {

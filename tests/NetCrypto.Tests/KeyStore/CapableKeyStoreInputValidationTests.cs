@@ -87,6 +87,11 @@ public class CapableKeyStoreInputValidationTests
             .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
         await FluentActions.Awaiting(() => store.GetInfoAsync("", new KeyInstanceId("i")))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
+
+        // The alias-only query is an ICapableKeyStore member since 2.0.0 (issue #118) and
+        // validates its alias the same way.
+        await FluentActions.Awaiting(() => store.GetInfoAsync(null!))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
     }
 
     // ---------------------------------------------------------- (c) the default(T) hole
@@ -136,8 +141,8 @@ public class CapableKeyStoreInputValidationTests
     public async Task ABareDefaultLiteral_BindsToTheAliasOnlyQuery_NotToAnUncheckedInstanceLookup()
     {
         // Pinning test for a sharp edge in the overload pair, so it cannot change silently.
-        // `GetInfoAsync(alias, default)` binds to the inherited IKeyStore overload — `default`
-        // is target-typed and CancellationToken matches without needing an optional argument.
+        // `GetInfoAsync(alias, default)` binds to the alias-only `GetInfoAsync(alias, ct)` overload —
+        // `default` is target-typed and CancellationToken matches without needing an optional argument.
         // That is the right semantic (a bare `default` supplies no instance identity at all),
         // and it is NOT a downgrade of a supplied one: a variable of type KeyInstanceId binds
         // to the instance-bearing overload at compile time and is validated, as asserted above.
@@ -207,7 +212,10 @@ public class CapableKeyStoreInputValidationTests
     [Fact]
     public void AMutationResult_CannotHaveItsInfoNulled()
     {
-        var info = new StoredKeyInfo { Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32] };
+        var info = new StoredKeyInfo
+        {
+            Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = new KeyInstanceId("i"),
+        };
         var result = new KeyMutationResult(info, new KeyInstanceId("i"), Replayed: false);
 
         FluentActions.Invoking(() => new KeyMutationResult(null!, new KeyInstanceId("i"), false))
@@ -228,13 +236,18 @@ public class CapableKeyStoreInputValidationTests
     [Theory]
     [InlineData("")]
     [InlineData("control\0char")]
+    [InlineData("a\nb")]
     public async Task MalformedAliases_AreParameterFaults(string alias)
     {
+        // One alias grammar per store: an alias no request can create is also refused by the
+        // alias-only query, rather than answered with "not found".
         using var store = CapableStoreTestSupport.NewStore();
 
         await FluentActions.Awaiting(() => store.GenerateAsync(
                 new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), alias, KeyType.Ed25519)))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
     }
 
     [Fact]
@@ -242,14 +255,19 @@ public class CapableKeyStoreInputValidationTests
     {
         using var store = CapableStoreTestSupport.NewStore();
 
-        // 200 characters, but 800 UTF-8 bytes — a character-count check would let this through.
+        // 200 characters, but 600 UTF-8 bytes (over the 512-byte bound) — a character-count
+        // check would let this through.
         var alias = new string('中', 200);
 
         await FluentActions.Awaiting(() => store.GenerateAsync(
                 new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), alias, KeyType.Ed25519)))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
+        await FluentActions.Awaiting(() => store.GetInfoAsync(new string('a', 100_000)))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("alias");
 
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -352,7 +370,7 @@ public class CapableKeyStoreInputValidationTests
         await FluentActions.Awaiting(() => store.SignAsync(
             new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256P1363, Data))).Should().ThrowAsync<ObjectDisposedException>();
         await FluentActions.Awaiting(() => store.GetInfoAsync(alias, instanceId)).Should().ThrowAsync<ObjectDisposedException>();
-        await FluentActions.Awaiting(() => store.ListAsync()).Should().ThrowAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias)).Should().ThrowAsync<ObjectDisposedException>();
         await FluentActions.Awaiting(() => store.GetMutationOutcomeAsync(
             KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId())).Should().ThrowAsync<ObjectDisposedException>();
         await FluentActions.Awaiting(() => store.SignDigestAsync(

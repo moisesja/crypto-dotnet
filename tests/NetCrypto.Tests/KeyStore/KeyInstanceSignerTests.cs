@@ -344,20 +344,21 @@ public class KeyInstanceSignerTests
     }
 
     [Fact]
-    public async Task AStaleSigner_AfterLegacyDeleteAndRecreate_FailsWithKeyNotFound_OnBothPaths()
+    public async Task AStaleSigner_AfterDeletingWhatTheAliasHoldsAndRecreating_FailsWithKeyNotFound_OnBothPaths()
     {
         using var store = CapableStoreTestSupport.NewStore();
-        var first = await store.GenerateAsync("evm", KeyType.Secp256k1);
-        var stale = (KeyInstanceSigner)await store.CreateSignerAsync("evm", first.InstanceId!.Value, KeyStoreAlgorithms.Es256K);
+        var (_, firstInstance) = await store.SeedAsync("evm", KeyType.Secp256k1);
+        var stale = (KeyInstanceSigner)await store.CreateSignerAsync("evm", firstInstance, KeyStoreAlgorithms.Es256K);
 
-        (await store.DeleteAsync("evm")).Should().BeTrue();
-        var second = await store.GenerateAsync("evm", KeyType.Secp256k1);
+        (await store.DeleteAliasAsync("evm")).Should().BeTrue();
+        var (_, secondInstance) = await store.SeedAsync("evm", KeyType.Secp256k1);
+        var second = (await store.GetInfoAsync("evm", secondInstance))!;
 
         await FluentActions.Awaiting(() => stale.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyNotFoundException>();
         await FluentActions.Awaiting(() => stale.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyNotFoundException>();
 
         await AssertSignsUnderAsync(
-            (KeyInstanceSigner)await store.CreateSignerAsync("evm", second.InstanceId!.Value, KeyStoreAlgorithms.Es256K),
+            (KeyInstanceSigner)await store.CreateSignerAsync("evm", second.InstanceId, KeyStoreAlgorithms.Es256K),
             second.PublicKey);
     }
 
@@ -512,22 +513,20 @@ public class KeyInstanceSignerTests
     }
 
     [Fact]
-    public async Task CreateSignerAsync_LegacyImportedKeyWithAPublicKeyItsTypeDoesNotAllow_IsUnavailable_NotAFaultOfTheCaller()
+    public async Task CreateSignerAsync_StoredKeyWithAPublicKeyItsTypeDoesNotAllow_IsUnavailable_NotAFaultOfTheCaller()
     {
-        // The legacy import stores a pair as given; a 65-byte uncompressed secp256k1 key is not a
-        // length the signer can verify against. That is the store's state, not an argument.
-        using var store = CapableStoreTestSupport.NewStore();
-        using var key = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        // Every import validates, so the malformed key is planted in the backend directly; a
+        // 65-byte uncompressed secp256k1 key is not a length the signer can verify against. That
+        // is the store's state, not an argument.
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, CapableStoreTestSupport.DefaultNamespace);
         var uncompressed = new byte[65];
         uncompressed[0] = 0x04;
-        var info = await store.ImportAsync("odd", new KeyPair
-        {
-            KeyType = KeyType.Secp256k1,
-            PublicKey = uncompressed,
-            PrivateKey = key.PrivateKey,
-        });
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(
+            backend, CapableStoreTestSupport.DefaultNamespace, "odd",
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), publicKeyOverride: uncompressed);
 
-        var act = () => store.CreateSignerAsync("odd", info.InstanceId!.Value, KeyStoreAlgorithms.Es256K);
+        var act = () => store.CreateSignerAsync("odd", instanceId, KeyStoreAlgorithms.Es256K);
 
         var thrown = await act.Should().ThrowExactlyAsync<KeyStoreException>();
         thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
@@ -640,8 +639,6 @@ public class KeyInstanceSignerTests
 
         var malformed = new (string Case, StoredKeyInfo Info)[]
         {
-            ("no instance id", info with { InstanceId = null }),
-            ("default instance id", info with { InstanceId = default(KeyInstanceId) }),
             ("empty alias", info with { Alias = "" }),
             ("control character in the alias", info with { Alias = "a\u0000" }),
             ("lone high surrogate alias", info with { Alias = "\uD800" }),
@@ -851,7 +848,7 @@ public class KeyInstanceSignerTests
         };
         var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
-        (await store.GetInfoAsync(info.Alias, info.InstanceId!.Value))!.PublicKey.Should().Equal(keyB.PublicKey,
+        (await store.GetInfoAsync(info.Alias, info.InstanceId))!.PublicKey.Should().Equal(keyB.PublicKey,
             "precondition: the store's info really does lie");
         (await store.ListKeysAsync()).Single().PublicKey.Should().Equal(keyB.PublicKey);
 
@@ -940,7 +937,7 @@ public class KeyInstanceSignerTests
         };
         var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));
 
-        (await store.GetInfoAsync(info.Alias, info.InstanceId!.Value))!.PublicKey.Should().Equal(other.Info.PublicKey,
+        (await store.GetInfoAsync(info.Alias, info.InstanceId))!.PublicKey.Should().Equal(other.Info.PublicKey,
             "precondition: the store's info really does lie");
 
         await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>();
@@ -1139,25 +1136,7 @@ internal sealed class HostileCapableStore(CapableInMemoryKeyStore inner) : ICapa
     public Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default)
         => Count(inner.DeriveSharedSecretAsync(request, ct));
 
-    public Task<StoredKeyInfo> GenerateAsync(string alias, KeyType keyType, CancellationToken ct = default) => Count(inner.GenerateAsync(alias, keyType, ct));
-
-    public Task<StoredKeyInfo> ImportAsync(string alias, KeyPair keyPair, CancellationToken ct = default) => Count(inner.ImportAsync(alias, keyPair, ct));
-
     public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default) => Count(inner.GetInfoAsync(alias, ct));
-
-    public Task<byte[]> SignAsync(string alias, ReadOnlyMemory<byte> data, CancellationToken ct = default) => Count(inner.SignAsync(alias, data, ct));
-
-    public Task<RecoverableSignature> SignDigestAsync(string alias, ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
-        => Count(inner.SignDigestAsync(alias, digest32, ct));
-
-    public Task<ISigner> CreateSignerAsync(string alias, CancellationToken ct = default) => Count(inner.CreateSignerAsync(alias, ct));
-
-    public Task<byte[]> DeriveSharedSecretAsync(string alias, ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
-        => Count(inner.DeriveSharedSecretAsync(alias, peerPublicKey, ct));
-
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct = default) => Count(inner.ListAsync(ct));
-
-    public Task<bool> DeleteAsync(string alias, CancellationToken ct = default) => Count(inner.DeleteAsync(alias, ct));
 
     private T Count<T>(T value)
     {

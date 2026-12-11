@@ -4,8 +4,9 @@ namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
 /// Issue #26 rule 3 — instance identity is immutable and never reused. This generalizes to the
-/// whole custody surface the alias-rebinding defense that <see cref="KeyStoreSigner"/> can only
-/// apply on the recoverable path (issue #21), where a signature happens to encode its own signer.
+/// whole custody surface the alias-rebinding defense that the alias-only <c>KeyStoreSigner</c>
+/// (removed in 2.0.0, issue #118) could only apply on the recoverable path (issue #21), where a
+/// signature happens to encode its own signer.
 /// </summary>
 public class KeyInstanceIdentityTests
 {
@@ -125,11 +126,23 @@ public class KeyInstanceIdentityTests
     }
 
     [Fact]
-    public void LegacyStoredKeyInfo_LeavesTheInstanceIdNull()
+    public void StoredKeyInfo_RefusesADefaultInstanceId_InAnInitializerAndAWithExpression()
     {
-        var info = new StoredKeyInfo { Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32] };
+        // Every key a store holds has an instance (issue #118): an info without one would let a
+        // caller fall back to the alias and silently sign under whatever key the alias holds now.
+        var initializer = () => new StoredKeyInfo
+        {
+            Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = default,
+        };
+        initializer.Should().Throw<ArgumentException>().WithParameterName(nameof(StoredKeyInfo.InstanceId));
 
-        info.InstanceId.Should().BeNull("adding the property must not change any pre-existing path");
+        var valid = new StoredKeyInfo
+        {
+            Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = new KeyInstanceId("one"),
+        };
+        var withDefault = () => valid with { InstanceId = default };
+        withDefault.Should().Throw<ArgumentException>().WithParameterName(nameof(StoredKeyInfo.InstanceId));
+        valid.InstanceId.Should().Be(new KeyInstanceId("one"));
     }
 
     [Fact]

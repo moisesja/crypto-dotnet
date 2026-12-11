@@ -80,14 +80,20 @@ public class RandomSourceIsolationTests
             crypto.DeriveSharedSecret(keyType, ours.PrivateKey, theirs.PublicKey).Should().NotBeEmpty();
         }
 
-        // The reference key stores, built from the container's services: they generate keys too.
-        using var store = new InMemoryKeyStore(generator, crypto);
-        using var capableStore = new CapableInMemoryKeyStore(
+        // The reference key store, built from the container's services: it generates keys too.
+        using var store = new CapableInMemoryKeyStore(
             generator, crypto, provider.GetRequiredService<IBbsCryptoProvider>());
         foreach (var keyType in Enum.GetValues<KeyType>())
         {
-            (await store.GenerateAsync($"plain-{keyType}", keyType)).KeyType.Should().Be(keyType);
-            (await capableStore.GenerateAsync($"capable-{keyType}", keyType)).KeyType.Should().Be(keyType);
+            var first = await store.GenerateAsync(
+                new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), $"first-{keyType}", keyType));
+            var second = await store.GenerateAsync(
+                new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), $"second-{keyType}", keyType));
+
+            first.Info.KeyType.Should().Be(keyType);
+            second.Info.KeyType.Should().Be(keyType);
+            first.Info.PublicKey.Should().NotEqual(second.Info.PublicKey,
+                $"two {keyType} keys the store generated must differ whatever IRandomSource is registered");
         }
 
         hostile.Calls.Should().Be(0,

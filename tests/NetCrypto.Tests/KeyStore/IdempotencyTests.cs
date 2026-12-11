@@ -24,7 +24,7 @@ public class IdempotencyTests
         second.Replayed.Should().BeTrue();
         second.InstanceId.Should().Be(first.InstanceId);
         second.Info.Should().Be(first.Info);
-        (await store.ListAsync()).Should().ContainSingle("a retry must not double-create").Which.Should().Be("k");
+        (await store.ListKeysAsync()).Should().ContainSingle("a retry must not double-create").Which.Should().Be(first.Info);
     }
 
     [Fact]
@@ -32,7 +32,7 @@ public class IdempotencyTests
     {
         using var store = CapableStoreTestSupport.NewStore(_backend, "ns");
         var operationId = CapableStoreTestSupport.NewOperationId();
-        await store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.P256));
+        var original = await store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.P256));
 
         var differentAlias = () => store.GenerateAsync(new KeyGenerateRequest(operationId, "other", KeyType.P256));
         (await differentAlias.Should().ThrowAsync<KeyStoreException>())
@@ -42,7 +42,7 @@ public class IdempotencyTests
         (await differentKeyType.Should().ThrowAsync<KeyStoreException>())
             .Which.Error.Should().Be(KeyStoreError.IdempotencyConflict);
 
-        (await store.ListAsync()).Should().Equal("k");
+        (await store.ListKeysAsync()).Should().Equal(original.Info);
     }
 
     [Fact]
@@ -123,12 +123,12 @@ public class IdempotencyTests
     {
         using var store = CapableStoreTestSupport.NewStore(_backend, "ns");
         await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
-        var before = await store.ListAsync();
+        var before = await store.ListKeysAsync();
 
         var unknown = await store.GetMutationOutcomeAsync(KeyMutationKind.Generate, CapableStoreTestSupport.NewOperationId());
 
         unknown.Should().BeNull();
-        (await store.ListAsync()).Should().Equal(before);
+        (await store.ListKeysAsync()).Should().Equal(before);
     }
 
     [Fact]

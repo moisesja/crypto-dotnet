@@ -121,18 +121,4 @@ public class AlgorithmEncodingTests
             .Which.Error.Should().Be(KeyStoreError.Unsupported);
         crypto.AgreeCalls.Should().Be(0);
     }
-
-    [Fact]
-    public async Task LegacySignAsync_KeepsTheDerDefault_Unchanged()
-    {
-        using var store = CapableStoreTestSupport.NewStore();
-        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P256);
-        var data = "payload"u8.ToArray();
-
-        var legacy = await store.SignAsync(alias, data);
-        var explicitDer = await store.SignAsync(new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es256Der, data));
-
-        legacy[0].Should().Be(0x30);
-        explicitDer[0].Should().Be(0x30);
-    }
 }

@@ -111,7 +111,7 @@ public class CapabilityHonestyTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var (alias, instanceId) = await store.SeedAsync("k", keyType);
-        var before = await store.ListAsync();
+        var before = await store.ListKeysAsync();
 
         var act = () => store.SignAsync(
             new KeySignRequest(alias, instanceId, new KeyStoreAlgorithmId(algorithmId), new byte[] { 1, 2, 3 }));
@@ -119,7 +119,7 @@ public class CapabilityHonestyTests
         (await act.Should().ThrowAsync<KeyStoreException>())
             .Which.Error.Should().Be(KeyStoreError.Unsupported);
 
-        (await store.ListAsync()).Should().Equal(before, "a refused operation must not change store contents");
+        (await store.ListKeysAsync()).Should().Equal(before, "a refused operation must not change store contents");
         (await store.GetInfoAsync(alias, instanceId)).Should().NotBeNull();
     }
 
@@ -133,7 +133,7 @@ public class CapabilityHonestyTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", (KeyType)999));
 
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
-        (await store.ListAsync()).Should().BeEmpty();
+        (await store.ListKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]

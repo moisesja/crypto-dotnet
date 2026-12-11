@@ -22,8 +22,8 @@ public class NamespaceIsolationTests
 
         (await tenantB.GetInfoAsync("shared-name", created.InstanceId)).Should().BeNull();
         (await tenantB.GetInfoAsync("shared-name")).Should().BeNull();
-        (await tenantB.ListAsync()).Should().BeEmpty();
-        (await tenantA.ListAsync()).Should().Equal("shared-name");
+        (await tenantB.ListKeysAsync()).Should().BeEmpty();
+        (await tenantA.ListKeysAsync()).Should().ContainSingle().Which.Should().Be(created.Info);
     }
 
     [Fact]
@@ -35,12 +35,9 @@ public class NamespaceIsolationTests
         var created = await tenantA.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
 
-        var capable = () => tenantB.SignAsync(
+        var act = () => tenantB.SignAsync(
             new KeySignRequest("k", created.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
-        await capable.Should().ThrowAsync<KeyNotFoundException>();
-
-        var legacy = () => tenantB.SignAsync("k", "x"u8.ToArray());
-        await legacy.Should().ThrowAsync<KeyNotFoundException>("the inherited members are scoped too");
+        await act.Should().ThrowAsync<KeyNotFoundException>();
     }
 
     [Fact]
@@ -53,19 +50,16 @@ public class NamespaceIsolationTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519));
         using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
 
-        var capable = () => tenantB.DeriveSharedSecretAsync(
+        var act = () => tenantB.DeriveSharedSecretAsync(
             new KeyAgreementRequest("k", created.InstanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
-        await capable.Should().ThrowAsync<KeyNotFoundException>();
-
-        var legacy = () => tenantB.DeriveSharedSecretAsync("k", peer.PublicKey);
-        await legacy.Should().ThrowAsync<KeyNotFoundException>();
+        await act.Should().ThrowAsync<KeyNotFoundException>();
     }
 
     [Fact]
     public async Task ANeighbourNamespace_CannotListDigestSignOrCreateASignerForTheKey()
     {
-        // The issue #117 members are scoped like every other: the request-based replacements for
-        // ListAsync, SignDigestAsync and CreateSignerAsync see only their own namespace.
+        // The issue #117 members are scoped like every other: ListKeysAsync, the digest request and
+        // the instance-bound CreateSignerAsync see only their own namespace.
         using var tenantA = CapableStoreTestSupport.NewStore(_backend, "tenant-a");
         using var tenantB = CapableStoreTestSupport.NewStore(_backend, "tenant-b");
 
@@ -91,24 +85,11 @@ public class NamespaceIsolationTests
         var created = await tenantA.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
-        var capable = await tenantB.DeleteAsync(
+        var result = await tenantB.DeleteAsync(
             new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", created.InstanceId));
-        capable.Deleted.Should().BeFalse();
+        result.Deleted.Should().BeFalse();
 
-        (await tenantB.DeleteAsync("k")).Should().BeFalse();
-        (await tenantA.GetInfoAsync("k", created.InstanceId)).Should().NotBeNull("the key survived both attempts");
-    }
-
-    [Fact]
-    public async Task ANeighbourNamespace_CannotCreateASignerForTheKey()
-    {
-        using var tenantA = CapableStoreTestSupport.NewStore(_backend, "tenant-a");
-        using var tenantB = CapableStoreTestSupport.NewStore(_backend, "tenant-b");
-
-        await tenantA.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
-
-        var act = () => tenantB.CreateSignerAsync("k");
-        await act.Should().ThrowAsync<KeyNotFoundException>();
+        (await tenantA.GetInfoAsync("k", created.InstanceId)).Should().NotBeNull("the key survived the attempt");
     }
 
     [Fact]
@@ -164,7 +145,7 @@ public class NamespaceIsolationTests
 
         _backend.Dispose();
 
-        var act = () => tenantA.ListAsync();
+        var act = () => tenantA.ListKeysAsync();
         await act.Should().ThrowAsync<ObjectDisposedException>();
     }
 }

@@ -45,7 +45,7 @@ public class GeneratorOwnershipTests
             copies.Copies[0], "the store keeps the copy that only it references");
 
         var signature = await store.SignAsync(
-            new KeySignRequest("k", info.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+            new KeySignRequest("k", info.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, info.PublicKey, Payload, signature)
             .Should().BeTrue("the stored copy is the validated key");
     }
@@ -80,7 +80,7 @@ public class GeneratorOwnershipTests
             generator.Returned[0], "the first alias holds the store's copy, not the generator's instance");
 
         var signature = await store.SignAsync(
-            new KeySignRequest("a", first.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+            new KeySignRequest("a", first.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, first.PublicKey, Payload, signature)
             .Should().BeTrue("the key stored under the first alias was neither shared nor wiped");
     }
@@ -166,7 +166,7 @@ public class GeneratorOwnershipTests
         }
 
         var signature = await store.SignAsync(
-            new KeySignRequest("k", info.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+            new KeySignRequest("k", info.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, keyA.PublicKey, Payload, signature)
             .Should().BeTrue("the stored key signs under the public key it advertises");
     }
@@ -262,7 +262,7 @@ public class GeneratorOwnershipTests
         copies.Copies.Should().ContainSingle();
         backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(copies.Copies[0], "the call stored its copy");
         var signature = await store.SignAsync(
-            new KeySignRequest("k", info!.InstanceId!.Value, KeyStoreAlgorithms.Ed25519, Payload));
+            new KeySignRequest("k", info!.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, info.PublicKey, Payload, signature)
             .Should().BeTrue("the stored copy is the validated key");
     }

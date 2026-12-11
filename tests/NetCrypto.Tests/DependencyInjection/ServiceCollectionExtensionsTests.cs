@@ -9,7 +9,7 @@ namespace NetCrypto.Tests.DependencyInjection;
 /// <summary>
 /// FR-9 acceptance tests for <see cref="ServiceCollectionExtensions.AddNetCrypto"/>:
 /// default singleton registrations via TryAdd (the Posture-1 swap seam) and the
-/// deliberate absence of an <see cref="IKeyStore"/> registration.
+/// deliberate absence of any key-store registration.
 /// </summary>
 public class ServiceCollectionExtensionsTests
 {
@@ -215,17 +215,21 @@ public class ServiceCollectionExtensionsTests
     }
 
     // ----------------------------------------------------------------
-    // FR-9 AC: IKeyStore is NOT registered (no default store exists).
+    // FR-9 AC: ICapableKeyStore is NOT registered (no default store
+    // exists), and neither is the in-memory implementation.
     // ----------------------------------------------------------------
 
     [Fact]
-    public void AddNetCrypto_GetServiceIKeyStore_ReturnsNull()
+    public void AddNetCrypto_GetServiceICapableKeyStore_ReturnsNull()
     {
         using var provider = new ServiceCollection()
             .AddNetCrypto()
             .BuildServiceProvider();
 
-        provider.GetService<IKeyStore>().Should().BeNull();
+        provider.GetService<ICapableKeyStore>().Should().BeNull(
+            "a key store is a custody decision the consumer makes; AddNetCrypto registers none");
+        provider.GetService<CapableInMemoryKeyStore>().Should().BeNull(
+            "the in-memory store is a development and test store, never a silent default");
     }
 
     // ----------------------------------------------------------------

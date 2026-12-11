@@ -4,9 +4,9 @@ namespace NetCrypto.Tests.KeyStore;
 
 /// <summary>
 /// Issue #117 — <see cref="ICapableKeyStore.ListKeysAsync"/>: every key in the instance's
-/// namespace with its alias, key type, public key and a non-null <see cref="KeyInstanceId"/>. It
-/// replaces the alias-only <see cref="IKeyStore.ListAsync"/> and is how a caller discovers the
-/// instance an alias currently holds.
+/// namespace with its alias, key type, public key and <see cref="KeyInstanceId"/>. It replaced the
+/// alias-only <c>IKeyStore.ListAsync</c> (removed in 2.0.0, issue #118) and is how a caller
+/// discovers the instance an alias currently holds.
 /// </summary>
 public class KeyEnumerationTests
 {
@@ -14,45 +14,41 @@ public class KeyEnumerationTests
     public async Task ListKeysAsync_ListsEveryKey_WithTheInstanceIdItsMutationReturned()
     {
         using var store = CapableStoreTestSupport.NewStore();
-        using var importedPair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P256);
-        // The legacy import takes ownership of the pair, so the store disposes it.
-        var legacyPair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
-        var legacyPublicKey = legacyPair.PublicKey;
+        using var importedP256 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.P256);
+        using var importedX25519 = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
+        using var p256Material = TransferableKeyMaterial.FromKeyPair(importedP256);
+        using var x25519Material = TransferableKeyMaterial.FromKeyPair(importedX25519);
 
-        var requestGenerated = await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "a-request-generated", KeyType.Ed25519));
-        var requestImported = await store.ImportAsync(new KeyImportRequest(
-            CapableStoreTestSupport.NewOperationId(), "b-request-imported", TransferableKeyMaterial.FromKeyPair(importedPair)));
-        var legacyGenerated = await store.GenerateAsync("c-legacy-generated", KeyType.Secp256k1);
-        var legacyImported = await store.ImportAsync("d-legacy-imported", legacyPair);
+        var mutations = new[]
+        {
+            await store.GenerateAsync(
+                new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "a-generated", KeyType.Ed25519)),
+            await store.ImportAsync(
+                new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "b-imported", p256Material)),
+            await store.GenerateAsync(
+                new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "c-generated", KeyType.Secp256k1)),
+            await store.ImportAsync(
+                new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "d-imported", x25519Material)),
+        };
 
         var listed = await store.ListKeysAsync();
 
-        listed.Select(info => info.Alias).Should().Equal(
-            "a-request-generated", "b-request-imported", "c-legacy-generated", "d-legacy-imported");
-        listed.Should().OnlyContain(info => info.InstanceId != null);
-
-        listed[0].InstanceId.Should().Be(requestGenerated.InstanceId);
-        listed[0].KeyType.Should().Be(KeyType.Ed25519);
-        listed[0].PublicKey.Should().Equal(requestGenerated.Info.PublicKey);
-
-        listed[1].InstanceId.Should().Be(requestImported.InstanceId);
-        listed[1].KeyType.Should().Be(KeyType.P256);
-        listed[1].PublicKey.Should().Equal(importedPair.PublicKey);
-
-        listed[2].InstanceId.Should().Be((await store.GetInfoAsync("c-legacy-generated"))!.InstanceId);
-        listed[2].InstanceId.Should().Be(legacyGenerated.InstanceId);
-        listed[2].KeyType.Should().Be(KeyType.Secp256k1);
-        listed[2].PublicKey.Should().Equal(legacyGenerated.PublicKey);
-
-        listed[3].InstanceId.Should().Be((await store.GetInfoAsync("d-legacy-imported"))!.InstanceId);
-        listed[3].InstanceId.Should().Be(legacyImported.InstanceId);
-        listed[3].KeyType.Should().Be(KeyType.X25519);
-        listed[3].PublicKey.Should().Equal(legacyPublicKey);
+        listed.Select(info => info.Alias).Should().Equal("a-generated", "b-imported", "c-generated", "d-imported");
+        listed.Select(info => info.InstanceId).Should().Equal(mutations.Select(mutation => mutation.InstanceId),
+            "each listed key carries the instance id its generate or import returned");
+        listed.Should().Equal(mutations.Select(mutation => mutation.Info),
+            "each listed info is the info its mutation returned");
+        listed.Select(info => info.KeyType).Should().Equal(KeyType.Ed25519, KeyType.P256, KeyType.Secp256k1, KeyType.X25519);
+        listed[1].PublicKey.Should().Equal(importedP256.PublicKey);
+        listed[3].PublicKey.Should().Equal(importedX25519.PublicKey);
 
         foreach (var info in listed)
-            (await store.GetInfoAsync(info.Alias, info.InstanceId!.Value)).Should().Be(info,
+        {
+            (await store.GetInfoAsync(info.Alias)).Should().Be(info,
+                "the alias lookup reports the instance the alias holds: the one ListKeysAsync lists and the mutation returned");
+            (await store.GetInfoAsync(info.Alias, info.InstanceId)).Should().Be(info,
                 "each listed info is what the instance lookup returns");
+        }
     }
 
     [Fact]
