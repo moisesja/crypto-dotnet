@@ -1248,10 +1248,17 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] Migrated tests under `tests/NetDid.Core.Tests/Jwk/` pass unmodified.
 - [ ] Round-trip per supported key type: raw key → JWK → `ExtractPublicKey` → identical bytes + `KeyType`.
 - [ ] `ToPrivateJwk` includes `d`; `ToPublicJwk` output contains no private material (assert `D == null`).
-- [ ] **Ed25519 and X25519 JWKs (#59).** An OKP JWK for either curve must have an `x` coordinate
-  that decodes to exactly 32 bytes. `ExtractPublicKey` throws `ArgumentException(jwk)` for the
-  wrong length. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` when
-  supplied the wrong length. These checks validate the encoding length.
+- [ ] **OKP encoding lengths (#59).** Ed25519 and X25519 require exactly 32 public-key bytes,
+  BLS12-381 G1 requires 48, and G2 requires 96. `ExtractPublicKey` throws
+  `ArgumentException(jwk)` for an `x` coordinate that decodes to the wrong length, including
+  zero bytes. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` for a
+  wrong length. OKP conversion to JWK checks the length. BLS extraction also applies the point
+  checks below.
+- [ ] **Private encoding lengths (#59).** `ToPrivateJwk` and its `KeyPair` convenience method
+  require the raw private-key width for the pair's type. P-384 requires 48 bytes, P-521 requires
+  66, and each other supported type requires 32. A wrong length throws
+  `ArgumentException(privateKey)` after public conversion succeeds. The transient private
+  copy is wiped even when the length check fails.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
@@ -1934,9 +1941,10 @@ or P-521 key, validate its complete affine point against the stated curve. An in
 uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129).
 
 **Ed25519 and X25519 point predicate.** `IsValidEcPoint` throws
-`ArgumentNullException(rawKey)` for these key types and returns `true` for non-null inputs
-because no SEC1 point check applies. Public-key import and JWK conversion check the required
-key length at their respective boundaries (FR-6, FR-8, issue #59).
+`ArgumentNullException(rawKey)` for these key types and tests the encoding length of non-null
+inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
+branches treat null as a failed point check, preserving their existing predicate contract
+(FR-6, FR-19 and issues #54 and #59).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

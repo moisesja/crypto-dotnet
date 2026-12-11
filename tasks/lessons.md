@@ -1000,3 +1000,19 @@ behavioral coverage in the issue plan.
 
 → Rule: [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md), step 4.
 The normalizer and strict import contracts live in FR-19 and NFR-3.
+
+## L51 — Evidence has the scope and revision of the check that produced it
+
+The #132 review found that a parameter-name mutation had been recorded where the issue
+requested evidence from reverting the guard. The mutation measured only whether the
+assertions checked `ParamName`. The external reviewer found two additional regressions,
+both for empty JWK coordinates. The same PR carried a local test count from before
+retargeting to `main`, when the test suite was smaller.
+
+The follow-up attributes the independent baseline result to its reviewer, records which
+cases preserve established behavior, and reruns the build and the available conformance
+suite against the reviewed base. The task record identifies the limits of the defensive
+review and the scope of the test filter.
+
+→ Rule: AGENTS.md §4 and [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md),
+step 4. See [the external review](https://github.com/moisesja/crypto-dotnet/pull/132#pullrequestreview-6302096529).
