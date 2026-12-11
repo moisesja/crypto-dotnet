@@ -94,3 +94,51 @@ Status of the posted findings:
    `EcPointValidatorTests.ExtractPublicKey_OffCurveJwk_Throws`.
 
 New, minor: L50 omits the blocking finding from its account of the review.
+
+## Re-review at `5aab6f4`
+
+Posted as a comment review:
+https://github.com/moisesja/crypto-dotnet/pull/131#pullrequestreview-6301842853
+
+Verdict: code and tests approved; the blocking finding is closed. One procedural gate is left:
+the adversarial pass, which the owner runs or waives. All six checks pass at `5aab6f4`.
+`src/` is unchanged since `465fcb0`.
+
+- [x] Read the new head, the incremental diff `465fcb0..5aab6f4`, the revised PR body and plan file.
+- [x] Check what the two new test commits (call-chain check, ACVP cases) actually pin.
+- [x] Verify the ACVP fixture against its pinned upstream source.
+- [x] Rebuild; repeat the revert and the Y-unbound mutation on the compression path.
+- [x] Post the re-review on the PR.
+
+What was run (macOS arm64, Release, BBS native library not built; 302 tests in five related
+classes, all passing unmodified):
+
+- Fixture: byte-identical to `internalProjection.json` at ACVP-Server `a9496ad`, SHA-256
+  `b8c47508838e8fb9f57eac1fbfda75a4f0b7d340e3a685bc667a19fc8c8c4aaa`.
+- Arithmetic on the nine supported-curve cases: the three `point not on curve` cases (tcId 6,
+  9, 10) have an in-range X that is a real x-coordinate, with a non-matching Y. tcId 5 (P-256)
+  has a 33-byte X and tcId 7 (P-384) a 49-byte Y; tcId 11 (P-521) is fixed-width with X >= p.
+- Source file restored to `main`: 19 failures (12 hand-made rejection rows, ACVP 6, 9, 10, 11,
+  three call-chain rows).
+- Y-unbound mutation in `NormalizeNistPoint` only: 4 failures (ACVP 6, 9, 10, one call-chain row).
+  The same mutation passed 289 of 289 at `465fcb0`.
+- Validator call kept but skipped at run time for P-256: 5 failures (ACVP 6, four P-256
+  rejection rows). All three call-chain rows pass.
+
+Not run: the full suite locally, and the hostile-input probe from the first review.
+
+Status of the posted findings:
+
+1. Closed. The ACVP `point not on curve` cases pin real X with wrong Y on all three curves.
+2. Open, procedural. Revert proof recorded in the PR's plan file. The adversarial-pass skill
+   has not been run; run it before merge or record an owner waiver in the PR.
+3. to 6. Resolved at `465fcb0`.
+
+Non-blocking, posted:
+
+- tcId 5 and 7 are NIST-invalid keys asserted as passed through, under a test named
+  `…MatchesPublishedKeyVerification`. Add a strict-import rejection assertion or rename.
+- The call-chain test checks that a `call` opcode exists, not that it runs, and breaks on a
+  private rename. Redundant now.
+- The fixture carries NIST sample `d` values; a secret scanner may flag it.
+- The PR plan file's "record external review" checkbox is unchecked.
