@@ -9,10 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- CI checks that all six native BBS exports return their documented error code
-  quietly on representative invalid inputs. The release profile explicitly uses
-  Rust's unwind strategy and preserves the active panic hook. (#42)
-
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key
@@ -252,6 +248,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- NIST point compression could turn an invalid P-256, P-384 or P-521 encoding into a
+  different public key. `NormalizeToCompressed` now checks the complete affine point before
+  compression and reports invalid uncompressed input as `ArgumentException(publicKey)`.
+  `ToUncompressed` validates the same NIST point bytes it returns. (#129)
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and
   `InMemoryKeyStore.GenerateAsync`, which could leave a generated private key unwiped in memory
   when they failed after generating it, are removed (see Changed). The request-based generate runs
@@ -301,14 +301,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The BBS native library checks the available message framing before reserving
+  storage and rejects undersized proofs before decoding them. (#42)
+
 - Ed25519 and X25519 JWK conversion requires exactly 32 public-key bytes on
   input and output. Invalid lengths name `jwk` during extraction and
   `publicKey` during conversion to JWK. `IsValidEcPoint` rejects a null input
   for either type with `ArgumentNullException(rawKey)`. (#59)
-
-- `NormalizeToCompressed` validates both coordinates of uncompressed P-256, P-384 and P-521
-  keys before compression. Invalid points and the SEC1 infinity encoding throw
-  `ArgumentException` naming `publicKey`. (#129)
 
 - `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
   requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
