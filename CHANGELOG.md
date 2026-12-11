@@ -257,6 +257,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
+  requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
+  except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`.
+  (#113)
+  - `DefaultCryptoProvider.Sign` and `Verify`, all four overloads, name `keyType` for X25519 or a
+    key type outside the enum. So does `KeyPairSigner.SignAsync` over `DefaultCryptoProvider`, for
+    such a key pair: `keyType` is the key pair's key type, not a parameter of `SignAsync`.
+    `DeriveSharedSecret` already named `keyType`.
+  - `DefaultKeyGenerator.Generate` and `FromPrivateKey` name `keyType` for a value outside the enum.
+  - `JwkConverter.ExtractPublicKey` names `jwk` for an unsupported `kty` or `crv`.
+  - `JwkConverter.ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the enum.
+    `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)`, `KeyPair.ToPublicJwk()` and
+    `KeyPair.ToPrivateJwk()` name `keyPair` for such a pair. These five name `publicKey` for a
+    compressed secp256k1 point that is not on the curve, the name their wrong-length check
+    already used.
+  - `KeyTypeExtensions.FromMulticodec` names `codec` for an unknown code. `NormalizeToCompressed`
+    names `publicKey` for an uncompressed secp256k1 point that is not on the curve.
+
+  The capable store and `KeyInstanceSigner` never pass these key types to the provider: they
+  refuse them first under their own contracts, as before.
+
 - `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` removes and records nothing when its
   `TimeProvider` disposes the store or its backend during the call. It reports
   `ObjectDisposedException` when the clock then returns or throws `ObjectDisposedException`, and

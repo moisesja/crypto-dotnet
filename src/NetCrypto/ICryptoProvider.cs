@@ -21,6 +21,10 @@ public interface ICryptoProvider
     /// </summary>
     /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst
     /// when importing the 32-byte private key for signing.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> cannot sign:
+    /// <see cref="KeyType.X25519"/>, or a value outside the enum. <see cref="DefaultCryptoProvider"/>
+    /// names <paramref name="keyType"/>, and names <paramref name="privateKey"/> for a private key
+    /// that is not valid for the key type.</exception>
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data);
 
     /// <summary>
@@ -53,6 +57,9 @@ public interface ICryptoProvider
     /// <exception cref="TypeInitializationException">The default BLS implementation cannot
     /// initialize its native point decoder, for example because blst is missing. A wrong length
     /// or a clear compression bit on either input returns <c>false</c> before that decoder runs.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> cannot verify:
+    /// <see cref="KeyType.X25519"/>, or a value outside the enum. <see cref="DefaultCryptoProvider"/>
+    /// names <paramref name="keyType"/>.</exception>
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 
     /// <summary>
@@ -63,6 +70,11 @@ public interface ICryptoProvider
     /// </summary>
     /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst
     /// when importing the 32-byte private key for signing.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> cannot sign:
+    /// <see cref="KeyType.X25519"/>, or a value outside the enum. Or <paramref name="format"/> is not
+    /// a defined <see cref="EcdsaSignatureFormat"/>. <see cref="DefaultCryptoProvider"/> names the
+    /// parameter at fault, <paramref name="format"/> when both are, and names
+    /// <paramref name="privateKey"/> for a private key that is not valid for the key type.</exception>
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, EcdsaSignatureFormat format);
 
     /// <summary>
@@ -80,6 +92,10 @@ public interface ICryptoProvider
     /// <exception cref="TypeInitializationException">The default BLS implementation cannot
     /// initialize its native point decoder, for example because blst is missing. A wrong length
     /// or a clear compression bit on either input returns <c>false</c> before that decoder runs.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> cannot verify:
+    /// <see cref="KeyType.X25519"/>, or a value outside the enum. Or <paramref name="format"/> is not
+    /// a defined <see cref="EcdsaSignatureFormat"/>. <see cref="DefaultCryptoProvider"/> names the
+    /// parameter at fault, <paramref name="format"/> when both are.</exception>
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, EcdsaSignatureFormat format);
 
     /// <summary>

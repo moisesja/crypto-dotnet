@@ -105,7 +105,7 @@ Migrate `KeyType` (enum: Ed25519, X25519, P256, P384, Secp256k1, Bls12381G1, Bls
 **Acceptance criteria:**
 - [ ] All six types compile in namespace `NetCrypto` with public surface byte-identical to source (verified by API-surface diff, NFR-1).
 - [ ] `MultibasePublicKey` on `KeyPair`/`PublicKeyReference`/`StoredKeyInfo` produces output identical to net-did for the same inputs (parity test: fixed Ed25519 key → expected `z6Mk…` string captured from net-did before migration).
-- [ ] Round-trip test per key type: `GetMulticodec` → `FromMulticodec` is identity for all 8 members; `FromMulticodec(unknown)` throws `ArgumentException`.
+- [ ] Round-trip test per key type: `GetMulticodec` → `FromMulticodec` is identity for all 8 members; `FromMulticodec(unknown)` throws `ArgumentException` naming `codec` (issue #113).
 
 ### FR-2 — Core crypto interfaces
 
@@ -123,7 +123,8 @@ Migrate verbatim, including: Ed25519 (NSec, 32-byte seed private keys), NIST ECD
 - [ ] All net-did tests under `tests/NetDid.Core.Tests/Crypto/` covering this class migrate (namespaces re-pointed only) and pass unmodified in assertion content.
 - [ ] Both BLS `Verify` overloads require compressed keys and signatures. G1 keys take a 48-byte public key and 96-byte signature, G2 keys a 96-byte public key and 48-byte signature. Uncompressed inputs return `false`. Decode private snapshots so both the managed length and flag checks and the native decoder see the same bytes.
 - [ ] Cross-format test: P-256 signature produced as DER verifies as DER and fails (returns `false`, no throw) when verified as IeeeP1363, and vice versa.
-- [ ] Two-party agreement test per ECDH-capable type (X25519, P-256, P-384, P-521): independently generated pairs derive byte-identical shared secrets from both sides; a non-ECDH key type (e.g. Ed25519) throws `ArgumentException`.
+- [ ] Two-party agreement test per ECDH-capable type (X25519, P-256, P-384, P-521): independently generated pairs derive byte-identical shared secrets from both sides; a non-ECDH key type (e.g. Ed25519) throws `ArgumentException` naming `keyType`.
+- [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113).
 - [ ] Ed25519 sign/verify validated against RFC 8032 §7.1 test vectors (TEST 1–3 minimum: secret key, public key, message, expected signature).
 - [ ] secp256k1 signing emits low-S; verification accepts both a valid low-S compact signature and its high-S `(R, n-S)` equivalent through both overloads. Zero/out-of-range scalars, malformed lengths, wrong data, and wrong keys still return `false` without leaking backend exceptions (issue #23).
 - [ ] No type from NSec/NBitcoin/Nethermind appears in any public signature (NFR-1).
@@ -365,6 +366,7 @@ Migrate `DefaultKeyGenerator` verbatim: `Generate`/`FromPrivateKey`/`FromPublicK
 - [ ] Migrated tests pass unmodified.
 - [ ] Per key type: `Generate(t)` → sign/verify round-trip via `DefaultCryptoProvider` succeeds (BBS types via BLS sign/verify).
 - [ ] Ed25519→X25519 derivation: key-pair path and public-only path produce the same X25519 public key for the same Ed25519 input; derived pair performs successful `KeyAgreement` against an independently generated X25519 pair.
+- [ ] `Generate` and `FromPrivateKey` throw `ArgumentException` naming `keyType` for a value outside the enum (issue #113). `FromPublicKey` names `publicKey` for every invalid input, an undefined key type included, as `IKeyGenerator` documents.
 - [ ] **BLS12-381 public-key import (issue #54).** `FromPublicKey(Bls12381G1 | Bls12381G2, …)` returns a
   reference only for the canonical compressed encoding (48 / 96 bytes, draft-10 Appendix B.2) of a point
   in the prime-order subgroup other than the identity — draft-irtf-cfrg-bbs-signatures-10 §4.2.4.6
@@ -1209,6 +1211,13 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   applies FR-6's BLS import rule to `x` and throws `ArgumentException(jwk)` for a wrong length, the identity, an
   off-curve or outside-the-subgroup point, or a non-canonical encoding. (`ArgumentException`, not the EC
   branch's `CryptographicException`, per NFR-3.)
+- [ ] **Parameter names for unsupported input (issue #113).** `ExtractPublicKey` throws
+  `ArgumentException(jwk)` for a `kty` other than `OKP` or `EC` (case-sensitive, `null` included) and for a
+  `crv` its `kty` does not support. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
+  enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyPair` for
+  a pair whose key type is outside the enum. On all of them, a 33-byte compressed secp256k1 point whose `x`
+  is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the name their wrong-length
+  check uses.
 
 ### FR-9 — Dependency-injection registration
 
@@ -1610,7 +1619,9 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
 - [ ] NFR-3 negatives: null → `ArgumentNullException(publicKey)`; non-EC key type →
   `ArgumentException(keyType)`; wrong length/prefix, compressed X with no curve solution,
   off-curve uncompressed point, and the identity encoding → `ArgumentException(publicKey)` —
-  never a leaked `CryptographicException` or backend exception.
+  never a leaked `CryptographicException` or backend exception. In the other direction,
+  `NormalizeToCompressed(Secp256k1, …)` throws `ArgumentException(publicKey)` for a 65-byte `0x04`
+  point that is not on the curve (issue #113).
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
@@ -1842,7 +1853,7 @@ No type from `NSec.*`, `NBitcoin.*`, `Nethermind.*`, or `NetCrypto.Native` in an
 Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8.x). **AC:** dependency-graph check from AC-1.
 
 ### NFR-3 — Input validation
-Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
+Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. A method that rejects a value it does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

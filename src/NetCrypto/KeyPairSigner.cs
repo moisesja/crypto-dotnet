@@ -13,7 +13,11 @@ namespace NetCrypto;
 /// a temporary private-key copy, which the signer wipes when the call finishes. Signing requires
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
 /// For a signing algorithm, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
-/// the provider is invoked, even if a custom provider accepts that representation.
+/// the provider is invoked, even if a custom provider accepts that representation. For a key type with
+/// no signing algorithm, <see cref="KeyType.X25519"/> or a value outside the enum, a different length
+/// instead raises the <see cref="ArgumentException"/> that <see cref="DefaultCryptoProvider"/> raises
+/// for that key type, naming <c>keyType</c>, the key pair's, not a parameter of this class. A key of
+/// the right length reaches the provider, and <see cref="DefaultCryptoProvider"/> rejects it the same way.
 /// Both signing methods check their cancellation token once, after the signer's own checks and
 /// before the private key is borrowed or signing begins. For <see cref="SignDigestAsync"/> those
 /// checks include the key type, which the key pair's public metadata answers. A key that is not
