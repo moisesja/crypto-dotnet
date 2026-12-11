@@ -90,6 +90,88 @@ public class RecoverableDigestSignerTests
     }
 
     [Fact]
+    public async Task KeyPairSigner_AnOversizedPublicHalf_IsRefused_WithoutCopyingIt()
+    {
+        // PR #125 re-review at 8d940a2: the check read KeyPair.PublicKey, which clones the whole
+        // public half, on every call. A caller-assembled pair can carry a public half of any length.
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        var huge = new byte[16 * 1024 * 1024];
+        key.PublicKey.CopyTo(huge, 0);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = huge, PrivateKey = key.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("oversized public half"u8);
+
+        // Warm the path once, so the measurement sees only the call under test.
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(digest)).Should().ThrowExactlyAsync<CryptographicException>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Exception? thrown = null;
+        try
+        {
+            await signer.SignDigestAsync(digest);
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        thrown.Should().BeOfType<CryptographicException>();
+        allocated.Should().BeLessThan(64 * 1024, "the public half is read in place, never copied");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_APublicHalfOfAnImpossibleLength_IsRefusedBeforeSigning()
+    {
+        // With a private scalar that signing would refuse (zero), the order is visible: a public
+        // half that is neither 33 nor 65 bytes is refused first, so nothing is signed for it.
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = new byte[64], PrivateKey = new byte[32] }, _crypto);
+
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(new byte[32]))
+            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*64*");
+
+        // A public half of a possible length with the same zero scalar reaches signing, which
+        // refuses the scalar.
+        IRecoverableDigestSigner reachesSigning = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = new byte[32] }, _crypto);
+        await FluentActions.Awaiting(() => reachesSigning.SignDigestAsync(new byte[32]))
+            .Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
+    }
+
+    public static TheoryData<string> InvalidSecp256k1PrivateScalars() => new()
+    {
+        "zero", "n", "n+1", "all 0xFF", "31 bytes", "33 bytes", "empty",
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidSecp256k1PrivateScalars))]
+    public async Task KeyPairSigner_AnInvalidPrivateScalar_IsAnArgumentException_NamingPrivateKey(string variant)
+    {
+        // Pins the documented ArgumentException("privateKey") on SignDigestAsync (round 5 test gap).
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        var n = CurveOrderN.ToByteArray(isUnsigned: true, isBigEndian: true);
+        var nPlusOne = (CurveOrderN + 1).ToByteArray(isUnsigned: true, isBigEndian: true);
+        byte[] scalar = variant switch
+        {
+            "zero" => new byte[32],
+            "n" => n,
+            "n+1" => nPlusOne,
+            "all 0xFF" => Enumerable.Repeat((byte)0xFF, 32).ToArray(),
+            "31 bytes" => new byte[31],
+            "33 bytes" => new byte[33],
+            _ => [],
+        };
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = scalar }, _crypto);
+
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(new byte[32]))
+            .Should().ThrowExactlyAsync<ArgumentException>(variant).WithParameterName("privateKey");
+    }
+
+    [Fact]
     public async Task KeyPairSigner_MismatchedHalves_WithACancelledToken_ReportsTheCancellation_AndSignsNothing()
     {
         // The recovery check comes after signing, so it changes nothing about the order: a
