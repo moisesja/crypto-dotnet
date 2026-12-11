@@ -369,6 +369,54 @@ public class CapableKeyStoreInputValidationTests
     }
 
     [Fact]
+    public async Task AnObjectInitializer_CannotMakeASignDigestCapabilityUnsatisfiable_NamingThePropertySet()
+    {
+        // An object initializer runs the init accessors after the constructor, so it is checked the
+        // way a with expression is: against the values the constructor already validated.
+        using var store = CapableStoreTestSupport.NewStore();
+        var reference = (await store.GetCapabilitiesAsync()).Find(KeyType.Secp256k1, KeyStoreOperation.SignDigest)!;
+
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 64)
+            {
+                Operation = KeyStoreOperation.SignDigest,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Operation");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 32)
+            {
+                KeyType = KeyType.P256,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 32)
+            {
+                MaxInputBytes = 64,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.Generate, null, 64)
+            {
+                MaxInputBytes = 32,
+                Operation = KeyStoreOperation.SignDigest,
+            }
+            .Should().Be(reference, "setting the bound first makes the same capability the store advertises");
+    }
+
+    [Fact]
+    public void AnObjectInitializer_CannotRepairASignDigestCapabilityTheConstructorRefuses()
+    {
+        // The constructor checks its own arguments before any init accessor runs, so an
+        // initializer that would set a valid value is never reached.
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.Secp256k1, KeyStoreOperation.SignDigest, null, 64)
+            {
+                MaxInputBytes = 32,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("MaxInputBytes");
+        FluentActions.Invoking(() => new KeyStoreCapability(KeyType.P256, KeyStoreOperation.SignDigest, null, 32)
+            {
+                KeyType = KeyType.Secp256k1,
+            })
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType");
+    }
+
+    [Fact]
     public async Task ACapabilitySet_CannotHoldASignDigestEntryForP256()
     {
         using var store = CapableStoreTestSupport.NewStore();

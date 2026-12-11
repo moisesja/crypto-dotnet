@@ -568,6 +568,26 @@ public class CapableKeyStoreBoundaryTests
     }
 
     [Fact]
+    public async Task A139ByteP521DerProviderResult_PassesTheLengthCheck_AndFailsVerification()
+    {
+        // 139 bytes is the longest a real P-521 DER signature can be: its values never need a
+        // leading zero. A bound below it would refuse valid signatures by their length.
+        var shaped = LongestDerSignature.ShapedLikeTheLongestP521();
+        shaped.Should().HaveCount(139, "precondition: r and s with top byte 0x01 give 139 bytes of DER");
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])shaped.Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", KeyType.P521);
+        var request = new KeySignRequest(alias, instanceId, KeyStoreAlgorithms.Es512Der, "x"u8.ToArray());
+
+        var thrown = await FluentActions.Awaiting(() => store.SignAsync(request)).Should().ThrowExactlyAsync<KeyStoreException>();
+
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.Which.Message.Should().Contain("does not verify under the public key", "the length check admits it; verification refuses it");
+        crypto.SignCalls.Should().Be(1);
+    }
+
+    [Fact]
     public async Task AWronglySizedSharedSecret_IsRejected()
     {
         var crypto = new HostileCryptoProvider { AgreeReturns = () => new byte[16] };

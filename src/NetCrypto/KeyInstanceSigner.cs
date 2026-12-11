@@ -48,8 +48,13 @@ namespace NetCrypto;
 /// The signer checks its own arguments first: the digest length and key type on
 /// <see cref="SignDigestAsync"/>, and on <see cref="SignAsync"/> the data length against the
 /// capability's <see cref="KeyStoreCapability.MaxInputBytes"/>, before it copies anything. It adds
-/// no cancellation or disposal check of its own: the token is passed to the store unchanged, so
-/// the store's order applies, including a disposed store reported ahead of a cancelled token.
+/// no cancellation or disposal check of its own: the token is passed to the store unchanged. From
+/// a <see cref="CapableInMemoryKeyStore"/> the store's order applies, so a disposed store is
+/// reported ahead of a cancelled token. From any other store, a disposal the store reports is a
+/// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/>, because the
+/// signer cannot confirm it; in that case neither an <see cref="ObjectDisposedException"/> nor an
+/// <see cref="OperationCanceledException"/> reaches the caller, even when the caller's token is
+/// cancelled.
 /// </para>
 /// <para>
 /// <b>What the store throws</b> (FR-7b rule 10), synchronously or through its task, is
@@ -65,7 +70,9 @@ namespace NetCrypto;
 /// <item><description>
 /// <see cref="OperationCanceledException"/>, including <see cref="TaskCanceledException"/>,
 /// passes through only when the caller's token is cancelled, whatever token the exception
-/// carries.
+/// carries. It must be the exception the store throws: one wrapped in an
+/// <see cref="AggregateException"/>, as <see cref="Task.Wait()"/> and
+/// <see cref="Task{TResult}.Result"/> wrap it, is reported as below.
 /// </description></item>
 /// <item><description>
 /// <see cref="ObjectDisposedException"/> passes through only when the signer can see that the
@@ -75,7 +82,8 @@ namespace NetCrypto;
 /// </description></item>
 /// <item><description>
 /// Anything else, including an <see cref="ArgumentException"/> of any subtype, an
-/// <see cref="InvalidOperationException"/>, an <see cref="AggregateException"/>, and a
+/// <see cref="InvalidOperationException"/>, an <see cref="AggregateException"/> (never unwrapped,
+/// whatever it holds: a cancellation or one of the store's signals inside one does not pass), and a
 /// cancellation or disposal that did not pass, is a
 /// <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/>, the store's
 /// exception as its <see cref="Exception.InnerException"/>, and a <c>null</c>
@@ -126,6 +134,10 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// secp256k1 it must be a valid SEC1 point on the curve, compressed (<c>0x02</c>/<c>0x03</c>)
     /// or uncompressed (<c>0x04</c>); a hybrid encoding is refused. The signer keeps the form it
     /// is given, so <see cref="PublicKey"/> and <see cref="MultibasePublicKey"/> match the info.
+    /// <see cref="MultibasePublicKey"/> encodes the bytes as given, as
+    /// <see cref="StoredKeyInfo.MultibasePublicKey"/> does for the same info, so for an
+    /// uncompressed key it is not the compressed-key multikey the multicodec table defines, and
+    /// not an interoperable Multikey or did:key value.
     /// An Ed25519 public key must be 32 bytes, and a BLS12-381 G1 or G2 public key 48 or 96 bytes;
     /// for those the length is all the constructor checks.
     /// </para>
@@ -212,6 +224,12 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     public ReadOnlyMemory<byte> PublicKey => (byte[])_publicKey.Clone();
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The multicodec-prefixed bytes of <see cref="PublicKey"/>, in the form the constructor was
+    /// given, as <see cref="StoredKeyInfo.MultibasePublicKey"/> encodes them for the same info. For
+    /// an uncompressed EC key that is not the compressed-key multikey the multicodec table defines,
+    /// so it is not an interoperable Multikey or did:key value.
+    /// </remarks>
     public string MultibasePublicKey =>
         Multibase.Encode(Multicodec.Prefix(KeyType.GetMulticodec(), _publicKey), MultibaseEncoding.Base58Btc);
 

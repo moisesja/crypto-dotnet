@@ -16,11 +16,15 @@ namespace NetCrypto;
 /// wallet layer's responsibility and are deliberately absent from this library.
 /// </para>
 /// <para>
-/// <b>Validity, not identical bytes.</b> An implementation returns a <em>valid</em> recoverable
+/// <b>Validity, not identical bytes.</b> The contract is a <em>valid</em> recoverable
 /// signature: a 64-byte <c>R‖S</c> with <c>S ≤ n/2</c> and a raw recovery id 0–3 that recovers,
-/// over the given digest, to <see cref="PublicKey"/>. It does not promise the same bytes when
-/// the same digest is signed again: an implementation backed by an HSM or KMS may choose a
-/// random nonce on every call. A caller that needs to recognize a retry's result recovers the
+/// over the given digest, to <see cref="PublicKey"/>. <see cref="KeyStoreSigner"/> and
+/// <see cref="KeyInstanceSigner"/> check that recovery before they return a signature.
+/// <see cref="KeyPairSigner"/> does not: it relies on its <see cref="KeyPair"/>'s public half
+/// belonging to its private half, which pairs from <see cref="DefaultKeyGenerator"/> always do,
+/// and a pair assembled from mismatched halves gives a signature that recovers to another key.
+/// The contract does not promise the same bytes when the same digest is signed again: an
+/// implementation backed by an HSM or KMS may choose a random nonce on every call. A caller that needs to recognize a retry's result recovers the
 /// public key from it rather than comparing bytes. In this library <see cref="KeyPairSigner"/>
 /// is deterministic (RFC 6979 nonces, through <see cref="Secp256k1Recoverable.Sign"/>).
 /// <see cref="KeyInstanceSigner"/> and <see cref="KeyStoreSigner"/> return what their store
@@ -48,7 +52,10 @@ public interface IRecoverableDigestSigner
     /// <returns>
     /// A valid recoverable signature: the 64-byte compact <c>R‖S</c>, low-S normalized
     /// (<c>S ≤ n/2</c>), and the raw recovery id 0–3, which together recover to
-    /// <see cref="PublicKey"/> over <paramref name="digest32"/>. Signing the same digest again may
+    /// <see cref="PublicKey"/> over <paramref name="digest32"/>. <see cref="KeyStoreSigner"/> and
+    /// <see cref="KeyInstanceSigner"/> check that recovery before returning;
+    /// <see cref="KeyPairSigner"/> relies on its <see cref="KeyPair"/>'s public half belonging to
+    /// its private half, which it does not check. Signing the same digest again may
     /// give different bytes; see the remarks on <see cref="IRecoverableDigestSigner"/>.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>

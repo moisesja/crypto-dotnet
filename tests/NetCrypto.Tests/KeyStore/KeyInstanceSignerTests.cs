@@ -457,6 +457,175 @@ public class KeyInstanceSignerTests
     }
 
     [Fact]
+    public async Task ADisposalReportedByAStoreTheSignerCannotSeeInto_WithTheCallersTokenCancelled_IsUnavailable()
+    {
+        // The store's order (disposal ahead of cancellation) reaches the caller only from a
+        // CapableInMemoryKeyStore. From any other store the disposal it reports first is a claim
+        // the signer cannot confirm, so neither the disposal nor the caller's cancellation does.
+        var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var store = new HostileCapableStore(inner);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        inner.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload, cts.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeOfType<ObjectDisposedException>();
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeOfType<ObjectDisposedException>();
+    }
+
+    public static TheoryData<string> DeliveryModes()
+    {
+        var data = new TheoryData<string>();
+        foreach (var delivery in Deliveries)
+            data.Add(delivery);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(DeliveryModes))]
+    public async Task ACancellationOnATokenLinkedToTheCallers_WithTheCallersTokenLive_IsUnavailable(string delivery)
+    {
+        // A token linked to the caller's is cancelled whenever the caller's is, but cancelling it
+        // leaves the caller's live: the store made this cancellation up, whatever token it names.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var linkedSources = new List<CancellationTokenSource>();
+        OperationCanceledException CancelALinkedToken(CancellationToken ct)
+        {
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linkedSources.Add(linked);
+            linked.Cancel();
+            return new OperationCanceledException("cancelled on a token linked to the caller's", linked.Token);
+        }
+
+        OperationCanceledException? signCancellation = null;
+        OperationCanceledException? digestCancellation = null;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, ct) => Deliver<byte[]>(delivery, signCancellation = CancelALinkedToken(ct)),
+            SignDigest = (_, ct) => Deliver<RecoverableSignature>(delivery, digestCancellation = CancelALinkedToken(ct)),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        using var live = new CancellationTokenSource();
+
+        try
+        {
+            var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload, live.Token))
+                .Should().ThrowExactlyAsync<KeyStoreException>();
+            ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+            ordinary.Which.InnerException.Should().BeSameAs(signCancellation);
+            var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, live.Token))
+                .Should().ThrowExactlyAsync<KeyStoreException>();
+            recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+            recoverable.Which.InnerException.Should().BeSameAs(digestCancellation);
+            linkedSources.Should().HaveCount(2).And.OnlyContain(source => source.IsCancellationRequested);
+            live.IsCancellationRequested.Should().BeFalse("precondition: cancelling a linked token leaves the caller's live");
+        }
+        finally
+        {
+            foreach (var source in linkedSources)
+                source.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ATaskTheStoreCancelsThroughACompletionSource_WithTheCallersTokenLive_IsUnavailable()
+    {
+        // TaskCompletionSource.SetCanceled records no token and no exception, so the await raises
+        // a TaskCanceledException for the store's task; it carries that task.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        Task<byte[]>? signTask = null;
+        Task<RecoverableSignature>? digestTask = null;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => signTask = CancelledThroughACompletionSource<byte[]>(),
+            SignDigest = (_, _) => digestTask = CancelledThroughACompletionSource<RecoverableSignature>(),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        using var live = new CancellationTokenSource();
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload, live.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeOfType<TaskCanceledException>().Which.Task.Should().BeSameAs(signTask);
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, live.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeOfType<TaskCanceledException>().Which.Task.Should().BeSameAs(digestTask);
+    }
+
+    private static Task<T> CancelledThroughACompletionSource<T>()
+    {
+        var source = new TaskCompletionSource<T>();
+        source.SetCanceled();
+        return source.Task;
+    }
+
+    private sealed class StaleInstanceException(string message) : KeyNotFoundException(message);
+
+    [Theory]
+    [MemberData(nameof(DeliveryModes))]
+    public async Task AKeyNotFoundExceptionSubclassFromTheStore_PassesThroughAsTheSameInstance(string delivery)
+    {
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var signStale = new StaleInstanceException("the alias holds another instance");
+        var digestStale = new StaleInstanceException("the alias holds another instance");
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => Deliver<byte[]>(delivery, signStale),
+            SignDigest = (_, _) => Deliver<RecoverableSignature>(delivery, digestStale),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<StaleInstanceException>())
+            .Which.Should().BeSameAs(signStale);
+        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<StaleInstanceException>())
+            .Which.Should().BeSameAs(digestStale);
+    }
+
+    [Theory]
+    [MemberData(nameof(DeliveryModes))]
+    public async Task AnAggregateExceptionHoldingTheCallersCancellation_AfterTheCallerCancelled_IsUnavailable_NotUnwrapped(string delivery)
+    {
+        // What .Wait() or .Result throws for a cancelled operation. The signer passes a cancellation
+        // only when the store throws the OperationCanceledException itself.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        AggregateException? signWrapped = null;
+        AggregateException? digestWrapped = null;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, ct) => Deliver<byte[]>(delivery, signWrapped = new AggregateException(new OperationCanceledException(ct))),
+            SignDigest = (_, ct) => Deliver<RecoverableSignature>(
+                delivery, digestWrapped = new AggregateException(new OperationCanceledException(ct))),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload, cts.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeSameAs(signWrapped);
+        ordinary.Which.RetryAfter.Should().BeNull();
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeSameAs(digestWrapped);
+        ((OperationCanceledException)signWrapped!.InnerException!).CancellationToken.Should().Be(cts.Token,
+            "precondition: the wrapped cancellation is the caller's own");
+    }
+
+    [Fact]
     public async Task HostileStore_Ordinary_HighSSecp256k1Twin_IsReturnedAsProduced_LikeTheLibrarysVerify()
     {
         // FR-3: ordinary secp256k1 verification accepts a valid high-S signature for RFC 8812
@@ -674,6 +843,76 @@ public class KeyInstanceSignerTests
             .Should().ThrowExactlyAsync<OperationCanceledException>()).Which.CancellationToken.Should().Be(cts.Token);
         (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token))
             .Should().ThrowExactlyAsync<OperationCanceledException>()).Which.CancellationToken.Should().Be(cts.Token);
+    }
+
+    [Fact]
+    public async Task ASignerOverACapableInMemoryKeyStore_WhoseProducerDisposesTheStoreAndThrowsObjectDisposed_PassesItThrough()
+    {
+        // The disposal really happened, inside the call: the store lets its producer's
+        // ObjectDisposedException through (rule 10), and the signer can see the store is disposed.
+        using var backend = new InMemoryKeyStoreBackend();
+        var ordinaryDisposal = new ObjectDisposedException("the provider's session");
+        var digestDisposal = new ObjectDisposedException("the producer's session");
+        var (ordinaryStore, ordinarySigner) = await StoreWhoseProducersThrowAsync(backend, "ordinary", store =>
+        {
+            store.Dispose();
+            return ordinaryDisposal;
+        });
+        var (digestStore, digestSigner) = await StoreWhoseProducersThrowAsync(backend, "digest", store =>
+        {
+            store.Dispose();
+            return digestDisposal;
+        });
+
+        (await FluentActions.Awaiting(() => ordinarySigner.SignAsync(Payload)).Should().ThrowExactlyAsync<ObjectDisposedException>())
+            .Which.Should().BeSameAs(ordinaryDisposal);
+        (await FluentActions.Awaiting(() => digestSigner.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<ObjectDisposedException>())
+            .Which.Should().BeSameAs(digestDisposal);
+        ordinaryStore.IsDisposed.Should().BeTrue();
+        digestStore.IsDisposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ASignerOverALiveCapableInMemoryKeyStore_WhoseProducerThrowsObjectDisposed_GetsTheStoresUnavailable()
+    {
+        // The store is live, so it reports its producer's disposal claim as Unavailable (rule 10),
+        // and the signer passes the store's KeyStoreException through as the same instance.
+        using var backend = new InMemoryKeyStoreBackend();
+        var disposal = new ObjectDisposedException("a session the store does not own");
+        var (store, signer) = await StoreWhoseProducersThrowAsync(backend, "live", _ => disposal);
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeSameAs(disposal);
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeSameAs(disposal);
+        store.IsDisposed.Should().BeFalse();
+        store.Dispose();
+    }
+
+    /// <summary>
+    /// A <see cref="CapableInMemoryKeyStore"/> over <paramref name="backend"/>, which it does not
+    /// own, whose injected crypto provider (the ordinary path) and recoverable producer (the
+    /// recoverable path) both throw what <paramref name="fault"/> returns, and a signer from its
+    /// own <see cref="CapableInMemoryKeyStore.CreateSignerAsync(string, KeyInstanceId, KeyStoreAlgorithmId, CancellationToken)"/>
+    /// for a secp256k1 key in namespace <paramref name="ns"/>.
+    /// </summary>
+    private static async Task<(CapableInMemoryKeyStore Store, KeyInstanceSigner Signer)> StoreWhoseProducersThrowAsync(
+        InMemoryKeyStoreBackend backend, string ns, Func<CapableInMemoryKeyStore, Exception> fault)
+    {
+        CapableInMemoryKeyStore? self = null;
+        var provider = new HostileCryptoProvider();
+        var store = new CapableInMemoryKeyStore(
+            backend, new KeyStoreNamespaceId(ns), CapableStoreTestSupport.KeyGenerator, provider)
+        {
+            RecoverableSignOverride = (_, _) => throw fault(self!),
+        };
+        self = store;
+        var (alias, instanceId) = await store.SeedAsync("evm", KeyType.Secp256k1);
+        var signer = (KeyInstanceSigner)await store.CreateSignerAsync(alias, instanceId, KeyStoreAlgorithms.Es256K);
+        provider.SignThrows = () => fault(store);
+        return (store, signer);
     }
 
     [Fact]
@@ -952,6 +1191,145 @@ public class KeyInstanceSignerTests
             var xBytes = x.ToByteArray(isUnsigned: true, isBigEndian: true);
             xBytes.CopyTo(key, key.Length - xBytes.Length);
             return key;
+        }
+    }
+
+    private static readonly (BigInteger P, BigInteger A, BigInteger B) P384Curve = (
+        BigInteger.Parse(
+            "0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF",
+            NumberStyles.HexNumber),
+        BigInteger.Parse(
+            "0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFC",
+            NumberStyles.HexNumber),
+        BigInteger.Parse(
+            "0B3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF",
+            NumberStyles.HexNumber));
+
+    private static readonly (BigInteger P, BigInteger A, BigInteger B) P521Curve = (
+        (BigInteger.One << 521) - 1,
+        (BigInteger.One << 521) - 4,
+        BigInteger.Parse(
+            "0051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00",
+            NumberStyles.HexNumber));
+
+    /// <summary>
+    /// The point with the smallest <c>X ≥ 1</c> on the curve: the first <c>X</c> for which
+    /// <c>X³ + aX + b</c> is a nonzero quadratic residue mod <c>p</c> (Euler's criterion), with
+    /// <c>Y</c> its square root by the <c>p ≡ 3 (mod 4)</c> formula, which holds for all four
+    /// curves here. Found without the library's own point code.
+    /// </summary>
+    private static (BigInteger X, BigInteger Y) SmallestXPoint((BigInteger P, BigInteger A, BigInteger B) curve)
+    {
+        for (var x = BigInteger.One; ; x++)
+        {
+            var rhs = (BigInteger.ModPow(x, 3, curve.P) + curve.A * x + curve.B) % curve.P;
+            if (rhs.IsZero || BigInteger.ModPow(rhs, (curve.P - 1) / 2, curve.P) != BigInteger.One)
+                continue;
+
+            return (x, BigInteger.ModPow(rhs, (curve.P + 1) / 4, curve.P));
+        }
+    }
+
+    private static bool SatisfiesCurve((BigInteger P, BigInteger A, BigInteger B) curve, BigInteger x, BigInteger y) =>
+        BigInteger.ModPow(y, 2, curve.P) == (BigInteger.ModPow(x, 3, curve.P) + curve.A * x + curve.B) % curve.P;
+
+    /// <summary><paramref name="value"/> big-endian in exactly <paramref name="length"/> bytes; it must fit.</summary>
+    private static byte[] FixedWidth(BigInteger value, int length)
+    {
+        var bytes = value.ToByteArray(isUnsigned: true, isBigEndian: true);
+        bytes.Length.Should().BeLessThanOrEqualTo(length, "precondition: the value fits the coordinate width");
+        var fixedWidth = new byte[length];
+        bytes.CopyTo(fixedWidth, length - bytes.Length);
+        return fixedWidth;
+    }
+
+    private static byte[] UncompressedSec1(BigInteger x, BigInteger y, int length) =>
+        [0x04, .. FixedWidth(x, length), .. FixedWidth(y, length)];
+
+    private static byte[] CompressedSec1(BigInteger x, BigInteger y, int length) =>
+        [y.IsEven ? (byte)0x02 : (byte)0x03, .. FixedWidth(x, length)];
+
+    [Fact]
+    public async Task Constructor_EcPublicKeyWhoseXIsNotBelowTheFieldPrime_IsAnArgumentFault_NamingInfo()
+    {
+        // SEC1 requires 0 ≤ X < p. X + p is the same X modulo p, so a decoder that reduced it would
+        // accept a second encoding of a valid point. For secp256k1 the smallest X on the curve is
+        // 1, so the alias is p + 1; for P-521, X + p is at least 2^521, so its top byte is 0x02.
+        using var store = CapableStoreTestSupport.NewStore();
+
+        foreach (var (keyType, curve, length, algorithm) in new[]
+                 {
+                     (KeyType.Secp256k1, Secp256k1Curve, 32, KeyStoreAlgorithms.Es256K),
+                     (KeyType.P256, P256Curve, 32, KeyStoreAlgorithms.Es256P1363),
+                     (KeyType.P521, P521Curve, 66, KeyStoreAlgorithms.Es512P1363),
+                 })
+        {
+            var info = await SeedInfoAsync(store, keyType);
+            var capability = SignCapability(keyType, algorithm);
+            var (x, y) = SmallestXPoint(curve);
+
+            // Precondition: the canonical encodings of the same point are accepted, so only the
+            // range of X is what the constructor refuses below.
+            _ = new KeyInstanceSigner(store, info with { PublicKey = UncompressedSec1(x, y, length) }, capability);
+            _ = new KeyInstanceSigner(store, info with { PublicKey = CompressedSec1(x, y, length) }, capability);
+
+            var aliasX = x + curve.P;
+            if (keyType == KeyType.Secp256k1)
+                aliasX.Should().Be(curve.P + 1, "precondition: X = 1 is on secp256k1");
+            if (keyType == KeyType.P521)
+                FixedWidth(aliasX, length)[0].Should().Be(0x02, "precondition: X + p is at least 2^521");
+
+            foreach (var (form, key) in new[]
+                     {
+                         ("uncompressed", UncompressedSec1(aliasX, y, length)),
+                         ("compressed", CompressedSec1(aliasX, y, length)),
+                     })
+            {
+                FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { PublicKey = key }, capability))
+                    .Should().ThrowExactly<ArgumentException>($"{keyType} {form} with X + p").WithParameterName("info");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
+    public async Task Constructor_MalformedP384OrP521PublicKey_IsAnArgumentFault_NamingInfo(KeyType keyType)
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(store, keyType);
+        var (curve, length, algorithm) = keyType == KeyType.P384
+            ? (P384Curve, 48, KeyStoreAlgorithms.Es384P1363)
+            : (P521Curve, 66, KeyStoreAlgorithms.Es512P1363);
+        var capability = SignCapability(keyType, algorithm);
+        var uncompressed = keyType.ToUncompressed(info.PublicKey);
+        var x = new BigInteger(uncompressed.AsSpan(1, length), isUnsigned: true, isBigEndian: true);
+        var y = new BigInteger(uncompressed.AsSpan(1 + length, length), isUnsigned: true, isBigEndian: true);
+
+        // Preconditions: the test's curve constants describe the stored key, and both of its SEC1
+        // forms are accepted.
+        SatisfiesCurve(curve, x, y).Should().BeTrue();
+        _ = new KeyInstanceSigner(store, info with { PublicKey = uncompressed }, capability);
+        _ = new KeyInstanceSigner(store, info, capability);
+
+        var offCurve = (byte[])uncompressed.Clone();
+        offCurve[^1] ^= 0x01;
+        SatisfiesCurve(curve, x, y ^ BigInteger.One).Should().BeFalse("precondition: Y with its low bit flipped is off the curve");
+
+        foreach (var (name, key) in new (string, byte[])[]
+                 {
+                     ("hybrid encoding of the point, with Y's parity", [y.IsEven ? (byte)0x06 : (byte)0x07, .. uncompressed[1..]]),
+                     ("hybrid encoding of the point, with the other parity", [y.IsEven ? (byte)0x07 : (byte)0x06, .. uncompressed[1..]]),
+                     ("uncompressed, Y off the curve", offCurve),
+                     ("compressed, X with no point", OffCurveCompressed(curve, length)),
+                     ("the point at infinity (0x00)", [0x00]),
+                     ("0x04 and zero coordinates", [0x04, .. new byte[2 * length]]),
+                     ("uncompressed point and a trailing byte", [.. uncompressed, 0x00]),
+                     ("compressed point and a trailing byte", [.. info.PublicKey, 0x00]),
+                 })
+        {
+            FluentActions.Invoking(() => new KeyInstanceSigner(store, info with { PublicKey = key }, capability))
+                .Should().ThrowExactly<ArgumentException>(name).WithParameterName("info");
         }
     }
 
@@ -1543,6 +1921,94 @@ public class KeyInstanceSignerTests
         signature.Should().HaveCount(2 + 2 * (3 + coordinateLength));
         CapableStoreTestSupport.CryptoProvider.Verify(keyType, info.PublicKey, Payload, signature, EcdsaSignatureFormat.Der)
             .Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task HostileStore_Ordinary_A139ByteP521DerSignature_PassesTheLengthCheck_AndFailsVerification()
+    {
+        // 139 bytes is the longest a real P-521 DER signature can be: its values never need a
+        // leading zero. A bound below it would refuse valid signatures by their length.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.P521);
+        var shaped = LongestDerSignature.ShapedLikeTheLongestP521();
+        shaped.Should().HaveCount(139, "precondition: r and s with top byte 0x01 give 139 bytes of DER");
+        var store = new HostileCapableStore(inner) { Sign = (_, _) => Task.FromResult((byte[])shaped.Clone()) };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.P521, KeyStoreAlgorithms.Es512Der));
+
+        await FluentActions.Awaiting(() => signer.SignAsync(Payload))
+            .Should().ThrowExactlyAsync<CryptographicException>()
+            .WithMessage("*does not verify under this signer's public key*", "the length check admits it; verification refuses it");
+    }
+
+    [Fact]
+    public async Task RealP521DerSignatures_PassBothLengthChecks_UpToTheLongest139Bytes()
+    {
+        // 200 real ES512 DER signatures from the platform's ECDSA, the implementation
+        // DefaultCryptoProvider signs with, over one key object: the provider imports the private
+        // key on every call, which for P-521 takes seconds. About one in four has both r and s at
+        // or above 2^520, which is 139 bytes of DER, so the chance that none is that long is
+        // (3/4)^200, below 10^-24. Through CreateSignerAsync each passes the store's length check
+        // and verification, then the signer's.
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+        var parameters = ecdsa.ExportParameters(includePrivateParameters: true);
+        byte[] publicKey = [(byte)(0x02 | (parameters.Q.Y![^1] & 1)), .. parameters.Q.X!];
+        var signatures = Enumerable.Range(0, 200)
+            .Select(_ => ecdsa.SignData(Payload, HashAlgorithmName.SHA512, DSASignatureFormat.Rfc3279DerSequence))
+            .ToArray();
+        signatures.Max(signature => signature.Length).Should().Be(139, "precondition: the longest real P-521 DER signature is among them");
+
+        var next = 0;
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])signatures[next++].Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var info = await store.ImportAsync("p521", new KeyPair { KeyType = KeyType.P521, PublicKey = publicKey, PrivateKey = parameters.D! });
+        var signer = await store.CreateSignerAsync("p521", info.InstanceId!.Value, KeyStoreAlgorithms.Es512Der);
+
+        foreach (var expected in signatures)
+        {
+            var signature = await signer.SignAsync(Payload);
+
+            signature.Should().Equal(expected, "neither the store nor the signer refuses a real signature by its length");
+            CapableStoreTestSupport.CryptoProvider
+                .Verify(KeyType.P521, publicKey, Payload, signature, EcdsaSignatureFormat.Der)
+                .Should().BeTrue();
+        }
+
+        crypto.SignCalls.Should().Be(signatures.Length);
+    }
+
+    [Fact]
+    public async Task HostileStore_Recoverable_OversizedSignature_IsRefusedBeforeItIsCopied()
+    {
+        // The recoverable path's counterpart to the ordinary one above: the 64-byte length is
+        // checked before the signature is copied, so a 16 MiB response costs no 16 MiB copy.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var oversized = new byte[16 * 1024 * 1024];
+        var store = new HostileCapableStore(inner)
+        {
+            SignDigest = (_, _) => Task.FromResult(new RecoverableSignature(oversized, 0)),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        // Warm the path once so the measurement below sees only the call under test.
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<CryptographicException>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Exception? thrown = null;
+        try
+        {
+            await signer.SignDigestAsync(Digest);
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        thrown.Should().BeOfType<CryptographicException>().Which.Message.Should().Contain("expected a 64-byte R‖S");
+        allocated.Should().BeLessThan(64 * 1024, "an oversized signature must be refused before it is copied");
     }
 
     // ------------------------------------------------------------ helpers

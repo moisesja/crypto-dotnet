@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   third-party store can return it; the signer refuses data over the capability's `MaxInputBytes`
   before copying it or calling the store. An EC public key in the info may be compressed or
   uncompressed SEC1, and must be a point on the curve; the signer keeps the form it is given.
+  Its `MultibasePublicKey` encodes those bytes as given, as `StoredKeyInfo.MultibasePublicKey`
+  does for the same info, so for an uncompressed key it is not the compressed-key multikey the
+  multicodec table defines, and not an interoperable Multikey or did:key value.
   What the store throws is classified by origin: `KeyNotFoundException` and `KeyStoreException`
   pass through as the same instance, `OperationCanceledException` only when the caller's token is
   cancelled, and `ObjectDisposedException` only from a `CapableInMemoryKeyStore` that is
@@ -147,9 +150,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking change.** `IRecoverableDigestSigner.SignDigestAsync` no longer promises RFC 6979
   determinism, that is, identical bytes when the same digest is signed again. It promises a
   valid signature: a 64-byte low-S `R‖S` and a raw recovery id 0–3 that recover to `PublicKey`
-  over the digest. An implementation backed by an HSM or KMS may choose a random nonce on every
-  call. The library's own implementations are unchanged: `KeyPairSigner` is deterministic, and
-  `KeyStoreSigner` (over `InMemoryKeyStore` or `CapableInMemoryKeyStore`) and `KeyInstanceSigner`
+  over the digest. `KeyStoreSigner` and `KeyInstanceSigner` check that recovery before
+  returning; `KeyPairSigner` relies on its `KeyPair`'s public half belonging to its private half,
+  which it does not check (pairs from `DefaultKeyGenerator` always do). An implementation backed
+  by an HSM or KMS may choose a random nonce on every call. The library's own implementations are
+  unchanged: `KeyPairSigner` is deterministic, and `KeyStoreSigner` (over `InMemoryKeyStore` or `CapableInMemoryKeyStore`) and `KeyInstanceSigner`
   (over `CapableInMemoryKeyStore`) return those stores' deterministic signatures. Callers that
   compared signature bytes across retries must recover the public key from the signature and
   compare that instead. (#117)
