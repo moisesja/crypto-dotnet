@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Blind BBS draft-05 holder binding with opaque holder and issuance handles, issuer signing
+  by key-store reference, and selective disclosure of issuer messages. (#35)
+
 - CI checks that all six native BBS exports return their documented error code
   quietly on representative invalid inputs. The release profile explicitly uses
   Rust's unwind strategy and preserves the active panic hook. (#42)

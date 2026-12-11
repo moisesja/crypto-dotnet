@@ -71,3 +71,39 @@ NetCrypto.StoredKeyInfo.InstanceId.get -> NetCrypto.KeyInstanceId
 *REMOVED*NetCrypto.KeyStoreSigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 *REMOVED*NetCrypto.KeyStoreSigner.SignDigestAsync(System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 *REMOVED*NetCrypto.StoredKeyInfo.InstanceId.get -> NetCrypto.KeyInstanceId?
+NetCrypto.CapableInMemoryKeyStore.SignBbsBlindAsync(NetCrypto.KeyBbsBlindSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.DefaultBbsCryptoProvider.CreateHolderBindingCommitment(NetCrypto.IBbsHolderBindingSecret! secret) -> NetCrypto.IBbsHolderBindingCommitment!
+NetCrypto.DefaultBbsCryptoProvider.CreateHolderBindingSecret() -> NetCrypto.IBbsHolderBindingSecret!
+NetCrypto.DefaultBbsCryptoProvider.DeriveHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.IsHolderBindingAvailable.get -> bool
+NetCrypto.DefaultBbsCryptoProvider.SignHolderBinding(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> commitmentWithProof, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.VerifyHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.DefaultBbsCryptoProvider.VerifyHolderBindingSignature(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingCommitment
+NetCrypto.IBbsHolderBindingCommitment.CommitmentWithProof.get -> byte[]!
+NetCrypto.IBbsHolderBindingProvider
+NetCrypto.IBbsHolderBindingProvider.CreateHolderBindingCommitment(NetCrypto.IBbsHolderBindingSecret! secret) -> NetCrypto.IBbsHolderBindingCommitment!
+NetCrypto.IBbsHolderBindingProvider.CreateHolderBindingSecret() -> NetCrypto.IBbsHolderBindingSecret!
+NetCrypto.IBbsHolderBindingProvider.DeriveHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsHolderBindingProvider.IsHolderBindingAvailable.get -> bool
+NetCrypto.IBbsHolderBindingProvider.SignHolderBinding(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> commitmentWithProof, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsHolderBindingProvider.VerifyHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingProvider.VerifyHolderBindingSignature(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingSecret
+NetCrypto.ICapableKeyStore.SignBbsBlindAsync(NetCrypto.KeyBbsBlindSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.KeyBbsBlindSignRequest
+NetCrypto.KeyBbsBlindSignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
+NetCrypto.KeyBbsBlindSignRequest.Algorithm.init -> void
+NetCrypto.KeyBbsBlindSignRequest.Alias.get -> string!
+NetCrypto.KeyBbsBlindSignRequest.Alias.init -> void
+NetCrypto.KeyBbsBlindSignRequest.CommitmentWithProof.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsBlindSignRequest.CommitmentWithProof.init -> void
+NetCrypto.KeyBbsBlindSignRequest.Header.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsBlindSignRequest.Header.init -> void
+NetCrypto.KeyBbsBlindSignRequest.InstanceId.get -> NetCrypto.KeyInstanceId
+NetCrypto.KeyBbsBlindSignRequest.InstanceId.init -> void
+NetCrypto.KeyBbsBlindSignRequest.KeyBbsBlindSignRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, NetCrypto.KeyStoreAlgorithmId Algorithm, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>! Messages, System.ReadOnlyMemory<byte> Header, System.ReadOnlyMemory<byte> CommitmentWithProof) -> void
+NetCrypto.KeyBbsBlindSignRequest.Messages.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>!
+NetCrypto.KeyBbsBlindSignRequest.Messages.init -> void
+NetCrypto.KeyStoreOperation.BbsBlindSign = 6 -> NetCrypto.KeyStoreOperation
+static NetCrypto.KeyStoreAlgorithms.BbsBlindBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId

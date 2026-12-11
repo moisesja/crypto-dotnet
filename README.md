@@ -421,6 +421,27 @@ services.AddNetCrypto();
   input — for example a holder verifying a credential it received. Whether the raw provider gets a
   general message limit is [#50](https://github.com/moisesja/crypto-dotnet/issues/50).
 
+## Blind BBS holder binding
+
+`IBbsHolderBindingProvider` implements the Blind BBS draft-05 BLS12-381-SHA-256 holder-binding
+profile using zkryptium 0.9.0. It hashes all issuer messages and commits one hashed holder message that
+stays hidden in every presentation. The profile supports disclosing issuer messages and limits
+each operation to 4096 issuer messages. The verifier also applies a lower configured
+`MaxProofMessageCount`. [Blind BBS draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-blind-signatures-05.html)
+
+Use the configured `IBbsCryptoProvider` if it implements `IBbsHolderBindingProvider` and
+`IsHolderBindingAvailable` is true. The built-in holder and per-issuance commitment handles
+keep the long-lived holder secret and each blinding factor in process. Keep both handles live
+for verification and presentation, and dispose them when finished. The issuer receives the
+public commitment and can blind-sign it using `ICapableKeyStore.SignBbsBlindAsync` and the
+`bbs-blind-bls12381-sha256-draft05` algorithm. Verify the blind signature on receipt before
+storing or deriving a proof. The BBS sample shows the exchange with issuer signing by key reference.
+
+Draft-05 proofs have different framing and challenge computation from the published draft-02
+HolderBinding presentation in the September 2026 W3C bbs-2023 candidate draft. The published
+W3C commitment and issuer signature also verify against the draft-05 issuance routines.
+[W3C draft-02 reference](https://www.w3.org/TR/2026/CRD-vc-di-bbs-20260910/#normative-references)
+
 ## Native BBS library and the supported "BBS-absent" mode
 
 The `zkryptium-ffi` Rust crate implements BBS ([source](native/zkryptium-ffi/)). It is compiled per platform and shipped

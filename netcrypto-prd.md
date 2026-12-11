@@ -250,7 +250,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      exclude. In the signature case recorded for #52, the receipt check with `Verify` rejects
      the input. `DeriveProof` can accept it and yield a proof that fails `VerifyProof`. The zero
      secret key is issue #47.
-   - The six native BBS exports return `-1` without writing to stderr on ordinary
+   - The six baseline BBS exports return `-1` without writing to stderr on ordinary
      validation failures (#42). The release wrapper catches unwinding Rust panics.
      The active panic hook runs first and can emit diagnostics for an unexpected panic.
 9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
@@ -296,9 +296,37 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      implementation verifying proofs from untrusted senders should bound `L`. An overload taking
      the expected total count was rejected: a bbs-2023 verifier does not know it, and change 7
      records that `VerifyProof` needs no total-count argument.
+10. **Blind BBS draft-05 holder binding** (issue #35). `IBbsHolderBindingProvider` exposes
+    commitment creation, blind issuance, signature verification on receipt, and proof derivation and
+    verification. The profile uses BLS12-381-SHA-256, hashes all messages, and commits exactly one
+    undisclosed holder message. A presentation may reveal issuer messages in strictly increasing
+    order. The pinned backend is zkryptium 0.9.0. Its draft-05 proof framing and challenge differ
+    from the W3C September 2026 candidate draft's published draft-02 HolderBinding proof.
+    - The public commitment and proof are 144 bytes and the blind signature is 80 bytes. An
+      issuer-proof header and a verifier presentation header are distinct inputs. The header and
+      an empty issuer-message list are supported independently.
+    - An opaque holder handle stores a generated 32-byte secret. Each issuance has a separate
+      disposable opaque handle for its blinding factor. These handles are in memory and expose only
+      the public commitment; callers needing persistent custody or an external secure backend can
+      implement the provider and handle interfaces together. The built-in implementation wipes its
+      own pinned and temporary secret buffers. The Rust backend manages copies in its operations.
+    - The profile caps issuer messages at 4096, including verification before native generator
+      work. The built-in verifier also accepts a lower `MaxProofMessageCount`. It infers the
+      issuer count from the disclosed indexes and framed proof length, with both the holder
+      message and the blinding factor always hidden.
+    - `IsHolderBindingAvailable` probes all six holder-binding exports. An older binary can
+      still provide ordinary BBS through `IsAvailable`. Cross-target builds verify every package RID.
+    - `ICapableKeyStore.SignBbsBlindAsync` uses a stored BLS12-381 G2 key reference under the
+      `bbs-blind-bls12381-sha256-draft05` algorithm. The reference store counts issuer messages,
+      the header and the commitment against its advertised input limit. It advertises blind signing
+      with its trusted built-in producer because the holder's private state is required to verify
+      the blind signature. The holder performs that verification on receipt.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
+- [ ] Blind BBS issuance validates the exact commitment and reproduces the signature in draft-05
+  §10.1.4.4. The native primitive verifies the published §10.1.5.4 proof. The narrower one-secret
+  holder profile passes issuer-by-reference and presentation tests through the public API.
 - [ ] Keygen fixture test: deterministic IKM from draft-irtf-cfrg-bbs-signatures-10 BLS12-381-SHA-256 test fixtures produces the fixture's expected SK/PK through the FFI (proves the wrapped zkryptium build matches draft-10; cite the fixture used in the test).
 - [ ] **Published signing and proof fixtures (issue #44).** For BLS12-381-SHA-256, public `Sign` reproduces and `Verify` accepts the exact draft-10 §8.4.4.1–2 and Appendix D.2.1.1 signatures, including the empty signature header in D.2.1.1. `Verify` returns `false` for all six negative verification cases in D.2.1.2–7. `VerifyProof` accepts the proof bytes in §8.4.5.1–3 and D.2.2.1–2 with their disclosed messages, indices and headers, including the empty signature header in D.2.2.1 and the empty presentation header in D.2.2.2. For each valid fixture, its verifier returns `false` for a malformed point encoding and for a separate one-byte scalar change. The API tests and `tools/bbs-cross-check` share the published octets in `tests/NetCrypto.Tests/Crypto/Vectors/bbs-draft10-sha256.json`.
 - [ ] Size invariants asserted: SK 32, PK 96, signature 80 bytes.
