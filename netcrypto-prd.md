@@ -194,14 +194,14 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      nothing about who presents it (no holder binding; replay protection is a verifier-chosen
      presentation header), and it does not hide `L` (draft-10 §5.2). Whether a disclosure that
      reveals nothing is acceptable is the caller's policy; the provider no longer refuses one.
-   - **Success ≠ validity.** `DeriveProof` does not check the signature against the messages,
-     header or public key; given a signature that decodes but does not match, it returns a proof
-     that then fails `VerifyProof`. With nothing revealed no disclosed message exposes the
-     mismatch either. The XML docs tell callers to `Verify` first, and cite
-     draft-irtf-cfrg-bbs-signatures-15 §3.6.3, which makes it a requirement on the holder (verify
-     a signature on receipt; the unlinkability of presentations is guaranteed only for proofs made
-     from a valid signature). Whether `DeriveProof` should verify first itself is a separate,
-     owner-tracked question; it does not in 1.8.0.
+   - **Holder verification on receipt** (issue #52). Before storing or using a signature
+     received from the issuer, the holder must call `Verify` with the issuer's public key, the
+     full ordered signed messages and the signature header. A failed check means the holder
+     must reject the signature. [draft-irtf-cfrg-bbs-signatures-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3)
+     requires this check for unlinkability and recommends reverifying before every presentation
+     when the holder does not trust credential storage. `DeriveProof` performs proof generation
+     without verifying the issuer's signature. A signature that decodes but fails verification
+     can yield a proof that fails `VerifyProof`.
 8. **Reject the identity point, and take revealed indices in ascending order** (issue #51,
    1.8.0). The native crate depends on **zkryptium ≥ 0.9.0** (`zkryptium = "0.9"`, pinned by
    `Cargo.lock`). zkryptium up to 0.8.2 decodes the identity point where draft-10 requires
@@ -246,9 +246,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
      size by its encoder, so nothing a caller passes can reach that leniency.
-     Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
-     §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
-     with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
+     zkryptium 0.9.0 decodes the zero scalar that draft-10 §4.2.4.3 step 11 and §4.2.4.5 step 14
+     exclude. In the signature case recorded for #52, the receipt check with `Verify` rejects
+     the input. `DeriveProof` can accept it and yield a proof that fails `VerifyProof`. The zero
+     secret key is issue #47.
    - The six native BBS exports return `-1` without writing to stderr on ordinary
      validation failures (#42). The release wrapper catches unwinding Rust panics.
      The active panic hook runs first and can emit diagnostics for an unexpected panic.

@@ -249,6 +249,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KeyPair.Dispose` can acquire the pair's lock after signing and the public-key copy.
   The recovery check runs after unlocking and can finish after disposal. (#117, #127)
 
+- The BBS holder documentation now specifies verification on receipt and explains when to
+  reverify before presentation. (#52)
+
 ### Security
 
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and

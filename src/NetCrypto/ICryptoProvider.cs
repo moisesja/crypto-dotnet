@@ -230,16 +230,16 @@ public interface IBbsCryptoProvider
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>A returned proof is not a statement that <paramref name="signature"/> is valid.</b>
-    /// Proof generation does not check the signature against <paramref name="messages"/>,
-    /// <paramref name="header"/> or <paramref name="publicKey"/>: given a signature that decodes
-    /// but does not match them, it still returns a proof, and that proof fails
-    /// <see cref="VerifyProof"/>. Call <see cref="Verify"/> first. This matters most when nothing
-    /// is revealed, because then no disclosed message exists to show a mismatch either.
-    /// draft-irtf-cfrg-bbs-signatures-15 (§3.6.3) makes this a requirement on the holder: it MUST
-    /// verify a signature when it receives one from the issuer, because the unlinkability of
-    /// presentations is guaranteed only for proofs made from a valid signature. Re-verifying
-    /// before each presentation is RECOMMENDED when the stored signature could have been altered.
+    /// The holder must call <see cref="Verify"/> on receipt of the issuer's signature, using
+    /// <paramref name="publicKey"/>, the full ordered <paramref name="messages"/> and the signed
+    /// <paramref name="header"/>. Reject a signature that fails verification. The
+    /// <see href="https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3">BBS Signature Scheme draft-15 (§3.6.3)</see>
+    /// requires receipt verification for unlinkability and recommends reverifying before every
+    /// presentation when the holder does not trust credential storage.
+    /// </para>
+    /// <para>
+    /// This method generates a proof without verifying <paramref name="signature"/>. A signature
+    /// that decodes but fails verification can yield a proof that fails <see cref="VerifyProof"/>.
     /// </para>
     /// <para>
     /// A signature whose <c>A</c> is the identity point of G1, and the identity public key, are
