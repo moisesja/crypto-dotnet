@@ -5,6 +5,7 @@
 - [x] Apply FR-19 and NFR-3 to NIST compression. Check the entire affine point before compressing it. Validate and serialize the same snapshots of the input. Preserve by-reference pass-through of other encodings and confirm strict import rejects SEC1 infinity.
 - [x] Trace the existing independent boundaries. Check raw public-key import, JWK import/export, NetCid byte decoding followed by public-key import, and transfer factories followed by store import. Record the failure contract of each path.
 - [x] Add deterministic tests for NIST validation and identity rejection on all three curves, and run existing BCL and generated-key round trips. Use a harmless parameter-name mutation to check the assertion independently. Run the relevant NFR-3 suite and the full native-enabled managed suite.
+- [x] Run the published NIST ACVP ECDSA KeyVer FIPS 186-5 samples for P-256, P-384 and P-521 through the corrected public normalizer.
 - [x] Update the PRD, XML comments and CHANGELOG, and obtain independent defensive review.
 - [x] Open [PR #131](https://github.com/moisesja/crypto-dotnet/pull/131).
 - [ ] Record external review and successful checks for the final revision.
@@ -66,6 +67,16 @@ restoring `KeyTypeExtensions.cs` to `main`. Each of the 12 committed
 The structural regression asserts that the compiled normalizer's direct call chain reaches
 `EcPointValidator.EnsureOnCurve`. It covers wiring, while the earlier fail-closed probe
 confirmed which bytes reach the validator. The NIST and wiring suites passed 55 tests on
-macOS arm64. The owner still requested a behavioral test
-isolating the affine relation at the normalizer boundary. The requested substitution vectors
-and exploit-oriented adversarial pass remain open.
+macOS arm64.
+
+The published [NIST ACVP ECDSA KeyVer fixture](../tests/NetCrypto.Tests/Crypto/Vectors/nist-acvp-ecdsa-keyver-fips186-5.md)
+adds public conformance coverage. Its original file matches the pinned SHA-256. All nine
+P-256, P-384 and P-521 AFT cases ran against the corrected public normalizer using NIST's
+outcome and category metadata. The three published valid points produced their compressed
+SEC1 encoding. The fixed-width invalid points produced the documented argument exception.
+The two overwidth inputs passed through by reference as required by the normalizer contract.
+The NIST and wiring suites passed 65 tests on macOS arm64.
+
+The reviewer needs to assess whether the published conformance and call-chain evidence covers
+the remaining affine-relation finding. The exploit-oriented part of the adversarial skill
+remains open, along with cross-platform checks and approval of the final revision.
