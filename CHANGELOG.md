@@ -73,8 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     checked that the two agreed. Read `Info.InstanceId`. `KeyMutationResult`'s constructor is now
     `(Info, Replayed)`, and the two outcome constructors drop their `instanceId` parameter. The
     receipt constructors refuse a `default` operation id, and `KeyDeletionOutcome`'s a `default`
-    instance id, with `ArgumentException` naming the parameter; a third-party store that built a
-    receipt from an unchecked id now gets that exception.
+    instance id; the result and the generate and import receipts refuse an `Info` whose
+    `InstanceId` is `default` (possible only for an info built without its initializer, for example
+    by a serializer that ignores `required` members). Each is an `ArgumentException` naming the
+    parameter; a third-party store that built a result or receipt from an unchecked id now gets it.
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.

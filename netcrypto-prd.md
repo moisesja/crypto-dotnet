@@ -464,7 +464,8 @@ implements this interface's, and its other alias-only members belong to no inter
   checked against the info's; issue #118 removed it (owner decision). The delete receipt has no
   info, so its `InstanceId` stays. Every receipt's constructor refuses a `default`
   `OperationId`, and the delete receipt's a `default` `InstanceId`, as an `ArgumentException`
-  naming the parameter; their id properties have no setter, so a `with` expression only copies
+  naming the parameter; the result and the generate and import receipts refuse an info whose
+  instance id is `default`; their id properties have no setter, so a `with` expression only copies
   the checked values.
 - `TransferableKeyMaterial` — one-way, single-use import owner with **no** private-key getter,
   format, or export surface. Its one sanctioned read is the store-side `Consume<T>` accessor
@@ -1152,9 +1153,12 @@ composition. A paged `ListKeysAsync` is out of scope and tracked separately.
   - `KeyMutationResult`, `KeyGeneratedOutcome` and `KeyImportedOutcome` have no `InstanceId` of
     their own. For generate and import, fresh and replayed, `Info.InstanceId` is the stored
     instance and equals the receipt's; a replay after the key was deleted and recreated still
-    reports the original instance; the delete receipt names the deleted instance. The receipt
-    constructors refuse a `default` operation id (`operationId`) and the delete receipt a `default`
-    instance id (`instanceId`); no id property of a receipt has a setter.
+    reports the original instance; the delete receipt names the instance the delete addressed,
+    whether or not it deleted anything. The receipt constructors refuse a `default` operation id
+    (`operationId`) and the delete receipt a `default` instance id (`instanceId`); the result (on
+    construction and on `init`) and the generate and import receipts refuse an info whose instance
+    id is `default` (`Info`, `info`), which a serializer that ignores `required` members can
+    produce; no id property of a receipt has a setter.
   - Defenses only the removed import could reach (a wrong-length or out-of-range stored key, a
     mismatched or zero-scalar pair, a malformed stored public key) keep their tests by planting
     the entry in the backend.
