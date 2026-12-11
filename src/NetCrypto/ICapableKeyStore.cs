@@ -312,14 +312,24 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <para>
     /// A key that is not secp256k1, or a store that does not advertise
     /// <see cref="KeyStoreOperation.SignDigest"/> for the key's type, is refused with
-    /// <see cref="KeyStoreError.Unsupported"/> before anything is signed. Whether the signature is
-    /// deterministic is the store's choice; <see cref="CapableInMemoryKeyStore"/> uses RFC 6979
-    /// nonces through <see cref="Secp256k1Recoverable.Sign"/>, so its signatures are.
+    /// <see cref="KeyStoreError.Unsupported"/> before anything is signed.
+    /// </para>
+    /// <para>
+    /// The contract is a valid signature, not identical bytes: signing the same digest again may
+    /// give a different valid signature, because a store backed by an HSM or KMS may choose a
+    /// random nonce on every call. A caller that needs to recognize a retry's result recovers the
+    /// public key from it rather than comparing bytes. <see cref="CapableInMemoryKeyStore"/> uses
+    /// RFC 6979 nonces through <see cref="Secp256k1Recoverable.Sign"/>, so its signatures are
+    /// deterministic.
     /// </para>
     /// </remarks>
     /// <param name="request">The digest-signing request.</param>
     /// <param name="ct">A token to cancel the operation.</param>
-    /// <returns>The compact signature and its raw recovery id.</returns>
+    /// <returns>
+    /// A valid recoverable signature: the 64-byte compact <c>R‖S</c>, low-S normalized
+    /// (<c>S ≤ n/2</c>), and the raw recovery id 0–3, which together recover to the public key the
+    /// store advertises for the instance, over <see cref="KeySignDigestRequest.Digest32"/>.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">
     /// The request's alias or instance id is invalid, or

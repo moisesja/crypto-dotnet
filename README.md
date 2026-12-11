@@ -110,13 +110,23 @@ other request names. The three new members replace alias-only `IKeyStore` member
   key and returns a `RecoverableSignature` (64-byte low-S `R‖S`, raw recovery id 0–3). Advertise
   it as `KeyStoreOperation.SignDigest` with no algorithm id and `MaxInputBytes` 32. A key of
   another type is `Unsupported` before signing; a digest of another length is an argument fault
-  naming `request`. Rule 11 below covers its output.
+  naming `request`. Rule 11 below covers its output. The contract is a valid signature that
+  recovers to the instance's public key, not the same bytes for a repeated digest, so your
+  backend may choose a random nonce on every call; `CapableInMemoryKeyStore` is deterministic
+  (RFC 6979). `KeyStoreCapability` refuses a `SignDigest` capability for any key type but
+  secp256k1, or with a bound other than 32.
 - `CreateSignerAsync(alias, instanceId, algorithm)` returns a signer bound to one instance and one
   `Sign` algorithm. Return `new KeyInstanceSigner(this, info, capability)`, passing the `Sign`
   capability you advertise for the key type and algorithm: the signer refuses data over its
   `MaxInputBytes` before calling you, signs through your request-based members (so a stale
   instance gets `KeyNotFoundException` from you), and checks every signature you return against
-  its own snapshot of the public key.
+  its own snapshot of the public key, after checking its length and before copying it. An EC
+  public key may be compressed or uncompressed SEC1; the signer keeps the form you give it.
+  Report failures through the taxonomy: the signer passes your `KeyNotFoundException` and
+  `KeyStoreException` through unchanged, an `OperationCanceledException` only when the caller's
+  token is cancelled, and an `ObjectDisposedException` only from a disposed
+  `CapableInMemoryKeyStore`. Anything else you throw, an `ArgumentException` included, reaches
+  the caller as `KeyStoreException(Unavailable)` with your exception inside.
 - `ListKeysAsync()` lists every key in the namespace with its alias, key type, public key and a
   `KeyInstanceId` (never `default`). It is how a caller learns the instance an alias holds.
 
@@ -180,7 +190,9 @@ optional (PRD FR-7b, obligations 11-14):
     recoverable signatures from `SignDigestAsync(KeySignDigestRequest)` too: check that the
     signature is 64 bytes, the recovery id is 0–3, `S ≤ n/2`, and that it recovers to the
     instance's public key. Check against your own copy of the digest, not the one you handed the
-    signer, and copy the signature before you check low-S and recovery.
+    signer, and copy the signature before you check low-S and recovery. Check a signature's
+    length before you copy it: the length its algorithm fixes or, for DER, an upper bound (72,
+    104 and 141 bytes for P-256, P-384 and P-521), so an oversized result costs no copy.
 12. **Identifiers and aliases must be well-formed UTF-16.** `Encoding.UTF8` uses replacement
     fallback, so every unpaired surrogate — and U+FFFD itself — encodes to the same three bytes.
     Two distinct identifiers would then share a mutation fingerprint and one caller's mutation

@@ -137,4 +137,65 @@ internal static class KeyStoreAlgorithmTable
         spec = default;
         return false;
     }
+
+    /// <summary>
+    /// The length a signature under one of this table's <see cref="KeyStoreOperation.Sign"/>
+    /// identifiers can have. <see cref="CapableInMemoryKeyStore"/> and
+    /// <see cref="KeyInstanceSigner"/> check a signature they did not produce against it before
+    /// they copy it, so an oversized one costs no copy.
+    /// </summary>
+    /// <param name="spec">A <see cref="KeyStoreOperation.Sign"/> entry of this table.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="spec"/> is not a <see cref="KeyStoreOperation.Sign"/> entry of this table.
+    /// </exception>
+    internal static SignatureLength SignatureLengthOf(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
+    {
+        "ed25519" => new(64, Exact: true),
+        "es256-p1363" => new(64, Exact: true),
+        "es384-p1363" => new(96, Exact: true),
+        "es512-p1363" => new(132, Exact: true),
+        "es256k" => new(64, Exact: true),
+        // Signature and public key live in opposite groups: a G1 public key pairs with a
+        // 96-byte G2 signature, and a G2 public key with a 48-byte G1 signature.
+        "bls12381g1-basic" => new(96, Exact: true),
+        "bls12381g2-basic" => new(48, Exact: true),
+        // DER is variable-width, so only an upper bound applies: 72, 104 and 141 bytes.
+        "es256-der" => new(MaxDerEcdsaSignatureLength(32), Exact: false),
+        "es384-der" => new(MaxDerEcdsaSignatureLength(48), Exact: false),
+        "es512-der" => new(MaxDerEcdsaSignatureLength(66), Exact: false),
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(spec), spec.Algorithm.Value, "Not a Sign identifier of the algorithm table."),
+    };
+
+    /// <summary>
+    /// An upper bound on the length of a DER ECDSA signature over a curve whose order is
+    /// <paramref name="coordinateLength"/> bytes long. Not the exact maximum: for P-521 the top
+    /// byte of <c>r</c> and <c>s</c> is at most <c>0x01</c>, so no leading zero is ever needed and
+    /// the longest real signature is 139 bytes, under this bound of 141.
+    /// </summary>
+    /// <remarks>
+    /// A DER ECDSA signature is <c>SEQUENCE { INTEGER r, INTEGER s }</c>. Each <c>INTEGER</c> is a
+    /// tag byte, a length byte (its content is under 128 bytes for every curve here), and at most
+    /// <c>L + 1</c> content bytes: <c>L</c> for the value and one leading zero when its top bit is
+    /// set. So the content is at most <c>2·(2 + L + 1)</c> bytes, and the <c>SEQUENCE</c> header is
+    /// 2 bytes below 128 content bytes and 3 from 128 to 255.
+    /// </remarks>
+    private static int MaxDerEcdsaSignatureLength(int coordinateLength)
+    {
+        var content = 2 * (2 + coordinateLength + 1);
+        return content + (content < 128 ? 2 : 3);
+    }
+}
+
+/// <summary>
+/// What a <see cref="KeyStoreOperation.Sign"/> identifier says about the length of its
+/// signatures: exactly <see cref="Bound"/> bytes for a fixed-width encoding, at most
+/// <see cref="Bound"/> for DER.
+/// </summary>
+/// <param name="Bound">The exact length, or the upper bound.</param>
+/// <param name="Exact">Whether <see cref="Bound"/> is the only length a signature can have.</param>
+internal readonly record struct SignatureLength(int Bound, bool Exact)
+{
+    /// <summary>Whether a signature of <paramref name="length"/> bytes can be one of these.</summary>
+    internal bool Admits(int length) => Exact ? length == Bound : length <= Bound;
 }

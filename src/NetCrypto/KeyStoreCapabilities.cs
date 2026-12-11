@@ -63,15 +63,21 @@ public enum KeyStoreOperation
 /// <see cref="KeyStoreOperation.KeyAgreement"/>; the total of all
 /// <see cref="KeyBbsSignRequest.Messages"/> plus <see cref="KeyBbsSignRequest.Header"/> for
 /// <see cref="KeyStoreOperation.BbsSign"/>; and <see cref="KeySignDigestRequest.Digest32"/> for
-/// <see cref="KeyStoreOperation.SignDigest"/>, which is always exactly 32 bytes, so a store
-/// advertises 32 there. Always positive and finite — neither <c>null</c>
-/// nor zero is available to mean "unbounded", because an unbounded claim is one a real
-/// backend cannot honor.
+/// <see cref="KeyStoreOperation.SignDigest"/>, which is always exactly 32 bytes, so a
+/// <see cref="KeyStoreOperation.SignDigest"/> capability carries exactly 32. Always positive and
+/// finite — neither <c>null</c> nor zero is available to mean "unbounded", because an unbounded
+/// claim is one a real backend cannot honor.
 /// </param>
 /// <exception cref="ArgumentException">
 /// <paramref name="MaxInputBytes"/> is not positive; <paramref name="Algorithm"/> is absent
-/// for an operation that requires one, or present for one that does not; or
-/// <paramref name="KeyType"/> / <paramref name="Operation"/> is not a defined enum value.
+/// for an operation that requires one, or present for one that does not;
+/// <paramref name="KeyType"/> / <paramref name="Operation"/> is not a defined enum value; or
+/// <paramref name="Operation"/> is <see cref="KeyStoreOperation.SignDigest"/> and the capability
+/// is one no store can honor: <paramref name="KeyType"/> is not <see cref="KeyType.Secp256k1"/>
+/// (the exception names <c>KeyType</c>, checked first), or <paramref name="MaxInputBytes"/> is
+/// not 32 (it names <c>MaxInputBytes</c>). A <c>with</c> expression that sets
+/// <see cref="Operation"/>, <see cref="KeyType"/> or <see cref="MaxInputBytes"/> is checked the
+/// same way against the other two, and the exception names the property being set.
 /// </exception>
 public sealed record KeyStoreCapability(
     KeyType KeyType,
@@ -79,10 +85,20 @@ public sealed record KeyStoreCapability(
     KeyStoreAlgorithmId? Algorithm,
     int MaxInputBytes)
 {
+    /// <summary>
+    /// The only bound a <see cref="KeyStoreOperation.SignDigest"/> capability can carry: every
+    /// digest it signs is exactly this long.
+    /// </summary>
+    private const int SignDigestInputBytes = 32;
+
     private readonly KeyType _keyType = RequireDefined(KeyType);
     private readonly KeyStoreOperation _operation = RequireDefined(Operation);
     private readonly KeyStoreAlgorithmId? _algorithm = ValidateAlgorithm(Operation, Algorithm);
-    private readonly int _maxInputBytes = RequirePositive(MaxInputBytes);
+
+    // Initialized last, so the SignDigest rule sees all three values, each already checked on its
+    // own. Of a key type and a bound it both refuses, it names the key type.
+    private readonly int _maxInputBytes = RequireSatisfiable(
+        KeyType, Operation, RequirePositive(MaxInputBytes), paramName: null);
 
     /// <inheritdoc cref="KeyStoreCapability" />
     /// <remarks>
@@ -94,17 +110,35 @@ public sealed record KeyStoreCapability(
     public KeyType KeyType
     {
         get => _keyType;
-        init => _keyType = RequireDefined(value);
+        init
+        {
+            var defined = RequireDefined(value);
+            RequireSatisfiable(defined, _operation, _maxInputBytes, nameof(KeyType));
+            _keyType = defined;
+        }
     }
 
     /// <inheritdoc cref="KeyStoreCapability" />
     /// <remarks>
+    /// <para>
     /// The <c>init</c> accessor also re-validates the operation–algorithm pairing against the
     /// current <see cref="Algorithm"/>: mutating the operation alone must not leave an algorithm
     /// on a Generate/Import/SignDigest capability, or strip the one a
     /// Sign/KeyAgreement/BbsSign capability requires. A consequence is that a <c>with</c> expression cannot change
     /// <see cref="Operation"/> and <see cref="Algorithm"/> across that divide in either order —
     /// construct a new capability instead.
+    /// </para>
+    /// <para>
+    /// A <see cref="KeyStoreOperation.SignDigest"/> capability is always for
+    /// <see cref="KeyType.Secp256k1"/>, with a <see cref="MaxInputBytes"/> of 32: no other one can
+    /// be honored, and <see cref="KeyStoreCapabilitySet.Find"/> would otherwise return an
+    /// advertisement that nothing satisfies. The <c>init</c> accessors of
+    /// <see cref="Operation"/>, <see cref="KeyType"/> and <see cref="MaxInputBytes"/> each check
+    /// that rule against the current values of the other two, in the order the <c>with</c>
+    /// expression sets them. To turn another secp256k1 capability into a
+    /// <see cref="KeyStoreOperation.SignDigest"/> one, set <see cref="MaxInputBytes"/> to 32
+    /// before <see cref="Operation"/>.
+    /// </para>
     /// </remarks>
     public KeyStoreOperation Operation
     {
@@ -113,6 +147,7 @@ public sealed record KeyStoreCapability(
         {
             var defined = RequireDefined(value);
             ValidateAlgorithm(defined, _algorithm);
+            RequireSatisfiable(_keyType, defined, _maxInputBytes, nameof(Operation));
             _operation = defined;
         }
     }
@@ -128,7 +163,8 @@ public sealed record KeyStoreCapability(
     public int MaxInputBytes
     {
         get => _maxInputBytes;
-        init => _maxInputBytes = RequirePositive(value);
+        init => _maxInputBytes = RequireSatisfiable(
+            _keyType, _operation, RequirePositive(value), nameof(MaxInputBytes));
     }
 
     private static KeyType RequireDefined(KeyType keyType) => Enum.IsDefined(keyType)
@@ -146,6 +182,39 @@ public sealed record KeyStoreCapability(
         : throw new ArgumentException(
             $"A capability's maximum input size must be positive and finite, got {maxInputBytes}.",
             nameof(MaxInputBytes));
+
+    /// <summary>
+    /// Refuses a <see cref="KeyStoreOperation.SignDigest"/> capability no store can honor: one for
+    /// a key type other than secp256k1, or with a bound other than the digest's 32 bytes.
+    /// </summary>
+    /// <param name="keyType">The key type, already checked to be defined.</param>
+    /// <param name="operation">The operation, already checked to be defined.</param>
+    /// <param name="maxInputBytes">The bound, already checked to be positive.</param>
+    /// <param name="paramName">
+    /// The property an <c>init</c> accessor is setting, or <c>null</c> at construction, where the
+    /// exception names the value at fault: the key type first, then the bound.
+    /// </param>
+    /// <returns><paramref name="maxInputBytes"/>.</returns>
+    private static int RequireSatisfiable(
+        KeyType keyType, KeyStoreOperation operation, int maxInputBytes, string? paramName)
+    {
+        if (operation != KeyStoreOperation.SignDigest)
+            return maxInputBytes;
+
+        if (keyType != NetCrypto.KeyType.Secp256k1)
+            throw new ArgumentException(
+                $"A {nameof(KeyStoreOperation.SignDigest)} capability must be for " +
+                $"{nameof(NetCrypto.KeyType.Secp256k1)} keys, the only type with a recoverable signature; got {keyType}.",
+                paramName ?? nameof(KeyType));
+
+        if (maxInputBytes != SignDigestInputBytes)
+            throw new ArgumentException(
+                $"A {nameof(KeyStoreOperation.SignDigest)} capability bounds its input at exactly " +
+                $"{SignDigestInputBytes} bytes, the length of every digest it signs; got {maxInputBytes}.",
+                paramName ?? nameof(MaxInputBytes));
+
+        return maxInputBytes;
+    }
 
     private static KeyStoreAlgorithmId? ValidateAlgorithm(KeyStoreOperation operation, KeyStoreAlgorithmId? algorithm)
     {

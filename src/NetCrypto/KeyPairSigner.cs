@@ -91,6 +91,13 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Deterministic: this signer signs through <see cref="Secp256k1Recoverable.Sign"/>, with
+    /// RFC 6979 nonces, so the same key and digest always give the same signature and recovery id.
+    /// The signature recovers to <see cref="PublicKey"/> when the key pair's public half belongs
+    /// to its private half. This signer does not check that, so a <see cref="KeyPair"/> assembled
+    /// from mismatched halves gives a signature that recovers to the private key's own public key.
+    /// </remarks>
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not

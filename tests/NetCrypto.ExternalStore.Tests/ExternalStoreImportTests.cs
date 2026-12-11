@@ -273,9 +273,12 @@ public class ExternalStoreImportTests
             store, info, new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Sign, KeyStoreAlgorithms.Ed25519, 1024));
         signer.PublicKey.ToArray().Should().Equal(source.PublicKey);
 
-        // This store does not sign; the signer passes the store's exception through unchanged.
-        await FluentActions.Awaiting(() => signer.SignAsync("x"u8.ToArray()))
-            .Should().ThrowExactlyAsync<NotSupportedException>();
+        // This store does not sign, and refuses with NotSupportedException rather than the
+        // taxonomy; the signer reports that as Unavailable, with the store's exception inside.
+        var thrown = await FluentActions.Awaiting(() => signer.SignAsync("x"u8.ToArray()))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.Which.InnerException.Should().BeOfType<NotSupportedException>();
     }
 
     [Fact]

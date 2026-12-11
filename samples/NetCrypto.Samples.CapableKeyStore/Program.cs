@@ -382,8 +382,15 @@ Console.WriteLine($"  {boundSigner.GetType().Name}: {boundSignature.Length}-byte
     $"verifies={cryptoProvider.Verify(KeyType.Secp256k1, evmKey.Info.PublicKey, payload, boundSignature, EcdsaSignatureFormat.IeeeP1363)}");
 if (boundSigner is IRecoverableDigestSigner digestSigner)
 {
+    // The contract is a valid signature, not identical bytes: an HSM or KMS may choose a random
+    // nonce on every call, so check a signature by what it recovers to. This reference store
+    // signs with RFC 6979 nonces, so here the bytes match the request path's as well.
     RecoverableSignature viaSigner = await digestSigner.SignDigestAsync(digestRequest.Digest32);
-    Console.WriteLine($"  Same recoverable signature as the request path: " +
+    byte[] recoveredViaSigner = Secp256k1Recoverable.RecoverPublicKey(
+        digestRequest.Digest32.Span, viaSigner.Signature64, viaSigner.RecoveryId, compressed: true);
+    Console.WriteLine($"  Via the signer, recovers to the instance's public key: " +
+        $"{recoveredViaSigner.AsSpan().SequenceEqual(digestSigner.PublicKey.Span)}; " +
+        $"same bytes as the request path (this store is deterministic): " +
         $"{viaSigner.Signature64.AsSpan().SequenceEqual(evmSignature.Signature64)}");
 }
 

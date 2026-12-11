@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using FluentAssertions;
@@ -187,11 +189,13 @@ public class KeyInstanceSignerTests
             .Should().HaveCount(64, "exactly the bound is accepted");
     }
 
+    // ------------------------------------------------------------ what the store throws (FR-7b rule 10)
+
     [Fact]
-    public async Task AnArgumentFaultFromTheStore_IsInvalidOperation_NeverAFaultOfTheCallersArguments()
+    public async Task AnArgumentFaultFromTheStore_IsUnavailable_NeverAFaultOfTheCallersArguments()
     {
-        // An info whose alias is longer than this store allows: the constructor checks shape, not
-        // a store's bound, so the store is the one that refuses it, on both paths.
+        // An info whose alias is longer than this store allows: the constructor does not know a
+        // store's bound, so the store is the one that refuses it, on both paths.
         using var store = CapableStoreTestSupport.NewStore();
         var info = await SeedInfoAsync(store, KeyType.Secp256k1);
         var signer = new KeyInstanceSigner(
@@ -199,16 +203,18 @@ public class KeyInstanceSignerTests
             SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
         var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload))
-            .Should().ThrowExactlyAsync<InvalidOperationException>();
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
         ordinary.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("request");
 
         var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest))
-            .Should().ThrowExactlyAsync<InvalidOperationException>();
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
         recoverable.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("request");
     }
 
     [Fact]
-    public async Task AStoreThatBlamesTheCallersInput_IsInvalidOperation_OnBothPaths()
+    public async Task AStoreThatBlamesTheCallersInput_IsUnavailable_OnBothPaths()
     {
         // A store that reports a valid input as an argument fault, under the signer's own
         // parameter names: the signer has already checked that input, so it does not repeat the
@@ -222,64 +228,232 @@ public class KeyInstanceSignerTests
         };
         var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
-        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("data");
-        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("digest32");
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("data");
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("digest32");
     }
 
-    public static TheoryData<string, string> StoreArgumentFaults() => new()
+    private static readonly string[] Deliveries = ["sync", "faulted", "yield"];
+
+    /// <summary>Everything a store can throw that the signer must report as <see cref="KeyStoreError.Unavailable"/>.</summary>
+    private static readonly string[] UnavailableStoreFaults =
+    [
+        nameof(ArgumentException),
+        nameof(ArgumentNullException),
+        nameof(ArgumentOutOfRangeException),
+        nameof(DuplicateWaitObjectException),
+        nameof(OperationCanceledException),
+        "OperationCanceledException carrying another, cancelled token",
+        nameof(TaskCanceledException),
+        nameof(ObjectDisposedException),
+        nameof(NullReferenceException),
+        nameof(NotSupportedException),
+        nameof(InvalidOperationException),
+        nameof(AggregateException),
+    ];
+
+    public static TheoryData<string, string> StoreFaultsReportedAsUnavailable()
     {
-        { "sync", "ArgumentException" },
-        { "faulted", "ArgumentException" },
-        { "yield", "ArgumentException" },
-        { "sync", "ArgumentNullException" },
-        { "faulted", "ArgumentNullException" },
-        { "faulted", "ArgumentOutOfRangeException" },
-    };
+        var data = new TheoryData<string, string>();
+        foreach (var delivery in Deliveries)
+            foreach (var kind in UnavailableStoreFaults)
+                data.Add(delivery, kind);
+        return data;
+    }
 
     [Theory]
-    [MemberData(nameof(StoreArgumentFaults))]
-    public async Task AnyArgumentFaultFromTheStore_HoweverDelivered_IsInvalidOperation_WithThatFaultInside(
-        string delivery, string kind)
+    [MemberData(nameof(StoreFaultsReportedAsUnavailable))]
+    public async Task AnyOtherStoreFault_HoweverDelivered_IsUnavailable_WithThatFaultInside(string delivery, string kind)
     {
-        // Round 2 found the mapping pinned only for a synchronous throw on SignAsync and for the
-        // base type: a store that faults its task, or throws a subclass, must be mapped too.
+        // Owner decisions Q4/Q5 (PR #125): the signer classifies what its store throws by where it
+        // came from. With the caller's token live, a cancellation is the store's invention, and a
+        // disposal the signer cannot see is only a claim; neither is the caller's to retry.
         using var inner = CapableStoreTestSupport.NewStore();
         var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
-        Exception Fault() => kind switch
-        {
-            "ArgumentNullException" => new ArgumentNullException("request"),
-            "ArgumentOutOfRangeException" => new ArgumentOutOfRangeException("request"),
-            _ => new ArgumentException("refused", "request"),
-        };
-        var signFault = Fault();
-        var digestFault = Fault();
-
-        async Task<T> Deliver<T>(Exception fault)
-        {
-            await Task.Yield();
-            throw fault;
-        }
-
-        Task<T> Respond<T>(Exception fault) => delivery switch
-        {
-            "sync" => throw fault,
-            "faulted" => Task.FromException<T>(fault),
-            _ => Deliver<T>(fault),
-        };
-
+        var signFault = NewStoreFault(kind);
+        var digestFault = NewStoreFault(kind);
         var store = new HostileCapableStore(inner)
         {
-            Sign = (_, _) => Respond<byte[]>(signFault),
-            SignDigest = (_, _) => Respond<RecoverableSignature>(digestFault),
+            Sign = (_, _) => Deliver<byte[]>(delivery, signFault),
+            SignDigest = (_, _) => Deliver<RecoverableSignature>(delivery, digestFault),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        using var live = new CancellationTokenSource();
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload, live.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeSameAs(signFault);
+        ordinary.Which.RetryAfter.Should().BeNull();
+
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, live.Token))
+            .Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeSameAs(digestFault);
+        recoverable.Which.RetryAfter.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ACancelledTaskFromTheStore_WithTheCallersTokenLive_IsUnavailable()
+    {
+        // A task in the Canceled state, rather than one faulted with a cancellation exception: the
+        // await raises a TaskCanceledException the store never constructed.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => Task.FromCanceled<byte[]>(new CancellationToken(canceled: true)),
+            SignDigest = (_, _) => Task.FromCanceled<RecoverableSignature>(new CancellationToken(canceled: true)),
         };
         var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
 
-        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.InnerException.Should().BeSameAs(signFault);
-        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.InnerException.Should().BeSameAs(digestFault);
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeOfType<TaskCanceledException>();
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeOfType<TaskCanceledException>();
+    }
+
+    public static TheoryData<string, string> StoreSignals()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var delivery in Deliveries)
+        {
+            data.Add(delivery, nameof(KeyStoreException));
+            data.Add(delivery, nameof(KeyNotFoundException));
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(StoreSignals))]
+    public async Task TheStoresDocumentedSignals_HoweverDelivered_PassThroughAsTheSameInstance(string delivery, string kind)
+    {
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        Exception Signal() => kind == nameof(KeyStoreException)
+            ? new KeyStoreException(KeyStoreError.Throttled, "slow down", TimeSpan.FromSeconds(3), null)
+            : new KeyNotFoundException("the alias no longer holds this instance");
+        var signSignal = Signal();
+        var digestSignal = Signal();
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) => Deliver<byte[]>(delivery, signSignal),
+            SignDigest = (_, _) => Deliver<RecoverableSignature>(delivery, digestSignal),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowAsync<Exception>();
+        ordinary.Which.Should().BeSameAs(signSignal);
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowAsync<Exception>();
+        recoverable.Which.Should().BeSameAs(digestSignal);
+        if (kind == nameof(KeyStoreException))
+        {
+            ((KeyStoreException)ordinary.Which).RetryAfter.Should().Be(TimeSpan.FromSeconds(3));
+            ((KeyStoreException)recoverable.Which).RetryAfter.Should().Be(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    public static TheoryData<string, string> CallerCancellations()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var delivery in Deliveries)
+        {
+            data.Add(delivery, "no token");
+            data.Add(delivery, "the caller's token");
+            data.Add(delivery, "another, cancelled token");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(CallerCancellations))]
+    public async Task AStoreCancellation_AfterTheCallerCancelled_PassesThrough_WhateverTokenItCarries(
+        string delivery, string carried)
+    {
+        // The filter asks whether the caller cancelled, not which token the exception names: the
+        // store saw the caller's cancellation (here it makes it, to fix the order) and reports it.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        using var signCts = new CancellationTokenSource();
+        using var digestCts = new CancellationTokenSource();
+        OperationCanceledException Cancellation(CancellationTokenSource caller) => carried switch
+        {
+            "no token" => new OperationCanceledException("cancelled"),
+            "the caller's token" => new OperationCanceledException("cancelled", caller.Token),
+            _ => new OperationCanceledException("cancelled", new CancellationToken(canceled: true)),
+        };
+        OperationCanceledException? signCancellation = null;
+        OperationCanceledException? digestCancellation = null;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, _) =>
+            {
+                signCts.Cancel();
+                return Deliver<byte[]>(delivery, signCancellation = Cancellation(signCts));
+            },
+            SignDigest = (_, _) =>
+            {
+                digestCts.Cancel();
+                return Deliver<RecoverableSignature>(delivery, digestCancellation = Cancellation(digestCts));
+            },
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload, signCts.Token))
+            .Should().ThrowExactlyAsync<OperationCanceledException>()).Which.Should().BeSameAs(signCancellation);
+        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, digestCts.Token))
+            .Should().ThrowExactlyAsync<OperationCanceledException>()).Which.Should().BeSameAs(digestCancellation);
+    }
+
+    [Fact]
+    public async Task ACancelledTaskFromTheStore_AfterTheCallerCancelled_PassesThrough()
+    {
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        using var cts = new CancellationTokenSource();
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (_, ct) =>
+            {
+                cts.Cancel();
+                return Task.FromCanceled<byte[]>(ct);
+            },
+            SignDigest = (_, ct) => Task.FromCanceled<RecoverableSignature>(ct),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload, cts.Token))
+            .Should().ThrowExactlyAsync<TaskCanceledException>()).Which.CancellationToken.Should().Be(cts.Token);
+        (await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token))
+            .Should().ThrowExactlyAsync<TaskCanceledException>()).Which.CancellationToken.Should().Be(cts.Token);
+    }
+
+    [Fact]
+    public async Task ADisposalReportedByAStoreTheSignerCannotSeeInto_IsUnavailable_EvenWhenItIsTrue()
+    {
+        // The double wraps a disposed in-memory store, so the disposal it reports really happened.
+        // The signer cannot see inside the double, so it cannot tell that from a store that only
+        // claims to be disposed; the doc says so.
+        var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, KeyType.Secp256k1);
+        var store = new HostileCapableStore(inner);
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+        inner.Dispose();
+
+        var ordinary = await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<KeyStoreException>();
+        ordinary.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        ordinary.Which.InnerException.Should().BeOfType<ObjectDisposedException>();
+        var recoverable = await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<KeyStoreException>();
+        recoverable.Which.Error.Should().Be(KeyStoreError.Unavailable);
+        recoverable.Which.InnerException.Should().BeOfType<ObjectDisposedException>();
+        store.Calls.Should().Be(2, "both calls reached the double, which reported the disposal");
     }
 
     [Fact]
@@ -317,6 +491,94 @@ public class KeyInstanceSignerTests
         Array.Clear(twin, 32, 32);
         high.CopyTo(twin, 64 - high.Length);
         return twin;
+    }
+
+    // ------------------------------------------------------------ validity, not identical bytes
+
+    [Fact]
+    public async Task AStoreThatChoosesARandomNonceOnEveryCall_IsAccepted_EachValidSignatureAsProduced()
+    {
+        // Review finding 2 (PR #125): IRecoverableDigestSigner promises a valid low-S signature
+        // that recovers to PublicKey, not the same bytes for a repeated digest, because an HSM or
+        // KMS may randomize its nonce. The signer must accept such a store.
+        using var inner = CapableStoreTestSupport.NewStore();
+        using var key = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        var privateKey = key.PrivateKey;
+        var info = new StoredKeyInfo
+        {
+            Alias = "hsm",
+            KeyType = KeyType.Secp256k1,
+            PublicKey = key.PublicKey,
+            InstanceId = new KeyInstanceId("hsm-instance"),
+        };
+
+        var selfCheck = SignWithARandomNonce(privateKey, Digest);
+        Secp256k1Recoverable.RecoverPublicKey(Digest, selfCheck.Signature64, selfCheck.RecoveryId, compressed: true)
+            .Should().Equal(key.PublicKey, "precondition: the test's own signer produces valid recoverable signatures");
+
+        var store = new HostileCapableStore(inner)
+        {
+            SignDigest = (request, _) => Task.FromResult(SignWithARandomNonce(privateKey, request.Digest32.Span)),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        var first = await signer.SignDigestAsync(Digest);
+        var second = await signer.SignDigestAsync(Digest);
+
+        second.Signature64.Should().NotEqual(first.Signature64, "the store chose a different nonce");
+        foreach (var signature in new[] { first, second })
+        {
+            new BigInteger(signature.Signature64.AsSpan(32, 32), isUnsigned: true, isBigEndian: true)
+                .Should().BeLessThanOrEqualTo(Secp256k1HalfOrder);
+            Secp256k1Recoverable.RecoverPublicKey(Digest, signature.Signature64, signature.RecoveryId, compressed: true)
+                .Should().Equal(signer.PublicKey.ToArray());
+        }
+    }
+
+    /// <summary>
+    /// ECDSA over secp256k1 with a fresh random nonce, low-S normalized, as an HSM may sign:
+    /// <c>R = k·G</c> is the public key of the scalar <c>k</c>, <c>r = R.x</c>,
+    /// <c>s = k⁻¹(e + r·d) mod n</c>, and the recovery id is <c>R.y</c>'s parity, flipped when
+    /// <c>s</c> is replaced by <c>n − s</c>. Nonces whose <c>R.x</c> is not below <c>n</c> are
+    /// skipped, so the recovery id is always 0 or 1.
+    /// </summary>
+    private static RecoverableSignature SignWithARandomNonce(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> digest32)
+    {
+        var d = new BigInteger(privateKey, isUnsigned: true, isBigEndian: true);
+        var e = new BigInteger(digest32, isUnsigned: true, isBigEndian: true);
+        while (true)
+        {
+            var nonce = RandomNumberGenerator.GetBytes(32);
+            var k = new BigInteger(nonce, isUnsigned: true, isBigEndian: true);
+            if (k.IsZero || k >= Secp256k1Order)
+                continue;
+
+            byte[] point;
+            using (var noncePair = CapableStoreTestSupport.KeyGenerator.FromPrivateKey(KeyType.Secp256k1, nonce))
+                point = noncePair.PublicKey;
+
+            var r = new BigInteger(point.AsSpan(1, 32), isUnsigned: true, isBigEndian: true);
+            if (r.IsZero || r >= Secp256k1Order)
+                continue;
+
+            var recoveryId = point[0] == 0x03 ? 1 : 0;
+            var kInverse = BigInteger.ModPow(k, Secp256k1Order - 2, Secp256k1Order);
+            var s = kInverse * ((e + r * d) % Secp256k1Order) % Secp256k1Order;
+            if (s.IsZero)
+                continue;
+            if (s > Secp256k1HalfOrder)
+            {
+                s = Secp256k1Order - s;
+                recoveryId ^= 1;
+            }
+
+            var signature = new byte[64];
+            var rBytes = r.ToByteArray(isUnsigned: true, isBigEndian: true);
+            var sBytes = s.ToByteArray(isUnsigned: true, isBigEndian: true);
+            rBytes.CopyTo(signature, 32 - rBytes.Length);
+            sBytes.CopyTo(signature, 64 - sBytes.Length);
+            return new RecoverableSignature(signature, recoveryId);
+        }
     }
 
     // ------------------------------------------------------------ rebinding (L9)
@@ -380,6 +642,24 @@ public class KeyInstanceSignerTests
             .Should().ThrowExactlyAsync<ObjectDisposedException>("the signer adds no token check ahead of the store's disposal check");
         await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token))
             .Should().ThrowExactlyAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task ASignerOverAStoreWhoseSharedBackendIsDisposed_ReportsDisposal_EvenWithACancelledToken()
+    {
+        // The store itself is live; only its backend is disposed. The signer sees both.
+        var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns");
+        var (alias, instanceId) = await store.SeedAsync("evm", KeyType.Secp256k1);
+        var signer = (KeyInstanceSigner)await store.CreateSignerAsync(alias, instanceId, KeyStoreAlgorithms.Es256K);
+        backend.Dispose();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest)).Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => signer.SignAsync(Payload, cts.Token)).Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest, cts.Token)).Should().ThrowExactlyAsync<ObjectDisposedException>();
     }
 
     [Fact]
@@ -513,24 +793,191 @@ public class KeyInstanceSignerTests
     }
 
     [Fact]
-    public async Task CreateSignerAsync_StoredKeyWithAPublicKeyItsTypeDoesNotAllow_IsUnavailable_NotAFaultOfTheCaller()
+    public async Task CreateSignerAsync_StoredKeyWhosePublicKeyIsNotAValidPoint_IsUnavailable_NotAFaultOfTheCaller()
     {
-        // Every import validates, so the malformed key is planted in the backend directly; a
-        // 65-byte uncompressed secp256k1 key is not a length the signer can verify against. That
-        // is the store's state, not an argument.
+        // Every import derives and checks the public key, so the malformed one is planted in the
+        // backend directly: 0x04 followed by 64 zero bytes has the shape of an uncompressed
+        // secp256k1 key but is not a point on the curve, so the signer cannot verify against it.
+        // That is the store's state, not an argument.
         using var backend = new InMemoryKeyStoreBackend();
         using var store = CapableStoreTestSupport.NewStore(backend, CapableStoreTestSupport.DefaultNamespace);
-        var uncompressed = new byte[65];
-        uncompressed[0] = 0x04;
+        var notAPoint = new byte[65];
+        notAPoint[0] = 0x04;
         var instanceId = CapableStoreTestSupport.PlantUnchecked(
             backend, CapableStoreTestSupport.DefaultNamespace, "odd",
-            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), publicKeyOverride: uncompressed);
+            CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1), publicKeyOverride: notAPoint);
 
         var act = () => store.CreateSignerAsync("odd", instanceId, KeyStoreAlgorithms.Es256K);
 
         var thrown = await act.Should().ThrowExactlyAsync<KeyStoreException>();
         thrown.Which.Error.Should().Be(KeyStoreError.Unavailable);
         thrown.Which.InnerException.Should().BeOfType<ArgumentException>().Which.ParamName.Should().Be("info");
+    }
+
+    [Fact]
+    public async Task CreateSignerAsync_StoredUncompressedSecp256k1Key_SignsOnBothPaths_InTheStoredForm()
+    {
+        // Review finding 1 (PR #125): the store signs with such a key through both request paths,
+        // so the signer it returns must too, and must keep the 65-byte form the store advertises.
+        // Since 2.0.0 generate and import store only the compressed key they derive (issue #118),
+        // so the uncompressed form is planted in the backend directly.
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, CapableStoreTestSupport.DefaultNamespace);
+        using var key = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(key.PublicKey);
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(
+            backend, CapableStoreTestSupport.DefaultNamespace, "u",
+            CapableStoreTestSupport.KeyGenerator.FromPrivateKey(KeyType.Secp256k1, key.PrivateKey),
+            publicKeyOverride: uncompressed);
+        var info = (await store.GetInfoAsync("u", instanceId))!;
+        info.PublicKey.Should().HaveCount(65, "precondition: the stored info carries the uncompressed key");
+
+        var signer = (KeyInstanceSigner)await store.CreateSignerAsync("u", info.InstanceId, KeyStoreAlgorithms.Es256K);
+
+        signer.PublicKey.ToArray().Should().Equal(uncompressed);
+        signer.MultibasePublicKey.Should().Be(info.MultibasePublicKey);
+        var signature = await signer.SignAsync(Payload);
+        CapableStoreTestSupport.CryptoProvider
+            .Verify(KeyType.Secp256k1, uncompressed, Payload, signature, EcdsaSignatureFormat.IeeeP1363)
+            .Should().BeTrue();
+        var recoverable = await signer.SignDigestAsync(Digest);
+        Secp256k1Recoverable.RecoverPublicKey(Digest, recoverable.Signature64, recoverable.RecoveryId, compressed: false)
+            .Should().Equal(uncompressed);
+        var viaRequest = await store.SignDigestAsync(new KeySignDigestRequest("u", info.InstanceId, Digest));
+        recoverable.Signature64.Should().Equal(viaRequest.Signature64, "the signer returns what the store produced");
+    }
+
+    public static TheoryData<string, KeyType> NistSignAlgorithms() => new()
+    {
+        { "es256-p1363", KeyType.P256 },
+        { "es256-der", KeyType.P256 },
+        { "es384-p1363", KeyType.P384 },
+        { "es384-der", KeyType.P384 },
+        { "es512-p1363", KeyType.P521 },
+        { "es512-der", KeyType.P521 },
+    };
+
+    [Theory]
+    [MemberData(nameof(NistSignAlgorithms))]
+    public async Task CreateSignerAsync_StoredUncompressedNistKey_Signs_InTheStoredForm(string id, KeyType keyType)
+    {
+        // As above: the uncompressed form is planted, because no public path stores it (issue #118).
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, CapableStoreTestSupport.DefaultNamespace);
+        using var key = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
+        var uncompressed = keyType.ToUncompressed(key.PublicKey);
+        var instanceId = CapableStoreTestSupport.PlantUnchecked(
+            backend, CapableStoreTestSupport.DefaultNamespace, "u",
+            CapableStoreTestSupport.KeyGenerator.FromPrivateKey(keyType, key.PrivateKey),
+            publicKeyOverride: uncompressed);
+        var info = (await store.GetInfoAsync("u", instanceId))!;
+        info.PublicKey.Should().HaveCount(uncompressed.Length, "precondition: the stored info carries the uncompressed key");
+
+        var signer = await store.CreateSignerAsync("u", info.InstanceId, new KeyStoreAlgorithmId(id));
+
+        signer.PublicKey.ToArray().Should().Equal(uncompressed);
+        signer.MultibasePublicKey.Should().Be(info.MultibasePublicKey);
+        var signature = await signer.SignAsync(Payload);
+        var format = id.EndsWith("-der", StringComparison.Ordinal) ? EcdsaSignatureFormat.Der : EcdsaSignatureFormat.IeeeP1363;
+        CapableStoreTestSupport.CryptoProvider.Verify(keyType, uncompressed, Payload, signature, format).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Constructor_UncompressedInfo_ForAKeyTheStoreHoldsCompressed_SignsOnBothPaths()
+    {
+        // The signer verifies by point, not by encoding: an info that carries the uncompressed form
+        // of the key the store holds is the same key.
+        using var store = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(store, KeyType.Secp256k1);
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(info.PublicKey);
+
+        var signer = new KeyInstanceSigner(
+            store, info with { PublicKey = uncompressed }, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        signer.PublicKey.ToArray().Should().Equal(uncompressed);
+        var signature = await signer.SignAsync(Payload);
+        CapableStoreTestSupport.CryptoProvider
+            .Verify(KeyType.Secp256k1, uncompressed, Payload, signature, EcdsaSignatureFormat.IeeeP1363)
+            .Should().BeTrue();
+        var recoverable = await signer.SignDigestAsync(Digest);
+        Secp256k1Recoverable.RecoverPublicKey(Digest, recoverable.Signature64, recoverable.RecoveryId, compressed: false)
+            .Should().Equal(uncompressed);
+    }
+
+    [Fact]
+    public async Task Constructor_PublicKeyThatIsNotAValidSec1Point_IsAnArgumentFault_NamingInfo()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var secp = await SeedInfoAsync(store, KeyType.Secp256k1);
+        var p256 = await SeedInfoAsync(store, KeyType.P256);
+        var secpUncompressed = KeyType.Secp256k1.ToUncompressed(secp.PublicKey);
+        var hybrid = (byte[])secpUncompressed.Clone();
+        hybrid[0] = (byte)((secpUncompressed[64] & 1) == 0 ? 0x06 : 0x07); // SEC1 hybrid: the point, with Y's parity
+        var compressedPrefixOn65 = (byte[])secpUncompressed.Clone();
+        compressedPrefixOn65[0] = 0x02;
+
+        foreach (var (name, info, keyType) in new (string, StoredKeyInfo, KeyType)[]
+                 {
+                     ("off-curve compressed secp256k1", secp with { PublicKey = OffCurveCompressed(Secp256k1Curve, 32) }, KeyType.Secp256k1),
+                     ("off-curve compressed P-256", p256 with { PublicKey = OffCurveCompressed(P256Curve, 32) }, KeyType.P256),
+                     ("hybrid secp256k1 encoding of a valid point", secp with { PublicKey = hybrid }, KeyType.Secp256k1),
+                     ("65 bytes behind a compressed prefix", secp with { PublicKey = compressedPrefixOn65 }, KeyType.Secp256k1),
+                     ("0x04 and 64 zero bytes", secp with { PublicKey = [0x04, .. new byte[64]] }, KeyType.Secp256k1),
+                 })
+        {
+            var algorithm = keyType == KeyType.Secp256k1 ? KeyStoreAlgorithms.Es256K : KeyStoreAlgorithms.Es256P1363;
+            FluentActions.Invoking(() => new KeyInstanceSigner(store, info, SignCapability(keyType, algorithm)))
+                .Should().ThrowExactly<ArgumentException>(name).WithParameterName("info");
+        }
+    }
+
+    private static readonly (BigInteger P, BigInteger A, BigInteger B) Secp256k1Curve = (
+        BigInteger.Parse("0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", NumberStyles.HexNumber),
+        BigInteger.Zero,
+        new BigInteger(7));
+
+    private static readonly (BigInteger P, BigInteger A, BigInteger B) P256Curve = (
+        BigInteger.Parse("0FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", NumberStyles.HexNumber),
+        BigInteger.Parse("0FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC", NumberStyles.HexNumber),
+        BigInteger.Parse("05AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B", NumberStyles.HexNumber));
+
+    /// <summary>
+    /// A well-shaped compressed key (<c>0x02 ‖ X</c>) whose <c>X</c> is on no point of the curve:
+    /// the smallest <c>X</c> for which <c>X³ + aX + b</c> is a quadratic non-residue mod <c>p</c>
+    /// (Euler's criterion), found without the library's own point code.
+    /// </summary>
+    private static byte[] OffCurveCompressed((BigInteger P, BigInteger A, BigInteger B) curve, int coordinateLength)
+    {
+        for (var x = BigInteger.One; ; x++)
+        {
+            var rhs = (BigInteger.ModPow(x, 3, curve.P) + curve.A * x + curve.B) % curve.P;
+            if (BigInteger.ModPow(rhs, (curve.P - 1) / 2, curve.P) != curve.P - 1)
+                continue;
+
+            var key = new byte[1 + coordinateLength];
+            key[0] = 0x02;
+            var xBytes = x.ToByteArray(isUnsigned: true, isBigEndian: true);
+            xBytes.CopyTo(key, key.Length - xBytes.Length);
+            return key;
+        }
+    }
+
+    [Fact]
+    public async Task ASignerWhoseInfoNamesAnotherValidKey_FailsClosedOnUse_OnBothPaths()
+    {
+        // The constructor can check that a public key is a point, never that it is the store's key:
+        // a valid point of another key is accepted there and fails at the first signature.
+        using var store = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(store, KeyType.Secp256k1);
+        using var other = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+
+        var signer = new KeyInstanceSigner(
+            store, info with { PublicKey = other.PublicKey }, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        await FluentActions.Awaiting(() => signer.SignAsync(Payload))
+            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not verify*");
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(Digest))
+            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not recover*");
     }
 
     // ------------------------------------------------------------ CreateSignerAsync: precedence
@@ -1014,9 +1461,137 @@ public class KeyInstanceSignerTests
         callerData.Should().Equal(Payload, "the store never receives the caller's array");
     }
 
+    // ------------------------------------------------------------ a hostile store: the size of what it returns
+
+    [Theory]
+    [InlineData("ed25519", KeyType.Ed25519, "exactly 64 bytes")]
+    [InlineData("es256-der", KeyType.P256, "at most 72 bytes")]
+    public async Task HostileStore_Ordinary_OversizedSignature_IsRefusedBeforeItIsCopied(string id, KeyType keyType, string expected)
+    {
+        // Review finding 3 (PR #125): the signer copied whatever the store returned before it
+        // checked anything, so a 16 MiB response cost a 16 MiB copy (L28).
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, keyType);
+        var oversized = new byte[16 * 1024 * 1024];
+        var store = new HostileCapableStore(inner) { Sign = (_, _) => Task.FromResult(oversized) };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, new KeyStoreAlgorithmId(id)));
+
+        // Warm the path once so the measurement below sees only the call under test.
+        await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Exception? thrown = null;
+        try
+        {
+            await signer.SignAsync(Payload);
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        thrown.Should().BeOfType<CryptographicException>();
+        allocated.Should().BeLessThan(64 * 1024, "an oversized signature must be refused before it is copied");
+        thrown!.Message.Should().Contain(expected);
+    }
+
+    public static TheoryData<string, KeyType, int> DerBounds() => new()
+    {
+        { "es256-der", KeyType.P256, 72 },
+        { "es384-der", KeyType.P384, 104 },
+        { "es512-der", KeyType.P521, 141 },
+    };
+
+    [Theory]
+    [MemberData(nameof(DerBounds))]
+    public async Task HostileStore_Ordinary_DerOneByteOverTheBound_IsRefusedBeforeVerification_AtTheBoundItIsVerified(
+        string id, KeyType keyType, int bound)
+    {
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, keyType);
+        var response = Array.Empty<byte>();
+        var store = new HostileCapableStore(inner) { Sign = (_, _) => Task.FromResult((byte[])response.Clone()) };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, new KeyStoreAlgorithmId(id)));
+
+        response = new byte[bound + 1];
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>())
+            .Which.Message.Should().Contain($"at most {bound} bytes");
+
+        // At the bound the length check admits it, so the verifier is what refuses these bytes.
+        response = new byte[bound];
+        (await FluentActions.Awaiting(() => signer.SignAsync(Payload)).Should().ThrowExactlyAsync<CryptographicException>())
+            .Which.Message.Should().NotContain("at most");
+    }
+
+    [Theory]
+    [InlineData("es256-der", KeyType.P256, 32)]
+    [InlineData("es384-der", KeyType.P384, 48)]
+    public async Task HostileStore_Ordinary_TheLongestRealDerSignature_StillRoundTrips(string id, KeyType keyType, int coordinateLength)
+    {
+        // Both INTEGERs carry a leading zero: 72 bytes for P-256 and 104 for P-384, exactly the
+        // bound. A bound one byte too tight would refuse a valid signature.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, keyType);
+        var p1363 = keyType == KeyType.P256 ? KeyStoreAlgorithms.Es256P1363 : KeyStoreAlgorithms.Es384P1363;
+        var order = keyType == KeyType.P256 ? LongestDerSignature.P256Order : LongestDerSignature.P384Order;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = (request, ct) => LongestDerSignature.FromAsync(
+                () => inner.SignAsync(request with { Algorithm = p1363 }, ct), coordinateLength, order),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, new KeyStoreAlgorithmId(id)));
+
+        var signature = await signer.SignAsync(Payload);
+
+        signature.Should().HaveCount(2 + 2 * (3 + coordinateLength));
+        CapableStoreTestSupport.CryptoProvider.Verify(keyType, info.PublicKey, Payload, signature, EcdsaSignatureFormat.Der)
+            .Should().BeTrue();
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static KeyInstanceId NewInstanceId() => RecoverableDigestRequestTests.NewInstanceId();
+
+    /// <summary>
+    /// How a store double reports <paramref name="fault"/>: thrown from the call itself
+    /// (<c>sync</c>), as an already-faulted task (<c>faulted</c>), or thrown by the task after it
+    /// yields (<c>yield</c>).
+    /// </summary>
+    private static Task<T> Deliver<T>(string delivery, Exception fault) => delivery switch
+    {
+        "sync" => throw fault,
+        "faulted" => Task.FromException<T>(fault),
+        "yield" => ThrowAfterYieldingAsync<T>(fault),
+        _ => throw new ArgumentOutOfRangeException(nameof(delivery), delivery, null),
+    };
+
+    private static async Task<T> ThrowAfterYieldingAsync<T>(Exception fault)
+    {
+        await Task.Yield();
+        throw fault;
+    }
+
+    private static Exception NewStoreFault(string kind) => kind switch
+    {
+        nameof(ArgumentException) => new ArgumentException("refused", "request"),
+        nameof(ArgumentNullException) => new ArgumentNullException("request"),
+        nameof(ArgumentOutOfRangeException) => new ArgumentOutOfRangeException("request"),
+        nameof(DuplicateWaitObjectException) => new DuplicateWaitObjectException("request"),
+        nameof(OperationCanceledException) => new OperationCanceledException("a cancellation nobody asked for"),
+        "OperationCanceledException carrying another, cancelled token" =>
+            new OperationCanceledException("a cancellation of something else", new CancellationToken(canceled: true)),
+        nameof(TaskCanceledException) => new TaskCanceledException("a cancellation nobody asked for"),
+        nameof(ObjectDisposedException) => new ObjectDisposedException("a session the signer cannot see"),
+        nameof(NullReferenceException) => new NullReferenceException(),
+        nameof(NotSupportedException) => new NotSupportedException(),
+        nameof(InvalidOperationException) => new InvalidOperationException(),
+        // Not unwrapped: a KeyStoreException inside one is not the store's signal.
+        nameof(AggregateException) => new AggregateException(
+            new KeyStoreException(KeyStoreError.Throttled, "inside", TimeSpan.FromSeconds(3), null)),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+    };
 
     private static async Task<StoredKeyInfo> SeedInfoAsync(CapableInMemoryKeyStore store, KeyType keyType)
     {
