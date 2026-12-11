@@ -1281,8 +1281,8 @@ that may never leave its store.
   because a conforming HSM- or KMS-backed implementation may choose a random nonce on every call
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   Both implementations check the recovery before returning: `KeyInstanceSigner` against its
-  snapshot of the public key, and `KeyPairSigner` (PR #125 re-review) against its `KeyPair`'s public half, in the form the pair holds it, so a pair
-  assembled from mismatched halves gets `CryptographicException` instead of a signature for
+  snapshot of the public key, and `KeyPairSigner` (PR #125 re-review) against its `KeyPair`'s
+  public half, in the form the pair holds it, so a pair assembled from mismatched halves gets `CryptographicException` instead of a signature for
   another key. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller recovers the public key over the digest it asked to have
   signed and compares it with the key it expects, after checking the shape (64 bytes, recovery

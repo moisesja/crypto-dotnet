@@ -71,7 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.
-  - An `ICapableKeyStore` implementation adds the three members #117 introduced (below); its `GetInfoAsync(alias)`, which it implemented for `IKeyStore`, now implements `ICapableKeyStore`'s (an explicit `IKeyStore.GetInfoAsync` implementation becomes a public or explicit `ICapableKeyStore` one), and its other alias-only members belong to no interface any more and can be deleted.
+  - An `ICapableKeyStore` implementation adds the three members #117 introduced (below). Its
+    `GetInfoAsync(alias)`, which it implemented for `IKeyStore`, now implements
+    `ICapableKeyStore`'s (an explicit `IKeyStore.GetInfoAsync` implementation becomes a public or
+    explicit `ICapableKeyStore` one), and its other alias-only members belong to no interface any
+    more and can be deleted.
   - `AddNetCrypto()` still registers no key store: resolve your own `ICapableKeyStore`.
     `CapableInMemoryKeyStore` is for tests and development.
 

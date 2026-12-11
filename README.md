@@ -102,9 +102,12 @@ NetCrypto's only key-store interface: the alias-only `IKeyStore` it extended fro
 removed (issue #118). It adds no export operation anywhere, no KDF, and no protocol semantics.
 
 An adapter written against 1.x adds the three members issue #117 introduced, none with a default
-implementation; its `GetInfoAsync(alias)`, which it implemented for `IKeyStore`, now implements `ICapableKeyStore`'s (an explicit `IKeyStore.GetInfoAsync` implementation becomes a public or explicit `ICapableKeyStore` one), and its other alias-only members belong to no interface any more and can be deleted. `GetInfoAsync(alias)` returns the info of whatever instance the
-alias holds, with that instance's id, or `null` — it is how a caller first learns the id every
-other request names. The three new members replace alias-only `IKeyStore` members:
+implementation. Its `GetInfoAsync(alias)`, which it implemented for `IKeyStore`, now implements
+`ICapableKeyStore`'s (an explicit `IKeyStore.GetInfoAsync` implementation becomes a public or
+explicit `ICapableKeyStore` one), and its other alias-only members belong to no interface any more
+and can be deleted. `GetInfoAsync(alias)` returns the info of whatever instance the alias holds,
+with that instance's id, or `null` — it is how a caller first learns the id every other request
+names. The three new members replace alias-only `IKeyStore` members:
 
 - `SignDigestAsync(KeySignDigestRequest)` signs a 32-byte digest as-is with a stored secp256k1
   key and returns a `RecoverableSignature` (64-byte low-S `R‖S`, raw recovery id 0–3). Advertise
