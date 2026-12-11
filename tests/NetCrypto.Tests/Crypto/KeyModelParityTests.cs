@@ -146,7 +146,7 @@ public class KeyModelParityTests
     {
         var act = () => KeyTypeExtensions.FromMulticodec(0xFFFF);
 
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>().WithParameterName("codec");
     }
 
     // --- (c) Generate → sign/verify round-trip per key type (FR-6 AC) ---

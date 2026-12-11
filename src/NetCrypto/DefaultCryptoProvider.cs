@@ -49,9 +49,10 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             KeyType.P384 => VerifyEcDsa(publicKey, data, signature, ECCurve.NamedCurves.nistP384, HashAlgorithmName.SHA384, ecFormat),
             KeyType.P521 => VerifyEcDsa(publicKey, data, signature, ECCurve.NamedCurves.nistP521, HashAlgorithmName.SHA512, ecFormat),
             KeyType.Secp256k1 => VerifySecp256k1(publicKey, data, signature),
-            KeyType.X25519 => throw new ArgumentException("X25519 is a key agreement algorithm, not a verification algorithm."),
+            KeyType.X25519 => throw new ArgumentException(
+                "X25519 is a key agreement algorithm, not a verification algorithm.", nameof(keyType)),
             KeyType.Bls12381G1 or KeyType.Bls12381G2 => VerifyBls(keyType, publicKey, data, signature),
-            _ => throw new ArgumentException($"Unsupported key type for verification: {keyType}")
+            _ => throw new ArgumentException($"Unsupported key type for verification: {keyType}", nameof(keyType))
         };
     }
 
@@ -411,10 +412,13 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     /// <summary>
     /// Decompress a secp256k1 compressed point using NBitcoin and return (X, Y) coordinates.
     /// </summary>
-    internal static (byte[] X, byte[] Y) DecompressSecp256k1Point(ReadOnlySpan<byte> compressedPoint)
+    /// <param name="compressedPoint">The point to decompress.</param>
+    /// <param name="paramName">The caller's public parameter that carries the point, named by the
+    /// <see cref="ArgumentException"/> for a point that is not on the curve (NFR-3).</param>
+    internal static (byte[] X, byte[] Y) DecompressSecp256k1Point(ReadOnlySpan<byte> compressedPoint, string paramName)
     {
         if (!ECPubKey.TryCreate(compressedPoint, null, out _, out var pubKey))
-            throw new ArgumentException("Invalid secp256k1 compressed point.");
+            throw new ArgumentException("Invalid secp256k1 compressed point.", paramName);
         var uncompressed = new byte[65];
         pubKey.WriteToSpan(compressed: false, uncompressed, out _);
         return (uncompressed[1..33], uncompressed[33..65]);

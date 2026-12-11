@@ -10,6 +10,19 @@ namespace NetCrypto;
 public static class JwkConverter
 {
     /// <summary>Convert a key type and raw public key bytes to a public-only JWK.</summary>
+    /// <remarks>
+    /// For the EC key types the point is checked as the exceptions below describe. For Ed25519,
+    /// X25519 and BLS12-381 the bytes are encoded as given, whatever their length.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="publicKey"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> is outside the enum, naming
+    /// <paramref name="keyType"/>. Or, for an EC key type, <paramref name="publicKey"/> is not a
+    /// compressed (<c>0x02</c>/<c>0x03</c>) or uncompressed (<c>0x04</c>) SEC1 encoding of that
+    /// curve's length, or is a compressed secp256k1 point not on the curve, naming
+    /// <paramref name="publicKey"/>.</exception>
+    /// <exception cref="CryptographicException">For an EC key type, an uncompressed point not on the
+    /// curve; or, for P-256, P-384 or P-521, a compressed point whose x is not the x-coordinate of a
+    /// point on the curve.</exception>
     public static JsonWebKey ToPublicJwk(KeyType keyType, byte[] publicKey)
     {
         ArgumentNullException.ThrowIfNull(publicKey);
@@ -23,15 +36,30 @@ public static class JwkConverter
             KeyType.Secp256k1 => CreateEcJwk("secp256k1", publicKey),
             KeyType.Bls12381G1 => CreateOkpJwk("BLS12381G1", publicKey),
             KeyType.Bls12381G2 => CreateOkpJwk("BLS12381G2", publicKey),
-            _ => throw new ArgumentException($"Unsupported key type: {keyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType))
         };
     }
 
     /// <summary>Convert a KeyPair to a public-only JWK.</summary>
+    /// <remarks>
+    /// The pair's key type and public key are checked as
+    /// <see cref="ToPublicJwk(KeyType, byte[])"/> checks its arguments.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="keyPair"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">The pair's key type is outside the enum, or its public key
+    /// is refused as <see cref="ToPublicJwk(KeyType, byte[])"/> refuses one.
+    /// <see cref="ArgumentException.ParamName"/> names the component at fault, <c>keyType</c> or
+    /// <c>publicKey</c>, rather than the containing <paramref name="keyPair"/> argument, as
+    /// <see cref="TransferableKeyMaterial.FromKeyPair"/> does.</exception>
+    /// <exception cref="CryptographicException">As for <see cref="ToPublicJwk(KeyType, byte[])"/>.</exception>
+    /// <exception cref="ObjectDisposedException"><paramref name="keyPair"/> has been disposed. The key
+    /// type stays readable after disposal and is checked first, so a disposed pair whose key type is
+    /// outside the enum gets the <see cref="ArgumentException"/> naming <c>keyType</c>.</exception>
     public static JsonWebKey ToPublicJwk(KeyPair keyPair)
     {
         ArgumentNullException.ThrowIfNull(keyPair);
-        return keyPair.KeyType switch
+        var keyType = keyPair.KeyType;
+        return keyType switch
         {
             KeyType.Ed25519 => CreateOkpJwk("Ed25519", keyPair.PublicKey),
             KeyType.X25519 => CreateOkpJwk("X25519", keyPair.PublicKey),
@@ -41,7 +69,7 @@ public static class JwkConverter
             KeyType.Secp256k1 => CreateEcJwk("secp256k1", keyPair.PublicKey),
             KeyType.Bls12381G1 => CreateOkpJwk("BLS12381G1", keyPair.PublicKey),
             KeyType.Bls12381G2 => CreateOkpJwk("BLS12381G2", keyPair.PublicKey),
-            _ => throw new ArgumentException($"Unsupported key type: {keyPair.KeyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType))
         };
     }
 
@@ -51,6 +79,11 @@ public static class JwkConverter
     /// managed code cannot wipe — only take this egress when a serialized private JWK is genuinely
     /// required. The transient byte copy read from the key pair is zeroized before returning.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="keyPair"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">As for <see cref="ToPublicJwk(KeyPair)"/>, naming
+    /// <c>keyType</c> or <c>publicKey</c>.</exception>
+    /// <exception cref="CryptographicException">As for <see cref="ToPublicJwk(KeyType, byte[])"/>.</exception>
+    /// <exception cref="ObjectDisposedException">As for <see cref="ToPublicJwk(KeyPair)"/>.</exception>
     public static JsonWebKey ToPrivateJwk(KeyPair keyPair)
     {
         ArgumentNullException.ThrowIfNull(keyPair);
@@ -92,7 +125,8 @@ public static class JwkConverter
     /// <exception cref="CryptographicException">An EC JWK whose coordinates are off-curve, out of range,
     /// or the point at infinity.</exception>
     /// <exception cref="ArgumentException">The JWK is null-coordinate, malformed, or of an unsupported key
-    /// type/curve; or a BLS12-381 JWK whose <c>x</c> is not a valid public key.</exception>
+    /// type/curve; or a BLS12-381 JWK whose <c>x</c> is not a valid public key. Each names
+    /// <paramref name="jwk"/>.</exception>
     /// <exception cref="TypeInitializationException">The default BLS validator reached the native
     /// point check and Nethermind.Crypto.Bls could not initialize, for example because blst could not load.</exception>
     public static (KeyType KeyType, byte[] PublicKey) ExtractPublicKey(JsonWebKey jwk)
@@ -107,7 +141,7 @@ public static class JwkConverter
                 "X25519" => KeyType.X25519,
                 "BLS12381G1" => KeyType.Bls12381G1,
                 "BLS12381G2" => KeyType.Bls12381G2,
-                _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}")
+                _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}", nameof(jwk))
             };
             var publicKey = DecodeBase64UrlCoordinate(jwk.X, "x");
 
@@ -128,7 +162,7 @@ public static class JwkConverter
                 "P-384" => KeyType.P384,
                 "P-521" => KeyType.P521,
                 "secp256k1" => KeyType.Secp256k1,
-                _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}")
+                _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}", nameof(jwk))
             };
             var x = DecodeBase64UrlCoordinate(jwk.X, "x");
             var y = DecodeBase64UrlCoordinate(jwk.Y, "y");
@@ -155,7 +189,7 @@ public static class JwkConverter
             return (keyType, publicKey);
         }
 
-        throw new ArgumentException($"Unsupported JWK key type: {jwk.Kty}");
+        throw new ArgumentException($"Unsupported JWK key type: {jwk.Kty}", nameof(jwk));
     }
 
     private static int CoordinateLength(KeyType keyType) => keyType switch
@@ -247,10 +281,12 @@ public static class JwkConverter
         };
     }
 
-    private static (byte[] X, byte[] Y) DecompressToCoordinates(string crv, byte[] compressedPoint)
+    // publicKey is the public parameter of that name on ToPublicJwk(KeyType, byte[]), or the key
+    // pair's public half on ToPublicJwk(KeyPair): the name CreateEcJwk's length check also uses.
+    private static (byte[] X, byte[] Y) DecompressToCoordinates(string crv, byte[] publicKey)
     {
         if (crv == "secp256k1")
-            return DefaultCryptoProvider.DecompressSecp256k1Point(compressedPoint);
+            return DefaultCryptoProvider.DecompressSecp256k1Point(publicKey, nameof(publicKey));
 
         var curve = crv switch
         {
@@ -259,7 +295,7 @@ public static class JwkConverter
             "P-521" => ECCurve.NamedCurves.nistP521,
             _ => throw new ArgumentException($"Unsupported curve for decompression: {crv}")
         };
-        var parameters = DefaultCryptoProvider.DecompressEcPoint(compressedPoint, curve);
+        var parameters = DefaultCryptoProvider.DecompressEcPoint(publicKey, curve);
         return (parameters.Q.X!, parameters.Q.Y!);
     }
 }

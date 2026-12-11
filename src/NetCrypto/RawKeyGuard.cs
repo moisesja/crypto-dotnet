@@ -18,14 +18,16 @@ internal static class RawKeyGuard
             ? new ArgumentException($"A {keyType} private key must be {size} bytes.", "privateKey")
             : UnsupportedOperation(keyType, operation);
 
+    // Every arm names keyType: the public parameter of ICryptoProvider.Sign and DeriveSharedSecret
+    // that carries the key type the operation cannot use (NFR-3).
     internal static ArgumentException UnsupportedOperation(KeyType keyType, KeyStoreOperation operation) =>
         operation switch
         {
             KeyStoreOperation.KeyAgreement => new ArgumentException(
                 $"Key type {keyType} is not ECDH-capable. Supported: X25519, P-256, P-384, P-521.", nameof(keyType)),
             KeyStoreOperation.Sign when keyType == KeyType.X25519 =>
-                new ArgumentException("X25519 is a key agreement algorithm, not a signing algorithm."),
-            _ => new ArgumentException($"Unsupported key type for signing: {keyType}")
+                new ArgumentException("X25519 is a key agreement algorithm, not a signing algorithm.", nameof(keyType)),
+            _ => new ArgumentException($"Unsupported key type for signing: {keyType}", nameof(keyType))
         };
 
     /// <summary>

@@ -27,6 +27,13 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
 {
     private static readonly DefaultKeyGenerator Generator = new();
 
+    /// <summary>
+    /// The import capability's advertised bound, which for <see cref="KeyStoreOperation.Import"/> is
+    /// the UTF-8 length of the alias. The same constant drives the shared alias validator, so the
+    /// store never stores an alias beyond the limit it publishes.
+    /// </summary>
+    public const int MaxAliasBytes = 256;
+
     private readonly object _gate = new();
     private readonly byte[] _wrappingKey;
     private readonly Action<bool>? _afterReplayMiss;
@@ -66,7 +73,7 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
 
     public Task<KeyStoreCapabilitySet> GetCapabilitiesAsync(CancellationToken ct = default) =>
         Task.FromResult(new KeyStoreCapabilitySet(
-            "r1", [new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Import, null, 256)]));
+            "r1", [new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Import, null, MaxAliasBytes)]));
 
     /// <summary>
     /// The routed import. This method is the whole reason #28 exists: before the widening it
@@ -75,6 +82,11 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     public Task<KeyMutationResult> ImportAsync(KeyImportRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // The same alias rule as the lookup below, checked before the replay lookup and the read:
+        // an alias GetInfoAsync would refuse can never be stored, and a refused import leaves the
+        // material unread and usable. Like the reference store, the fault names `request`.
+        RequireValidAlias(request.Alias, nameof(request));
 
         // The in-memory gate stands in for a real backend's atomic transaction. It serializes
         // the replay lookup, alias check, acceptance read, custody write, and receipt write, so
@@ -203,7 +215,18 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     {
         // ICapableKeyStore.GetInfoAsync(alias): an invalid alias is an argument fault naming
         // `alias`, reported first; then the token; only a valid alias that holds nothing is null.
-        ArgumentException.ThrowIfNullOrEmpty(alias);
+        RequireValidAlias(alias, nameof(alias));
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
+            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
+    }
+
+    // The one alias rule for import and lookup: non-null, non-empty, well-formed UTF-16 without
+    // control characters, and at most MaxAliasBytes in UTF-8. Null is ArgumentNullException,
+    // anything else ArgumentException, both naming paramName.
+    private static void RequireValidAlias(string alias, string paramName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(alias, paramName);
         for (var i = 0; i < alias.Length; i++)
         {
             if (char.IsHighSurrogate(alias[i]) && i + 1 < alias.Length && char.IsLowSurrogate(alias[i + 1]))
@@ -212,10 +235,13 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
                 continue;
             }
             if (char.IsControl(alias[i]) || char.IsSurrogate(alias[i]))
-                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", nameof(alias));
+                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", paramName);
         }
-        ct.ThrowIfCancellationRequested();
-        lock (_gate)
-            return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
+
+        // Measured after the well-formedness check, so the count is of the alias's real encoding.
+        var byteCount = System.Text.Encoding.UTF8.GetByteCount(alias);
+        if (byteCount > MaxAliasBytes)
+            throw new ArgumentException(
+                $"The alias is {byteCount} UTF-8 bytes; this store accepts at most {MaxAliasBytes}.", paramName);
     }
 }

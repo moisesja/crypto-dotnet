@@ -240,7 +240,7 @@ public class EcPointValidatorTests
     private static (byte[] X, byte[] Y) DecompressForValidation(KeyType keyType, byte[] compressed)
     {
         if (keyType == KeyType.Secp256k1)
-            return DefaultCryptoProvider.DecompressSecp256k1Point(compressed);
+            return DefaultCryptoProvider.DecompressSecp256k1Point(compressed, nameof(compressed));
 
         var curve = keyType switch
         {

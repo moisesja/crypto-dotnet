@@ -39,10 +39,12 @@ public static class KeyTypeExtensions
             : throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType));
 
     /// <summary>Resolve a multicodec code to a <see cref="KeyType"/>.</summary>
+    /// <exception cref="ArgumentException"><paramref name="codec"/> is not the public-key code of a
+    /// <see cref="KeyType"/>, naming <paramref name="codec"/>.</exception>
     public static KeyType FromMulticodec(ulong codec) =>
         KeyTypeByCode.TryGetValue(codec, out var keyType)
             ? keyType
-            : throw new ArgumentException($"Unknown multicodec: 0x{codec:X}");
+            : throw new ArgumentException($"Unknown multicodec: 0x{codec:X}", nameof(codec));
 
     /// <summary>
     /// Validates that raw key bytes have the expected length for the given key type.
@@ -66,6 +68,13 @@ public static class KeyTypeExtensions
     /// Uncompressed keys (0x04 prefix, 65/97 bytes) are compressed to 33/49 bytes.
     /// Keys that are already compressed or non-EC keys are returned as-is.
     /// </summary>
+    /// <remarks>
+    /// Only the secp256k1 arm checks that an uncompressed point is on the curve. The P-256, P-384
+    /// and P-521 arms compress the x-coordinate and the parity of y without checking the point.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="publicKey"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">For secp256k1, <paramref name="publicKey"/> is a 65-byte
+    /// <c>0x04</c> point that is not on the curve, naming <paramref name="publicKey"/>.</exception>
     public static byte[] NormalizeToCompressed(this KeyType keyType, byte[] publicKey)
     {
         ArgumentNullException.ThrowIfNull(publicKey);
@@ -84,7 +93,7 @@ public static class KeyTypeExtensions
             case KeyType.Secp256k1 when publicKey.Length == 65 && publicKey[0] == 0x04:
             {
                 if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
-                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.");
+                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
                 var compressed = new byte[33];
                 pubKey.WriteToSpan(compressed: true, compressed, out _);
                 return compressed;

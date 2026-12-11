@@ -96,6 +96,8 @@ public class CapabilityHonestyTests
     public static TheoryData<KeyType, string> UnadvertisedSignTuples() => new()
     {
         { KeyType.X25519, "es256-p1363" },      // agreement-only key asked to sign
+        { KeyType.X25519, "ecdh-x25519" },      // its own agreement id on the signing path: refused
+                                                // by the store before the provider's Sign (#113)
         { KeyType.Ed25519, "es256-der" },       // right operation, wrong curve for the id
         { KeyType.P256, "es384-p1363" },        // adjacent curve — the classic silent downgrade
         { KeyType.Secp256k1, "es256k-der" },    // an encoding variant that does not exist

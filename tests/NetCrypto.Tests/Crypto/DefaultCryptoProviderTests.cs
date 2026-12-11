@@ -502,7 +502,7 @@ public class DefaultCryptoProviderTests
         var data = "Hello"u8.ToArray();
 
         var act = () => _crypto.Sign(KeyType.X25519, keyPair.PrivateKey, data);
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>().WithParameterName("keyType");
     }
 
     [Fact]
@@ -647,7 +647,8 @@ public class DefaultCryptoProviderTests
     {
         var dummy = new byte[32];
         var act = () => _crypto.DeriveSharedSecret(keyType, dummy, dummy);
-        act.Should().Throw<ArgumentException>();
+        // FR-3 / #113: the key type is the fault, so the exception names keyType, not a key buffer.
+        act.Should().Throw<ArgumentException>().WithParameterName("keyType");
     }
 
     // --- BLS12-381 G1 (pubkey in G1, signature in G2) ---
