@@ -442,6 +442,29 @@ HolderBinding presentation in the September 2026 W3C bbs-2023 candidate draft. T
 W3C commitment and issuer signature also verify against the draft-05 issuance routines.
 [W3C draft-02 reference](https://www.w3.org/TR/2026/CRD-vc-di-bbs-20260910/#normative-references)
 
+## BBS per-verifier pseudonyms
+
+`IBbsPseudonymProvider` supports the BLS12-381 SHA-256 draft-05 pseudonym and holder-binding
+pseudonym profiles with zkryptium 0.9.0. Both use one nym secret. The holder-binding profile
+adds one hashed holder message that stays hidden. Consumers select the draft-05 profile
+explicitly when verifying. [BBS Per Verifier Linkability draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-per-verifier-linkability-05.html)
+
+Cast the configured BBS provider to `IBbsPseudonymProvider` and check `IsPseudonymAvailable`.
+The holder creates a reusable secret handle and a separate commitment for each issuance.
+The issuer generates a scalar contribution with `CreatePseudonymIssuerEntropy`, signs the
+commitment with `SignBbsPseudonymAsync` by key reference, and sends the contribution and
+signature to the holder. The holder verifies on receipt with `VerifyAndFinalizePseudonym`.
+The finalized credential retains the verified inputs for derivation. The default handles
+live in memory. Dispose them to wipe their owned scalar and blinding buffers.
+
+Select a verifier-specific context under the application's control. The same finalized
+credential gives the same pseudonym for that context across challenges. A fresh issuer
+contribution changes the pseudonym on reissue. The issuer can deliberately reuse the
+contribution for the same prover to preserve its pseudonymous identity. Keep the issuer
+contribution in the issuance exchange. The presentation includes the proof and pseudonym.
+The verifier uses the expected context and uses the pseudonym returned by successful
+`VerifyPseudonymProof`. A separate presentation header can carry a fresh challenge.
+
 ## Native BBS library and the supported "BBS-absent" mode
 
 The `zkryptium-ffi` Rust crate implements BBS ([source](native/zkryptium-ffi/)). It is compiled per platform and shipped

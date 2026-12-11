@@ -357,6 +357,41 @@ else
 }
 Console.WriteLine();
 
+Console.WriteLine("=== 12. BBS draft-05 per-verifier pseudonyms ===");
+IBbsPseudonymProvider nym = bbs;
+if (nym.IsPseudonymAvailable)
+{
+    using var issuerStore = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider(), bbs);
+    var issuer = (await issuerStore.GenerateAsync(new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")),
+        "nym-issuer", KeyType.Bls12381G2))).Info;
+    using IBbsPseudonymSecret contribution = nym.CreatePseudonymSecret();
+    using var holderBinding = nym.CreateHolderBindingSecret();
+    foreach (var profile in new[] { BbsPseudonymProfile.Pseudonym, BbsPseudonymProfile.HolderBindingPseudonym })
+    {
+        using IBbsPseudonymCommitment commitment = nym.CreatePseudonymCommitment(contribution,
+            profile == BbsPseudonymProfile.HolderBindingPseudonym ? holderBinding : null);
+        var entropy = nym.CreatePseudonymIssuerEntropy();
+        var pseudonymRequest = new KeyBbsPseudonymSignRequest(issuer.Alias, issuer.InstanceId,
+            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, messages.Select(message => (ReadOnlyMemory<byte>)message).ToArray(),
+            header, profile, commitment.CommitmentWithProof, entropy);
+        var nymSignature = await issuerStore.SignBbsPseudonymAsync(pseudonymRequest);
+        using IBbsPseudonymCredential credential = nym.VerifyAndFinalizePseudonym(
+            issuer.PublicKey, nymSignature, commitment, entropy, messages, header)
+            ?? throw new InvalidOperationException("The holder could not verify the received signature.");
+        BbsPseudonymPresentation presentation = nym.DerivePseudonymProof(
+            credential, "example verifier"u8, revealedIndices, nonce);
+        var verifiedPseudonym = nym.VerifyPseudonymProof(issuer.PublicKey, profile, presentation.Proof,
+            presentation.Pseudonym, "example verifier"u8, revealedMessages, revealedIndices, nonce, header);
+        Check(verifiedPseudonym is { Length: 48 }, $"the verifier validates the {profile} context-bound pseudonym");
+    }
+    // BbsPseudonymSign advertises issuer signing by reference. SignPseudonym is the raw-key primitive.
+}
+else
+{
+    Console.WriteLine("  This native library does not provide the pseudonym profiles.");
+}
+Console.WriteLine();
+
 Console.WriteLine("Done! All BBS examples completed successfully.");
 return 0;
 

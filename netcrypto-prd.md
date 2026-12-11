@@ -321,12 +321,35 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       the header and the commitment against its advertised input limit. It advertises blind signing
       with its trusted built-in producer because the holder's private state is required to verify
       the blind signature. The holder performs that verification on receipt.
+11. **BBS per-verifier pseudonyms** (issue #36). `IBbsPseudonymProvider` exposes commitment,
+    issuer signing, receipt verification and finalization, and presentation operations using
+    BLS12-381 SHA-256 and the pinned zkryptium 0.9.0 implementation of
+    [Per Verifier Linkability draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-per-verifier-linkability-05.html).
+    Both profiles use one nym. Holder-binding pseudonyms also commit one hidden hashed holder message.
+    - A finalized credential retains the verified issuer inputs and its own pinned nym and
+      blinding state. The built-in profile keeps all handles in memory and wipes its owned
+      private buffers on disposal. Issuer inputs remain ordinary managed snapshots. Both
+      presentations and verification use a verifier-specific context of 1 byte through 1 MiB.
+    - A pseudonym is stable for the same finalized nym and context and differs across contexts.
+      Reissuing with new issuer entropy changes the effective nym. Deliberate reuse of entropy
+      for the same prover can preserve it. Issuers share their contribution with the holder
+      in the issuance response. Presentation verification returns a copy of the verified
+      pseudonym and returns null on verification failure.
+    - The issuer uses `SignBbsPseudonymAsync` with a stored BLS12-381 G2 issuer key. The
+      `bbs-nym-bls12381-sha256-draft05` capability covers both profiles and counts messages,
+      header, commitment and issuer entropy against its advertised bound. The trusted built-in
+      producer enables this operation when `IsPseudonymAvailable` resolves its six exports.
+      A blind-only native library can still support #35.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
 - [ ] Blind BBS issuance validates the exact commitment and reproduces the signature in draft-05
   §10.1.4.4. The native primitive verifies the published §10.1.5.4 proof. The narrower one-secret
   holder profile passes issuer-by-reference and presentation tests through the public API.
+- [ ] Per Verifier Linkability draft-05 SHA-256 fixture nymSignature003 reproduces the issuer
+  signature and finalized scalar through the deployed ABI. Presentation derives the published
+  pseudonym for the same nym and context. The native verifier accepts the published nymProof004
+  proof. Both supported profiles exercise the public provider and key-store paths.
 - [ ] Keygen fixture test: deterministic IKM from draft-irtf-cfrg-bbs-signatures-10 BLS12-381-SHA-256 test fixtures produces the fixture's expected SK/PK through the FFI (proves the wrapped zkryptium build matches draft-10; cite the fixture used in the test).
 - [ ] **Published signing and proof fixtures (issue #44).** For BLS12-381-SHA-256, public `Sign` reproduces and `Verify` accepts the exact draft-10 §8.4.4.1–2 and Appendix D.2.1.1 signatures, including the empty signature header in D.2.1.1. `Verify` returns `false` for all six negative verification cases in D.2.1.2–7. `VerifyProof` accepts the proof bytes in §8.4.5.1–3 and D.2.2.1–2 with their disclosed messages, indices and headers, including the empty signature header in D.2.2.1 and the empty presentation header in D.2.2.2. For each valid fixture, its verifier returns `false` for a malformed point encoding and for a separate one-byte scalar change. The API tests and `tools/bbs-cross-check` share the published octets in `tests/NetCrypto.Tests/Crypto/Vectors/bbs-draft10-sha256.json`.
 - [ ] Size invariants asserted: SK 32, PK 96, signature 80 bytes.

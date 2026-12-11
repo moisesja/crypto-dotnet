@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Blind BBS draft-05 holder binding with opaque holder and issuance handles, issuer signing
   by key-store reference, and selective disclosure of issuer messages. (#35)
+- BBS Per Verifier Linkability draft-05 pseudonyms, with optional anonymous holder binding,
+  opaque holder state, and issuer signing by key-store reference. (#36)
 
 - CI checks that all six native BBS exports return their documented error code
   quietly on representative invalid inputs. The release profile explicitly uses

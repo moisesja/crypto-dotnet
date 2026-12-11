@@ -7,6 +7,7 @@
 use std::slice;
 
 mod holder_binding;
+mod pseudonym;
 
 use zkryptium::{
     bbsplus::keys::{BBSplusPublicKey, BBSplusSecretKey},

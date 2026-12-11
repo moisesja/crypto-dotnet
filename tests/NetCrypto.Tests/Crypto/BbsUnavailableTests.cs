@@ -45,6 +45,7 @@ public class BbsUnavailableTests
     public void HolderBindingWithoutNativeLibraryReportsUnavailable()
     {
         _bbs.IsHolderBindingAvailable.Should().BeFalse();
+        _bbs.IsPseudonymAvailable.Should().BeFalse();
         FluentActions.Invoking(() => _bbs.CreateHolderBindingSecret())
             .Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
         FluentActions.Invoking(() => _bbs.VerifyHolderBindingProof(WellFormedPublicKey, [], [], []))
