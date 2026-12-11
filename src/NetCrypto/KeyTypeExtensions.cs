@@ -64,31 +64,31 @@ public static class KeyTypeExtensions
     };
 
     /// <summary>
-    /// Normalizes an EC public key to compressed SEC1 format for key types that require it.
-    /// Uncompressed keys (0x04 prefix, 65/97 bytes) are compressed to 33/49 bytes.
-    /// Keys that are already compressed or non-EC keys are returned as-is.
+    /// Converts a recognized uncompressed EC public key to compressed SEC1 format.
     /// </summary>
     /// <remarks>
-    /// Only the secp256k1 arm checks that an uncompressed point is on the curve. The P-256, P-384
-    /// and P-521 arms compress the x-coordinate and the parity of y without checking the point.
+    /// A recognized uncompressed input has prefix <c>0x04</c> and the curve's required length
+    /// (65, 97, or 133 bytes). The method validates the point and returns a new compressed
+    /// array. For any other input, including compressed input and the SEC1 infinity encoding,
+    /// the method returns the caller's original array without validating it.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="publicKey"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentException">For secp256k1, <paramref name="publicKey"/> is a 65-byte
-    /// <c>0x04</c> point that is not on the curve, naming <paramref name="publicKey"/>.</exception>
+    /// <exception cref="ArgumentException">A recognized uncompressed point is invalid.
+    /// Names <paramref name="publicKey"/>.</exception>
     public static byte[] NormalizeToCompressed(this KeyType keyType, byte[] publicKey)
     {
         ArgumentNullException.ThrowIfNull(publicKey);
 
         switch (keyType)
         {
-            case KeyType.P256 when publicKey.Length == 65 && publicKey[0] == 0x04:
-                return CompressNistPoint(publicKey, 32);
+            case KeyType.P256 when publicKey.Length == 65:
+                return NormalizeNistPoint(keyType, publicKey, 32);
 
-            case KeyType.P384 when publicKey.Length == 97 && publicKey[0] == 0x04:
-                return CompressNistPoint(publicKey, 48);
+            case KeyType.P384 when publicKey.Length == 97:
+                return NormalizeNistPoint(keyType, publicKey, 48);
 
-            case KeyType.P521 when publicKey.Length == 133 && publicKey[0] == 0x04:
-                return CompressNistPoint(publicKey, 66);
+            case KeyType.P521 when publicKey.Length == 133:
+                return NormalizeNistPoint(keyType, publicKey, 66);
 
             case KeyType.Secp256k1 when publicKey.Length == 65 && publicKey[0] == 0x04:
             {
@@ -184,14 +184,34 @@ public static class KeyTypeExtensions
         }
     }
 
-    private static byte[] CompressNistPoint(byte[] uncompressed, int coordLen)
+    private static byte[] NormalizeNistPoint(KeyType keyType, byte[] publicKey, int coordLen)
     {
-        // uncompressed: 0x04 || x || y
+        // Validate and compress the same bytes even if the source array is later modified.
+        Span<byte> uncompressed = stackalloc byte[1 + 2 * coordLen];
+        publicKey.AsSpan().CopyTo(uncompressed);
+        if (uncompressed[0] != 0x04)
+            return publicKey;
+
+        EnsureValidUncompressedNistPoint(keyType, uncompressed, coordLen);
+
         var compressed = new byte[coordLen + 1];
-        var yLastByte = uncompressed[uncompressed.Length - 1];
-        compressed[0] = (byte)((yLastByte & 1) == 0 ? 0x02 : 0x03);
-        Buffer.BlockCopy(uncompressed, 1, compressed, 1, coordLen);
+        compressed[0] = (uncompressed[^1] & 1) == 0 ? (byte)0x02 : (byte)0x03;
+        uncompressed.Slice(1, coordLen).CopyTo(compressed.AsSpan(1));
         return compressed;
+    }
+
+    private static void EnsureValidUncompressedNistPoint(KeyType keyType, ReadOnlySpan<byte> publicKey, int coordLen)
+    {
+        try
+        {
+            EcPointValidator.EnsureOnCurve(keyType, publicKey.Slice(1, coordLen), publicKey[(1 + coordLen)..]);
+        }
+        catch (CryptographicException ex)
+        {
+            throw new ArgumentException(
+                $"Invalid uncompressed {keyType} public key.",
+                nameof(publicKey), ex);
+        }
     }
 
     private static byte[] ToUncompressedSecp256k1(byte[] publicKey)
@@ -243,23 +263,15 @@ public static class KeyTypeExtensions
             return uncompressed;
         }
 
-        // Uncompressed input: validated pass-through (mirrors NormalizeToCompressed's tolerant
-        // input handling, but never lets an off-curve point through unchecked).
-        if (publicKey.Length == 1 + 2 * coordLen && publicKey[0] == 0x04)
+        // The same snapshot is checked and returned for an already-uncompressed input.
+        if (publicKey.Length == 1 + 2 * coordLen)
         {
-            try
+            var uncompressed = (byte[])publicKey.Clone();
+            if (uncompressed[0] == 0x04)
             {
-                EcPointValidator.EnsureOnCurve(
-                    keyType, publicKey.AsSpan(1, coordLen), publicKey.AsSpan(1 + coordLen));
+                EnsureValidUncompressedNistPoint(keyType, uncompressed, coordLen);
+                return uncompressed;
             }
-            catch (CryptographicException ex)
-            {
-                throw new ArgumentException(
-                    $"Invalid uncompressed {keyType} public key: not a point on the curve.",
-                    nameof(publicKey), ex);
-            }
-
-            return (byte[])publicKey.Clone();
         }
 
         throw new ArgumentException(

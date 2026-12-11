@@ -248,6 +248,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- NIST point compression could turn an invalid P-256, P-384 or P-521 encoding into a
+  different public key. `NormalizeToCompressed` now checks the complete affine point before
+  compression and reports invalid uncompressed input as `ArgumentException(publicKey)`.
+  `ToUncompressed` validates the same NIST point bytes it returns. (#129)
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and
   `InMemoryKeyStore.GenerateAsync`, which could leave a generated private key unwiped in memory
   when they failed after generating it, are removed (see Changed). The request-based generate runs

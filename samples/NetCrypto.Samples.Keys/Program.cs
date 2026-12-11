@@ -119,6 +119,7 @@ uncompressed[0] = 0x04;
 ec.Q.X!.CopyTo(uncompressed, 1);
 ec.Q.Y!.CopyTo(uncompressed, 33);
 
+// Normalization validates both coordinates of the uncompressed point before encoding it.
 var compressed = KeyType.P256.NormalizeToCompressed(uncompressed);
 Console.WriteLine($"  Uncompressed {uncompressed.Length} B -> compressed {compressed.Length} B (prefix 0x{compressed[0]:X2})");
 // 65 bytes is valid SEC1 but not the canonical stored length — only 33 is.
