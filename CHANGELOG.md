@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `InstanceId` is `default` (possible only for an info built without its initializer, for example
     by a serializer that ignores `required` members). Each is an `ArgumentException` naming the
     parameter; a third-party store that built a result or receipt from an unchecked id now gets it.
+  - The receipt family is now closed, as `KeyMutationOutcome`'s remarks always said: no type
+    outside NetCrypto can derive from `KeyMutationOutcome`. Before, another assembly could, through
+    the record's protected copy constructor, and build a receipt whose `Kind` was `Generate`
+    without being a `KeyGeneratedOutcome`. Code that derived from it no longer compiles (CS0534).
+    The three receipts still copy with `with`, compare, and serialize as before.
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.
