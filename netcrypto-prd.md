@@ -461,7 +461,10 @@ implements this interface's, and its other alias-only members belong to no inter
   itself; the store validates every field at entry and names `request`.
 - Results and receipts: `KeyMutationResult(Info, Replayed)`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
-  `KeyDeletionOutcome`. A generate or import result, and its receipt, carry the instance id once:
+  `KeyDeletionOutcome`. Closed means closed to other assemblies (2.0.0, issue #118): the base has a
+  `private protected abstract` member that only NetCrypto can implement, because an unsealed
+  record's synthesized copy constructor must stay `protected` (CS8878) and would otherwise let
+  another assembly derive. A generate or import result, and its receipt, carry the instance id once:
   as `Info.InstanceId`. Until 2.0.0 they also had an `InstanceId` of their own, which nothing
   checked against the info's; issue #118 removed it (owner decision). The delete receipt has no
   info, so its `InstanceId` stays. Every receipt's constructor refuses a `default`
@@ -1161,6 +1164,12 @@ composition. A paged `ListKeysAsync` is out of scope and tracked separately.
     construction and on `init`) and the generate and import receipts refuse an info whose instance
     id is `default` (`Info`, `info`), which a serializer that ignores `required` members can
     produce; no id property of a receipt has a setter.
+  - A concrete record in another assembly that derives from `KeyMutationOutcome`, through its copy
+    constructor and with or without an attempted `private protected` or `protected` override of the
+    closing member, does not compile (CS0534), and neither does one deriving from any of the three
+    receipts (CS0509, they are sealed); checked by compiling against `NetCrypto.dll` from the non-IVT
+    ExternalStore test project, which also pins the closing member as `private protected abstract`.
+    An ordinary use of the receipts and an ordinary record derivation compile there.
   - Defenses only the removed import could reach (a wrong-length or out-of-range stored key, a
     mismatched or zero-scalar pair, a malformed stored public key) keep their tests by planting
     the entry in the backend.

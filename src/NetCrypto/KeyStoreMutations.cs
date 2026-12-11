@@ -109,11 +109,27 @@ public sealed record KeyDeleteResult(bool Deleted, bool Replayed);
 /// <para>
 /// The taxonomy is closed: <see cref="KeyGeneratedOutcome"/>, <see cref="KeyImportedOutcome"/>,
 /// and <see cref="KeyDeletionOutcome"/> are the only forms, one per
-/// <see cref="KeyMutationKind"/>.
+/// <see cref="KeyMutationKind"/>, so a receipt's <see cref="Kind"/> always matches its type. No
+/// type outside this library can be a receipt (since 2.0.0, issue #118; before, another assembly
+/// could derive one through the record's protected copy constructor): a record there can derive
+/// from this one only as an abstract record, and nothing can complete it, so nothing outside the
+/// library can be instantiated as one. The three receipts are sealed. This holds under the C#
+/// accessibility rules and the runtime's access checks; code that switches those checks off (for
+/// example with <c>IgnoresAccessChecksToAttribute</c>) is outside any .NET accessibility contract.
 /// </para>
 /// </remarks>
 public abstract record KeyMutationOutcome
 {
+    // Closes the family. An unsealed record's copy constructor must be public or protected
+    // (CS8878), and the compiler synthesizes a protected one, so a private protected constructor
+    // alone leaves derivation open: another assembly can declare a record that chains to the copy
+    // constructor. A type outside this assembly cannot override a private protected member, so it
+    // can never implement this one: a derived record there can be abstract, but no concrete one
+    // compiles (CS0534), and the runtime refuses one built by other means (TypeLoadException). The
+    // ExternalStore test project, which has no InternalsVisibleTo grant, proves it by compiling the
+    // derivations and asserting the errors.
+    private protected abstract void ClosedToOtherAssemblies();
+
     private protected KeyMutationOutcome(KeyOperationId operationId, KeyMutationKind kind, DateTimeOffset recordedAt)
     {
         // A receipt is found by its operation id, so one without an id answers no lookup. A
@@ -167,6 +183,10 @@ public sealed record KeyGeneratedOutcome : KeyMutationOutcome
     /// Never contains private key material.
     /// </summary>
     public StoredKeyInfo Info { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 }
 
 /// <summary>Receipt for a completed key import.</summary>
@@ -196,6 +216,10 @@ public sealed record KeyImportedOutcome : KeyMutationOutcome
     /// Never contains private key material.
     /// </summary>
     public StoredKeyInfo Info { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 }
 
 /// <summary>Receipt for a completed delete.</summary>
@@ -222,6 +246,10 @@ public sealed record KeyDeletionOutcome : KeyMutationOutcome
 
     /// <summary>The key instance the delete addressed.</summary>
     public KeyInstanceId InstanceId { get; }
+
+    private protected override void ClosedToOtherAssemblies()
+    {
+    }
 
     /// <summary>
     /// Whether a key was actually destroyed, or nothing matched the alias and instance id.
