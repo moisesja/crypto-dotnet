@@ -289,8 +289,8 @@ public class ExternalStoreImportTests
         // the instance id an alias holds from it.
         ICapableKeyStore store = NewStore();
         using var source = Generator.Generate(KeyType.Ed25519);
-        var result = await store.ImportAsync(new KeyImportRequest(
-            NewOperationId(), "byok", TransferableKeyMaterial.FromKeyPair(source)));
+        using var material = TransferableKeyMaterial.FromKeyPair(source);
+        var result = await store.ImportAsync(new KeyImportRequest(NewOperationId(), "byok", material));
 
         var info = await store.GetInfoAsync("byok");
 
@@ -298,5 +298,43 @@ public class ExternalStoreImportTests
         info!.InstanceId.Should().Be(result.Info.InstanceId);
         info.Should().Be(result.Info);
         (await store.GetInfoAsync("absent")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("control character")]
+    [InlineData("lone high surrogate")]
+    public async Task TheAliasOnlyLookup_RefusesAnInvalidAlias_NamingIt_EvenOnAnEmptyStore(string @case)
+    {
+        // The documented contract, as a third-party store implements it: an invalid alias is an
+        // argument fault naming `alias`, not a miss. Keyed by case name because xUnit's theory
+        // serialization would turn a lone surrogate into U+FFFD.
+        var alias = @case switch
+        {
+            "empty" => "",
+            "control character" => "a\u0000b",
+            _ => "a\uD800",
+        };
+        ICapableKeyStore store = NewStore();
+
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
+            .Should().ThrowExactlyAsync<ArgumentException>(@case).WithParameterName("alias");
+        await FluentActions.Awaiting(() => store.GetInfoAsync(null!))
+            .Should().ThrowExactlyAsync<ArgumentNullException>().WithParameterName("alias");
+    }
+
+    [Fact]
+    public async Task TheAliasOnlyLookup_HonorsAnAlreadyCancelledToken_AfterTheArgumentChecks()
+    {
+        ICapableKeyStore store = NewStore();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        (await FluentActions.Awaiting(() => store.GetInfoAsync("absent", cts.Token))
+                .Should().ThrowAsync<OperationCanceledException>())
+            .Which.CancellationToken.Should().Be(cts.Token);
+        await FluentActions.Awaiting(() => store.GetInfoAsync("", cts.Token))
+            .Should().ThrowExactlyAsync<ArgumentException>("an argument fault is reported ahead of the token")
+            .WithParameterName("alias");
     }
 }

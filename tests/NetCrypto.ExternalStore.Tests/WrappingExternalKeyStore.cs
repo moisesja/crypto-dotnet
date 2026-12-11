@@ -201,7 +201,20 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
 
     public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(alias);
+        // ICapableKeyStore.GetInfoAsync(alias): an invalid alias is an argument fault naming
+        // `alias`, reported first; then the token; only a valid alias that holds nothing is null.
+        ArgumentException.ThrowIfNullOrEmpty(alias);
+        for (var i = 0; i < alias.Length; i++)
+        {
+            if (char.IsHighSurrogate(alias[i]) && i + 1 < alias.Length && char.IsLowSurrogate(alias[i + 1]))
+            {
+                i++;
+                continue;
+            }
+            if (char.IsControl(alias[i]) || char.IsSurrogate(alias[i]))
+                throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", nameof(alias));
+        }
+        ct.ThrowIfCancellationRequested();
         lock (_gate)
             return Task.FromResult(_custody.TryGetValue(alias, out var entry) ? entry.Info : null);
     }

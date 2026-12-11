@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -162,22 +163,50 @@ public class ClosedReceiptFamilyTests
     }
 
     [Fact]
-    public void TheReceipts_StillCopyCompareAndSerialize()
+    public void TheReceipts_StillCopyAndCompare()
     {
         var deletion = new KeyDeletionOutcome(new KeyOperationId("op"), DateTimeOffset.UnixEpoch, new KeyInstanceId("i"), deleted: true);
-        var generated = new KeyGeneratedOutcome(new KeyOperationId("op"), DateTimeOffset.UnixEpoch, new StoredKeyInfo
-        {
-            Alias = "k",
-            KeyType = KeyType.Ed25519,
-            PublicKey = new byte[32],
-            InstanceId = new KeyInstanceId("i"),
-        });
+        var generated = new KeyGeneratedOutcome(new KeyOperationId("op"), DateTimeOffset.UnixEpoch, Info());
 
         (deletion with { }).Should().Be(deletion);
         (generated with { }).Should().Be(generated);
         generated.Should().NotBe((KeyMutationOutcome)deletion);
         generated.GetHashCode().Should().Be((generated with { }).GetHashCode());
-        System.Text.Json.JsonSerializer.Serialize<KeyMutationOutcome>(deletion).Should().Contain("\"Kind\"");
-        System.Text.Json.JsonSerializer.Serialize(generated).Should().Contain("\"Info\"");
     }
+
+    [Fact]
+    public void TheJsonShape_Is20s_TheInstanceIdLivesInInfo_ExceptOnTheDeleteReceipt()
+    {
+        // A wire-format change from 1.x (issue #118): with default System.Text.Json, a 1.x generate
+        // or import receipt, and a KeyMutationResult, wrote a top-level "InstanceId" next to
+        // "Info". 2.0 writes the id once, inside "Info"; a 1.x reader of a 2.0 payload gets
+        // default(KeyInstanceId) for its top-level property. The delete receipt has no Info and
+        // keeps its own "InstanceId".
+        var operationId = new KeyOperationId("op");
+        JsonElement Json(object value) => JsonDocument.Parse(JsonSerializer.Serialize(value, value.GetType())).RootElement;
+
+        foreach (var (name, json) in new (string, JsonElement)[]
+                 {
+                     ("KeyGeneratedOutcome", Json(new KeyGeneratedOutcome(operationId, DateTimeOffset.UnixEpoch, Info()))),
+                     ("KeyImportedOutcome", Json(new KeyImportedOutcome(operationId, DateTimeOffset.UnixEpoch, Info()))),
+                     ("KeyMutationResult", Json(new KeyMutationResult(Info(), Replayed: false))),
+                 })
+        {
+            json.TryGetProperty("InstanceId", out _).Should().BeFalse($"{name} has no top-level InstanceId in 2.0");
+            json.GetProperty("Info").GetProperty("InstanceId").GetProperty("Value").GetString()
+                .Should().Be("i", $"{name} carries the id as Info.InstanceId");
+        }
+
+        var deletion = Json(new KeyDeletionOutcome(operationId, DateTimeOffset.UnixEpoch, new KeyInstanceId("d"), deleted: true));
+        deletion.GetProperty("InstanceId").GetProperty("Value").GetString().Should().Be("d");
+        deletion.TryGetProperty("Info", out _).Should().BeFalse();
+    }
+
+    private static StoredKeyInfo Info() => new()
+    {
+        Alias = "k",
+        KeyType = KeyType.Ed25519,
+        PublicKey = new byte[32],
+        InstanceId = new KeyInstanceId("i"),
+    };
 }

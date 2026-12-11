@@ -110,12 +110,14 @@ public sealed record KeyDeleteResult(bool Deleted, bool Replayed);
 /// The taxonomy is closed: <see cref="KeyGeneratedOutcome"/>, <see cref="KeyImportedOutcome"/>,
 /// and <see cref="KeyDeletionOutcome"/> are the only forms, one per
 /// <see cref="KeyMutationKind"/>, so a receipt's <see cref="Kind"/> always matches its type. No
-/// type outside this library can be a receipt (since 2.0.0, issue #118; before, another assembly
-/// could derive one through the record's protected copy constructor): a record there can derive
-/// from this one only as an abstract record, and nothing can complete it, so nothing outside the
-/// library can be instantiated as one. The three receipts are sealed. This holds under the C#
-/// accessibility rules and the runtime's access checks; code that switches those checks off (for
-/// example with <c>IgnoresAccessChecksToAttribute</c>) is outside any .NET accessibility contract.
+/// type in another assembly can be a receipt (since 2.0.0, issue #118; before, any assembly could
+/// derive one through the record's protected copy constructor): a record there can derive from
+/// this one only as an abstract record, and nothing can complete it. The three receipts are
+/// sealed. The exception is a friend assembly named in this library's <c>InternalsVisibleTo</c>,
+/// today only the test assembly <c>NetCrypto.Tests</c>; the grant is keyed on the assembly name
+/// alone, because this library is not strong-named. This holds under the C# accessibility rules
+/// and the runtime's access checks; code that switches those checks off (for example with
+/// <c>IgnoresAccessChecksToAttribute</c>) is outside any .NET accessibility contract.
 /// </para>
 /// </remarks>
 public abstract record KeyMutationOutcome

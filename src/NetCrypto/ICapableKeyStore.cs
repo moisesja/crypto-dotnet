@@ -194,8 +194,11 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     // RS0026 (two public overloads with optional parameters): the instance-checked overload below
     // also defaults its token. Overload resolution is unambiguous — GetInfoAsync(alias) and
     // GetInfoAsync(alias, default) bind to this one, as the target-typing remark on the other
-    // overload explains — and both overloads shipped with these shapes on CapableInMemoryKeyStore
-    // in 1.6.0; 2.0.0 only moves this one onto the interface (issue #118).
+    // overload explains. This is the change RS0026 warns about: in 1.x this interface declared
+    // only the instance-checked overload, so GetInfoAsync(alias, default) through it bound there
+    // and threw ArgumentException(instanceId); recompiled against 2.0.0 it binds here. Accepted
+    // for the 2.0.0 major and documented in the CHANGELOG; through CapableInMemoryKeyStore, which
+    // declared both overloads since 1.6.0, the binding is unchanged (issue #118).
 #pragma warning disable RS0026
     /// <summary>
     /// Gets public metadata for whatever key instance an alias currently holds, including its
@@ -214,7 +217,10 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <para>
     /// <c>GetInfoAsync(alias, default)</c> binds here, not to the instance-checked overload: with
     /// <c>default</c> taken as the token, this overload needs no default argument filled in, and
-    /// C# prefers it.
+    /// C# prefers it. Before 2.0.0 this interface did not declare this overload, so the same call
+    /// through it bound to the instance-checked one and threw <see cref="ArgumentException"/>.
+    /// Write <c>GetInfoAsync(alias)</c> for discovery and
+    /// <c>GetInfoAsync(alias, instanceId: id)</c> for the identity check.
     /// </para>
     /// </remarks>
     /// <param name="alias">The alias to look up, within this instance's namespace.</param>

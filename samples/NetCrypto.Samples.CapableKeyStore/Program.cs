@@ -186,7 +186,9 @@ Console.WriteLine($"  Z: {z.Length} bytes — apply Concat KDF / HKDF before use
 Console.WriteLine("\n=== 5. Import ownership transfer ===");
 
 var externalKey = keyGenerator.Generate(KeyType.Ed25519);
-TransferableKeyMaterial material = TransferableKeyMaterial.FromKeyPair(externalKey);
+// `using`: a transfer the store never accepts (a duplicate alias, a cancelled call) is wiped
+// here; the material is the only handle to that copy of the secret.
+using TransferableKeyMaterial material = TransferableKeyMaterial.FromKeyPair(externalKey);
 externalKey.Dispose(); // the caller's own copy is destroyed straight away
 
 Console.WriteLine($"  Material: keyType={material.KeyType} publicKey={material.PublicKey.Length} bytes " +
@@ -228,7 +230,7 @@ using (var unused = TransferableKeyMaterial.FromRawKey(
 Console.WriteLine("\n=== 5b. The store-side acceptance path ===");
 
 using var arriving = keyGenerator.Generate(KeyType.Ed25519);
-var arrivingMaterial = TransferableKeyMaterial.FromKeyPair(arriving);
+using var arrivingMaterial = TransferableKeyMaterial.FromKeyPair(arriving);
 
 // A real custody backend wraps here (AES-KWP under the custodian's wrapping key) and ships the
 // ciphertext. What matters for the contract is the shape: the private bytes are a
@@ -248,7 +250,7 @@ Console.WriteLine($"  Caller's object afterwards: consumed={arrivingMaterial.IsC
 // again — but must not leave a live copy with the caller either. Discard() is that: destroy
 // without reading.
 using var replayedKey = keyGenerator.Generate(KeyType.Ed25519);
-var replayedMaterial = TransferableKeyMaterial.FromKeyPair(replayedKey);
+using var replayedMaterial = TransferableKeyMaterial.FromKeyPair(replayedKey);
 replayedMaterial.Discard();
 Console.WriteLine($"  Replay path — Discard() destroyed it unread: consumed={replayedMaterial.IsConsumed}");
 
