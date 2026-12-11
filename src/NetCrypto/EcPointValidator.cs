@@ -12,8 +12,8 @@ namespace NetCrypto;
 /// </summary>
 /// <remarks>
 /// RFC 7518 §6.2.2 requires implementations to validate `epk` against the stated curve before
-/// key agreement. Curve25519/Ed25519 do not need this — all encoded points are on-curve — so
-/// this validator only applies to NIST curves (P-256, P-384, P-521) and secp256k1. All four have
+/// key agreement. This validator applies to the NIST curves (P-256, P-384, P-521) and secp256k1.
+/// Ed25519 and X25519 use different encodings. All four curves checked here have
 /// cofactor 1, so a point on the curve is automatically in the prime-order subgroup.
 /// <para>
 /// <see cref="EnsureOnCurve"/> is the public EC point-validation entry point; it takes

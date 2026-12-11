@@ -728,7 +728,9 @@ correct):
     from the transferred secret and rejects a mismatch before commit; the transfer is spent either
     way, because the store has already seen the secret. Both `TransferableKeyMaterial.FromRawKey`
     and `FromKeyPair` refuse undefined key types and wrong-length material at construction, before
-    it ever crosses the boundary.
+    it ever crosses the boundary. The transfer factories check the type and lengths. The transfer's
+    public key is caller-supplied metadata. The reference store verifies correspondence to the
+    derived public key before committing a fresh import (#59).
 14. **A callback must not re-enter what invoked it, and untrusted callback code must not run
     under a private lock.** `Monitor` is reentrant, so a provider callback would otherwise pass
     straight through the backend lock — and a nested delete zeroizes the pinned buffer an
@@ -1242,6 +1244,10 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] Migrated tests under `tests/NetDid.Core.Tests/Jwk/` pass unmodified.
 - [ ] Round-trip per supported key type: raw key → JWK → `ExtractPublicKey` → identical bytes + `KeyType`.
 - [ ] `ToPrivateJwk` includes `d`; `ToPublicJwk` output contains no private material (assert `D == null`).
+- [ ] **Ed25519 and X25519 JWKs (#59).** An OKP JWK for either curve must have an `x` coordinate
+  that decodes to exactly 32 bytes. `ExtractPublicKey` throws `ArgumentException(jwk)` for the
+  wrong length. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` when
+  supplied the wrong length. These checks validate the encoding length.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
@@ -1919,6 +1925,11 @@ Every public method validates lengths/nulls and throws `ArgumentException`/`Argu
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
 or P-521 key, validate its complete affine point. An invalid point or the SEC1 infinity
 encoding fails with `ArgumentException(publicKey)` (FR-19, issue #129).
+
+**Ed25519 and X25519 point predicate.** `IsValidEcPoint` throws
+`ArgumentNullException(rawKey)` for these key types and returns `true` for non-null inputs
+because no SEC1 point check applies. Public-key import and JWK conversion check the required
+key length at their respective boundaries (FR-6, FR-8, issue #59).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

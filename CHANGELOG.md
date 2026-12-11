@@ -301,6 +301,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ed25519 and X25519 JWK conversion requires exactly 32 public-key bytes on
+  input and output. Invalid lengths name `jwk` during extraction and
+  `publicKey` during conversion to JWK. `IsValidEcPoint` rejects a null input
+  for either type with `ArgumentNullException(rawKey)`. (#59)
+
 - `NormalizeToCompressed` validates both coordinates of uncompressed P-256, P-384 and P-521
   keys before compression. Invalid points and the SEC1 infinity encoding throw
   `ArgumentException` naming `publicKey`. (#129)
