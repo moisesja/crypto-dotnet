@@ -1,14 +1,34 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Microsoft.IdentityModel.Tokens;
 using NetCid;
 using NetCrypto.Tests.KeyStore;
+using NetCrypto.Tests.NonFunctional;
 
 namespace NetCrypto.Tests.Crypto;
 
 public class NistPublicKeyNormalizationTests
 {
     private readonly DefaultKeyGenerator _generator = new();
+
+    // Pin the direct call chain without depending on instruction offsets or local variables.
+    [Theory]
+    [InlineData(nameof(KeyTypeExtensions.NormalizeToCompressed), typeof(KeyTypeExtensions), "NormalizeNistPoint")]
+    [InlineData("NormalizeNistPoint", typeof(KeyTypeExtensions), "EnsureValidUncompressedNistPoint")]
+    [InlineData("EnsureValidUncompressedNistPoint", typeof(EcPointValidator), nameof(EcPointValidator.EnsureOnCurve))]
+    public void NistNormalization_CallsTheFullCoordinateValidator(string callerName, Type calleeType, string calleeName)
+    {
+        var caller = typeof(KeyTypeExtensions).GetMethod(
+            callerName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+        caller.Should().NotBeNull();
+        RandomSourceWiringTests.Instructions(caller!).Should().Contain(instruction =>
+            instruction.OpCode == OpCodes.Call
+            && instruction.Member != null
+            && instruction.Member.DeclaringType == calleeType
+            && instruction.Member.Name == calleeName);
+    }
 
     // NIST SP 800-186 §§3.2.1.3–3.2.1.5, affine base points with fixed-width SEC1 coordinates.
     [Theory]

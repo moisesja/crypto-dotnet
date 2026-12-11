@@ -990,5 +990,13 @@ The follow-up split the cases into named theory rows and checked exact supported
 conversions against published points. The pass-through cases now pin whether the caller's
 array is returned and check the stricter import behavior separately.
 
+The re-review identified a gap in the affine-equation evidence. A test can reject an X
+coordinate with no curve solution without showing that the caller checks Y against X.
+An in-range X with a curve solution establishes only that some Y is valid for it. Field range,
+the existence of a solution for X and the supplied affine relation are separate assertions.
+Unit coverage of the underlying validator also leaves its caller's wiring
+unverified. The follow-up pins that call chain separately and records the remaining
+behavioral coverage in the issue plan.
+
 → Rule: [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md), step 4.
 The normalizer and strict import contracts live in FR-19 and NFR-3.

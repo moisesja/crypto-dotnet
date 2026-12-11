@@ -55,9 +55,17 @@ published-point tests failed with the probe's diagnostic and passed in the unmod
 
 The locked Rust build and warning-free Release solution build passed on macOS arm64.
 The focused suite passed 698 tests across normalization, strict SEC1 import, JWK conversion,
-key input validation and key-instance signer boundaries. The Keys sample passed. The
-cross-platform checks are pending for this revision.
+key input validation and key-instance signer boundaries. The Keys sample passed.
 
-The full validation revert, exploit-oriented adversarial pass and the requested substitution
-vectors remain outside this verification. The defensive results are limited to the corrected
-boundary and the ordinary contract cases above.
+In the [external re-review of `465fcb0`](https://github.com/moisesja/crypto-dotnet/pull/131#pullrequestreview-6300737015),
+the owner recorded six passing GitHub checks and independently verified the regression by
+restoring `KeyTypeExtensions.cs` to `main`. Each of the 12 committed
+`NormalizeToCompressed_RejectsInvalidUncompressedPoints` cases failed individually. The
+12 companion `ToUncompressed` cases passed because that path already validated its input.
+
+The structural regression asserts that the compiled normalizer's direct call chain reaches
+`EcPointValidator.EnsureOnCurve`. It covers wiring, while the earlier fail-closed probe
+confirmed which bytes reach the validator. The NIST and wiring suites passed 55 tests on
+macOS arm64. The owner still requested a behavioral test
+isolating the affine relation at the normalizer boundary. The requested substitution vectors
+and exploit-oriented adversarial pass remain open.
