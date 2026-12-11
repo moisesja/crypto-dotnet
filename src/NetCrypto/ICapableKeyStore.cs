@@ -215,7 +215,7 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <param name="alias">The alias to look up, within this instance's namespace.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>
-    /// The metadata of the key the alias holds, with a non-null instance id; or <c>null</c> when
+    /// The metadata of the key the alias holds, with its instance id (never <c>default</c>); or <c>null</c> when
     /// the alias holds no key in this namespace.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="alias"/> is invalid.</exception>
@@ -254,7 +254,7 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// holds.
     /// </summary>
     /// <remarks>
-    /// Every returned <see cref="StoredKeyInfo.InstanceId"/> is non-null and is the id the store
+    /// Every returned <see cref="StoredKeyInfo.InstanceId"/> is the id the store
     /// minted when it generated or imported that key. Keys in other namespaces are never
     /// listed. The order is unspecified by this interface. Paging is out of scope: the result is
     /// unbounded.

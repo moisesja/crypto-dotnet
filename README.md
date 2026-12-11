@@ -47,6 +47,26 @@ services.AddNetCrypto(); // TryAdd: your own ICryptoProvider/IBbsCryptoProvider/
                          // IRandomSource registrations made BEFORE this call win (the swap seam).
 ```
 
+Keys held in a store — the private key never leaves it, and every operation names the key
+instance, so a stale reference fails instead of using a key re-created under the same alias:
+
+```csharp
+using var store = new CapableInMemoryKeyStore(keyGen, crypto); // an ICapableKeyStore; tests and dev only
+
+var created = await store.GenerateAsync(new KeyGenerateRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "issuer-key", KeyType.Ed25519));
+
+var info = await store.GetInfoAsync("issuer-key");   // how a caller learns the instance id
+byte[] storeSignature = await store.SignAsync(new KeySignRequest(
+    "issuer-key", info!.InstanceId, KeyStoreAlgorithms.Ed25519, data));
+
+ISigner signer = await store.CreateSignerAsync(       // a signer bound to that instance
+    "issuer-key", created.InstanceId, KeyStoreAlgorithms.Ed25519);
+```
+
+2.0.0 removed the alias-only `IKeyStore`, `InMemoryKeyStore` and `KeyStoreSigner`. The
+[CHANGELOG](CHANGELOG.md) maps every removed member to its replacement.
+
 Random bytes for the values you draw yourself — salts, nonces, IVs, challenges:
 
 ```csharp
@@ -71,20 +91,21 @@ follow the reading order in the samples index.
 
 ## Implementing a capable key store
 
-`IKeyStore` says "sign with the key behind this alias". That is enough for an in-memory store
-and not enough for a custody backend — a cloud KMS, an HSM partition, an encrypted software
-keystore — where the consumer additionally needs to know what the backend can do *before* first
-use, which tenant it may touch, which **key instance** an alias currently holds, how to retry a
-mutation that may or may not have been applied, and which encoding a signature comes back in.
+"Sign with the key behind this alias" is enough for an in-memory store and not enough for a
+custody backend — a cloud KMS, an HSM partition, an encrypted software keystore — where the
+consumer additionally needs to know what the backend can do *before* first use, which tenant it
+may touch, which **key instance** an alias currently holds, how to retry a mutation that may or
+may not have been applied, and which encoding a signature comes back in.
 
-`ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider` (1.6.0) is that contract.
-`IKeyStore` gains no member, so every existing `IKeyStore` implementation, `ISigner`,
-`KeyStoreSigner`, and `InMemoryKeyStore` caller is source- and binary-compatible. It adds no
-export operation anywhere, no KDF, and no protocol semantics.
+`ICapableKeyStore : IKeyStoreCapabilityProvider` is that contract, and since 2.0.0 it is
+NetCrypto's only key-store interface: the alias-only `IKeyStore` it extended from 1.6.0 to 1.x was
+removed (issue #118). It adds no export operation anywhere, no KDF, and no protocol semantics.
 
-2.0.0 (issue #117) adds three members to `ICapableKeyStore`, with no default implementation, so
-an adapter written against 1.x must add them. They are the request-based replacements for the
-alias-only `IKeyStore` members that #118 removes:
+An adapter written against 1.x drops its `IKeyStore` members and adds four, none with a default
+implementation. `GetInfoAsync(alias)` moved here from `IKeyStore`: return the info of whatever
+instance the alias holds, with that instance's id, or `null` — it is how a caller first learns the
+id every other request names. The other three came with issue #117 and replace alias-only
+`IKeyStore` members:
 
 - `SignDigestAsync(KeySignDigestRequest)` signs a 32-byte digest as-is with a stored secp256k1
   key and returns a `RecoverableSignature` (64-byte low-S `R‖S`, raw recovery id 0–3). Advertise
@@ -120,8 +141,7 @@ If you are writing a backend adapter, these fourteen rules are the contract — 
 3. **Instance identity is immutable and never reused.** Mint a fresh `KeyInstanceId` on generate
    and import; make it permanently unusable on delete; yield a *different* one when the alias is
    re-created. This is what makes alias rebinding detectable rather than silent.
-4. **Namespace scoping is least-privilege**, and it applies to the inherited `IKeyStore` members
-   too. Naming is not authorization.
+4. **Namespace scoping is least-privilege**, on every member. Naming is not authorization.
 5. **Mutations are durably idempotent** under `(NamespaceId, KeyMutationKind, KeyOperationId)`.
    Commit the mutation, a canonical request fingerprint, and the receipt atomically. Same id and
    same request replays; same id and a different request is `IdempotencyConflict`. Make the
@@ -229,7 +249,7 @@ a Bitcoin/BIP-62 convention. Two consequences worth designing around:
 - **Never key a replay cache, dedup set, or idempotency check on signature bytes.** Re-submitting
   the other encoding defeats it. Bind replay protection to the message — a nonce, `jti`, or digest.
 - **If your protocol requires BIP-62/EIP-2 canonical signatures, enforce `S ≤ n/2` yourself** at
-  your boundary. NetCrypto's own `KeyStoreSigner` does exactly this for recoverable EVM output.
+  your boundary. NetCrypto's own `KeyInstanceSigner` does exactly this for recoverable EVM output.
 
 secp256k1 signing remains deterministic and low-S; only verification is permissive, normalizing a
 valid high-S signature to its equivalent low-S form before the Bitcoin-oriented backend check so
