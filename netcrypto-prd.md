@@ -997,9 +997,9 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     for it with an algorithm is an `ArgumentException`. A SignDigest capability for Ed25519, P-256
     or X25519 names `KeyType` (also when its bound is wrong too, including a bound of 0 or -1), and
     one for secp256k1 with a bound of -1, 0, 1, 31, 33 or `int.MaxValue` names `MaxInputBytes`;
-    through `with` on the store's capability a bound of 0 or -1 names `MaxInputBytes` too. Through `with` on the store's
-    capability, `KeyType = P256` names `KeyType`, `MaxInputBytes = 1` or `33` names
-    `MaxInputBytes`, and both together name `KeyType`; `Operation = SignDigest` on a secp256k1
+    through `with` on the store's capability a bound of 0 or -1 names `MaxInputBytes` too, as do
+    1 and 33, and `KeyType = P256` names `KeyType`; with both set, the first one written is named
+    (`KeyType` first names `KeyType`); `Operation = SignDigest` on a secp256k1
     Generate capability with a bound of 512, or on a P-256 one with a bound of 32, names
     `Operation`, while setting `MaxInputBytes = 32` first gives the store's capability. An object
     initializer is checked the same way: `Operation = SignDigest` on a secp256k1 Generate
@@ -1260,7 +1260,8 @@ that may never leave its store.
   assembled from mismatched halves gets `CryptographicException` instead of a signature for
   another key. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller recovers the public key over the digest it asked to have
-  signed and compares it with the key it expects. Recovery cannot tell a retry from a second
+  signed and compares it with the key it expects, after checking the shape (64 bytes, recovery
+  id 0–3) and `S ≤ n/2`, since recovery alone also accepts the high-S twin. Recovery cannot tell a retry from a second
   signing of the same digest, since both recover to the same key, so a caller that needs to
   recognize or deduplicate an operation uses its own application request id. Determinism is a property
   of the in-repo implementations: `KeyPairSigner` signs through FR-12's
@@ -1333,6 +1334,10 @@ that may never leave its store.
   belongs to another key throws `CryptographicException` instead of returning a signature; one
   over a consistent pair, compressed or uncompressed public half, returns a signature that
   recovers to `PublicKey` in that form (PR #125 re-review).
+  So does one whose public half is the negated point (either form) or the right key in another
+  encoding (hybrid `0x06`/`0x07`, raw `x‖y`, a trailing byte). A cancelled token still stops the
+  call before signing with mismatched halves, and a digest the caller rewrites during the call is
+  signed and checked as one snapshot.
 - [ ] External known-good vector: the EIP-155 example (private key `0x4646…46`, published
   signing hash → published r/s and raw recid 0) reproduced through both the `KeyPairSigner`
   and key-store paths — pinned against published bytes, not writer/reader parity.

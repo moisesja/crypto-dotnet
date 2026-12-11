@@ -25,8 +25,10 @@ namespace NetCrypto;
 /// assembled from mismatched halves gets a <see cref="System.Security.Cryptography.CryptographicException"/>.
 /// The contract does not promise the same bytes when the same digest is signed again: an
 /// implementation backed by an HSM or KMS may choose a random nonce on every call.
-/// To validate a result, recover the public key from it over the digest you asked to have signed
-/// and compare that with the key you expect. Recovery cannot tell a retry from a second signing of
+/// To validate a result, check that the signature is 64 bytes, its recovery id is 0–3 and its
+/// <c>S</c> is at most <c>n/2</c> (recovery alone also accepts the high-S twin, see
+/// <see cref="Secp256k1Recoverable.RecoverPublicKey"/>), then recover the public key from it over
+/// the digest you asked to have signed and compare that with the key you expect. Recovery cannot tell a retry from a second signing of
 /// the same digest, since both recover to the same key, so to recognize or deduplicate an operation
 /// use your application's own request id, never the signature bytes or the recovered key. In this library <see cref="KeyPairSigner"/>
 /// is deterministic (RFC 6979 nonces, through <see cref="Secp256k1Recoverable.Sign"/>).
@@ -61,6 +63,9 @@ public interface IRecoverableDigestSigner
     /// result and how to recognize a repeated operation.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">The implementation
+    /// produced, or was handed, a signature that is not a valid result as defined above; the
+    /// library's three implementations throw it rather than return such a signature.</exception>
     /// <exception cref="NotSupportedException">The backing key's type does not support
     /// recoverable ECDSA (non-secp256k1 in this library).</exception>
     Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default);

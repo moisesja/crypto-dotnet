@@ -103,14 +103,21 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// Deterministic: this signer signs through <see cref="Secp256k1Recoverable.Sign"/>, with
     /// RFC 6979 nonces, so the same key and digest always give the same signature and recovery id.
     /// Before returning, it checks that the signature recovers, over its own copy of the digest,
-    /// to <see cref="PublicKey"/> in the form the key pair holds it (compressed or uncompressed),
-    /// as <see cref="IRecoverableDigestSigner"/> promises. A <see cref="KeyPair"/> assembled from a
-    /// public half that does not belong to its private half therefore gets a
-    /// <see cref="CryptographicException"/>, never a signature for another key.
+    /// to <see cref="PublicKey"/> byte for byte, as <see cref="IRecoverableDigestSigner"/>
+    /// promises: as compressed SEC1 when the key pair's public half is 33 bytes, and as
+    /// uncompressed SEC1 otherwise. A <see cref="KeyPair"/> whose public half belongs to another
+    /// key, or holds the right key in another encoding (hybrid <c>0x06</c>/<c>0x07</c>, raw
+    /// <c>x‖y</c>, a stray prefix or trailing byte), therefore gets a
+    /// <see cref="CryptographicException"/>, never a signature that does not recover to
+    /// <see cref="PublicKey"/>.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
-    /// <exception cref="CryptographicException">The key pair's public half does not belong to its
-    /// private half, so the signature does not recover to <see cref="PublicKey"/>.</exception>
+    /// <exception cref="CryptographicException">The signature does not recover to
+    /// <see cref="PublicKey"/>: the key pair's public half belongs to another key, or is not a
+    /// compressed (33-byte) or uncompressed (65-byte) SEC1 encoding.</exception>
+    /// <exception cref="ArgumentException">The key pair's private key is not a valid secp256k1
+    /// scalar (not 32 bytes, zero, or not below the curve order); the exception names
+    /// <c>privateKey</c>, the key pair's, not a parameter of this method.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not
     /// secp256k1 are reported first; a fault that only borrowing the private key can reveal is
@@ -143,8 +150,8 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
         catch (CryptographicException ex)
         {
             throw new CryptographicException(
-                "This signer's key pair advertises a public key that does not belong to its private key: " +
-                "the signature does not recover to PublicKey.", ex);
+                "The signature does not recover to this signer's PublicKey: the key pair's public half belongs " +
+                "to another key, or is not a compressed or uncompressed SEC1 encoding.", ex);
         }
     }
 

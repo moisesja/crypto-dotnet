@@ -152,17 +152,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   valid signature: a 64-byte low-S `R‖S` and a raw recovery id 0–3 that recover to `PublicKey`
   over the digest. `KeyStoreSigner`, `KeyInstanceSigner` and `KeyPairSigner` check that recovery
   before returning (for `KeyPairSigner` see the next entry). An implementation backed
-  by an HSM or KMS may choose a random nonce on every call. The library's own implementations are
-  unchanged: `KeyPairSigner` is deterministic, and `KeyStoreSigner` (over `InMemoryKeyStore` or `CapableInMemoryKeyStore`) and `KeyInstanceSigner`
+  by an HSM or KMS may choose a random nonce on every call. The library's own implementations keep their determinism:
+  `KeyPairSigner` is deterministic, and `KeyStoreSigner` (over `InMemoryKeyStore` or `CapableInMemoryKeyStore`) and `KeyInstanceSigner`
   (over `CapableInMemoryKeyStore`) return those stores' deterministic signatures. To validate a
-  result, recover the public key from it over the digest you asked to have signed and compare it
-  with the key you expect. That cannot tell a retry from a second signing of the same digest, since
+  result, check that it is 64 bytes with a recovery id of 0–3 and `S ≤ n/2` (recovery alone also
+  accepts the high-S twin), then recover the public key from it over the digest you asked to have
+  signed and compare it with the key you expect. That cannot tell a retry from a second signing of the same digest, since
   both recover to the same key: code that compared signature bytes to recognize or deduplicate an
   operation must use its own application request id instead. (#117)
 - **Breaking change.** `KeyPairSigner.SignDigestAsync` checks that its signature recovers to the
-  key pair's public half, in the form the pair holds it, and throws `CryptographicException` when it
-  does not. Before, a `KeyPair` assembled from a public half that does not belong to its private
-  half got a signature that recovered to another key than the `PublicKey` the signer advertised.
+  key pair's public half byte for byte, as compressed SEC1 when that half is 33 bytes and as
+  uncompressed SEC1 otherwise, and throws `CryptographicException` when it does not. That refuses a
+  public half that belongs to another key, and also one of the right key in any other encoding
+  (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
+  the first one that recovered to another key, the second one whose recovered key did not equal
+  the `PublicKey` bytes the signer advertised.
   `KeyPairSigner.SignAsync` is unchanged and does not check the halves. (#117)
 
 ### Security

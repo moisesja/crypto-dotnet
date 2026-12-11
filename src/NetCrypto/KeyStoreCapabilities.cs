@@ -191,7 +191,10 @@ public sealed record KeyStoreCapability(
     /// </summary>
     /// <param name="keyType">The key type, already checked to be defined.</param>
     /// <param name="operation">The operation, already checked to be defined.</param>
-    /// <param name="maxInputBytes">The bound, already checked to be positive.</param>
+    /// <param name="maxInputBytes">
+    /// The bound, not yet checked to be positive: this rule runs first, so a SignDigest capability
+    /// with a wrong key type names the key type whatever the bound.
+    /// </param>
     /// <param name="paramName">
     /// The property an <c>init</c> accessor is setting, or <c>null</c> at construction, where the
     /// exception names the value at fault: the key type first, then the bound.
