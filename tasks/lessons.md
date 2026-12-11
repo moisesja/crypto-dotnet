@@ -886,3 +886,95 @@ first was the disposal half of the same in-lock check. The second was the same `
 a sibling signer. Filing them separately would have shipped a contract that was knowingly honored
 on some members and not on others. The test for which list a finding goes on is the contract,
 not the file or the issue title.
+
+## L43 — "Converged" needs a definition, or adversarial rounds never end
+
+On #48 the adversarial loop ran eight rounds over five hours. On #114 it ran five more after the
+only `src/` fix, producing 12 commits of test pins and sentence narrowing ("state only what the
+exception filters see", then "stop describing when the filters run"). The brief said to stop
+once a round found no `src/` defect or false claim. Each agent treated every refinement of a
+correct sentence as a "false claim", so the condition was never met.
+
+A false claim is a shipped sentence that promises behavior the code does not have. Making a true
+sentence more precise is a wording item. What ended the #114 loop was deleting the mechanism
+sentence that kept attracting counterexamples, not refining it again.
+
+→ Rule for orchestrator briefs: define "false claim" as above. Run a full round only after a
+`src/` defect or a false claim. Cap at two full rounds after the last `src/` fix. Apply wording
+and test-gap items directly. When a mechanism description keeps drawing counterexamples, delete
+it. Proposed for promotion to `orchestrating-release-fixes` and `adversarial-pass`. See [[L19]].
+
+## L44 — A test that pins "either outcome is allowed" pins the bug when the reading is wrong
+
+#114's three `ATokenCancelledWhileTheClockRuns` tests *required* the mutations to succeed after
+the caller's token was cancelled while the clock ran. Adversarial round 2 had concluded that FR-7b
+rule 6 "allows either". The published interface did not allow it: it promises
+`OperationCanceledException` with no state change before irreversible acceptance. Seven rounds
+of passes never questioned the tests, because the tests encoded the agents' own reading. The
+external reviewer read the contract literally, and the tests were the first thing that had to be
+inverted.
+
+→ Rule: assert what the published contract promises, or leave the case out and say why. Never
+encode an ambiguity as a passing test. If the contract really is ambiguous, that is a question
+for the owner, not a test. See [[L15]] (claims in test names).
+
+## L45 — Parallel subagents need their own scratch directories
+
+#118's brief gave its parallel test-porting subagents `<scratch>/repo` as a working copy. The
+scratchpad is shared by every agent in the session. One subagent rsynced the worktree over
+another's edits, and a third moved files it did not own into `scratchpad/removed`. No worktree
+was damaged, but every count, mutant kill and ported diff produced in the shared copy had to be
+re-derived before it could be trusted.
+
+→ Rule for briefs: every subagent gets a uniquely named directory (`scratchpad/<issue>-<task>/`)
+and must never move or delete files it did not create. Results from a shared copy are not
+evidence. Proposed for promotion to `orchestrating-release-fixes`.
+
+## L46 — A gate agent the parent must wait for has to be a blocking call
+
+#48's sub-orchestrator resumed its round-2 adversarial agent through SendMessage. That runs the
+child in the background, so the parent yielded to wait and the harness ended its run. Nobody was
+reading the round's result, and the PR was stalled for about 20 minutes until the orchestrator
+resumed the parent by hand.
+
+→ Rule: every gate agent whose result decides whether to push (adversarial pass, sweep) is a
+fresh, blocking Agent call. Never resume a child by message and then yield. Proposed for
+promotion to `orchestrating-release-fixes`.
+
+## L47 — "Refs" does not stop GitHub from closing a linked issue
+
+#121's body said "Refs #39 #118", and #118 had to stay open until the legacy removal landed.
+GitHub links an issue to a PR through the Development sidebar as well as through closing
+keywords. Merging closes every issue in `closingIssuesReferences`, whatever the body says. #48,
+#39, #114 and #118 were each closed by their merge in this run, not by a closing keyword. The
+check before merging #121 showed only #39 linked, so #118 survived. Without the check, the merge
+could have closed it.
+
+→ Rule: before every merge, read `gh pr view <n> --json closingIssuesReferences` and confirm it
+names only the issues the merge completes. After the merge, post the closing record as a
+comment, because the issue may already be closed.
+
+## L48 — A watcher that is not re-armed is a missed review
+
+The orchestrator polls for new external reviews with a background watcher that exits on the
+first new review. After #126's second review it was not re-armed. The first review on #128 then
+sat unseen until the maintainer asked why nothing was happening.
+
+→ Rule: re-arm the review watcher in the same turn that handles a review, every time. That is
+part of handling the review, not a follow-up. Proposed for promotion to
+`orchestrating-release-fixes`.
+
+## L49 — Early pushes leave an in-flight round's findings without a home
+
+At the maintainer's request, #125 was pushed twice while its adversarial round was still
+running, and then merged. Round 7 finished after the merge and found a real `src/` defect: an
+ordinary-path lock hold-off on `KeyPairSigner.SignAsync`. It also found a false doc claim and a
+test that passed 22% of the time with the fix reverted. None of it could go in the merged PR.
+Verified and filed as #127.
+
+Pushing early on request was right; the owner owns the trade-off. The lesson is bookkeeping:
+when a PR merges with a gate still running, the orchestrator owns that gate's result.
+
+→ Rule: when a PR merges while its adversarial round or sweep is still running, wait for the
+result. Verify any `src/` defect or false claim against `main`, and file it the same day. Do not
+let it die with the sub-orchestrator.
