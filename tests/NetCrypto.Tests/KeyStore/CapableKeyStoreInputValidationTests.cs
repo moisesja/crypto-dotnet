@@ -216,10 +216,10 @@ public class CapableKeyStoreInputValidationTests
         {
             Alias = "k", KeyType = KeyType.Ed25519, PublicKey = new byte[32], InstanceId = new KeyInstanceId("i"),
         };
-        var result = new KeyMutationResult(info, new KeyInstanceId("i"), Replayed: false);
+        var result = new KeyMutationResult(info, Replayed: false);
 
-        FluentActions.Invoking(() => new KeyMutationResult(null!, new KeyInstanceId("i"), false))
-            .Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => new KeyMutationResult(null!, false))
+            .Should().Throw<ArgumentNullException>().WithParameterName("Info");
         FluentActions.Invoking(() => result with { Info = null! }).Should().Throw<ArgumentNullException>();
     }
 

@@ -30,10 +30,10 @@ public class AliasLookupTests
         var info = await store.GetInfoAsync("k");
 
         info.Should().NotBeNull();
-        info!.InstanceId.Should().Be(generated.InstanceId);
+        info!.InstanceId.Should().Be(generated.Info.InstanceId);
         info.InstanceId.Value.Should().NotBeNullOrEmpty("every info carries a real instance id, never default");
         info.Should().Be(generated.Info, "the lookup reports the key the mutation stored");
-        (await store.GetInfoAsync("k", generated.InstanceId)).Should().Be(info,
+        (await store.GetInfoAsync("k", generated.Info.InstanceId)).Should().Be(info,
             "the alias-only and instance-checked lookups agree while the alias holds that instance");
         ((IDisposable)store).Dispose();
     }
@@ -168,7 +168,7 @@ public class AliasLookupTests
         var viaBareDefault = await store.GetInfoAsync("k", default);
 
         viaBareDefault.Should().NotBeNull();
-        viaBareDefault!.InstanceId.Should().Be(generated.InstanceId);
+        viaBareDefault!.InstanceId.Should().Be(generated.Info.InstanceId);
         await FluentActions.Awaiting(() => store.GetInfoAsync("k", default(KeyInstanceId)))
             .Should().ThrowAsync<ArgumentException>()
             .WithParameterName("instanceId", "a value typed as KeyInstanceId binds to the checked overload and is validated");

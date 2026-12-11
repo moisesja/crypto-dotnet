@@ -271,7 +271,7 @@ public class InputValidationFuzzTests
         await AssertKeyStoreContractAsync("SignAsync", "default instance id",
             () => store.SignAsync(new KeySignRequest("k", default, KeyStoreAlgorithms.Es256P1363, new byte[8])));
         await AssertKeyStoreContractAsync("SignAsync", "default algorithm",
-            () => store.SignAsync(new KeySignRequest("k", created.InstanceId, default, new byte[8])));
+            () => store.SignAsync(new KeySignRequest("k", created.Info.InstanceId, default, new byte[8])));
         await AssertKeyStoreContractAsync("GetMutationOutcomeAsync", "default operation id",
             () => store.GetMutationOutcomeAsync(KeyMutationKind.Generate, default));
 
@@ -302,7 +302,7 @@ public class InputValidationFuzzTests
             var peer = Enumerable.Repeat((byte)0x5A, size).ToArray();
 
             await AssertKeyStoreContractAsync("DeriveSharedSecretAsync", $"{Shape(size)} peer key ({keyType})",
-                () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, created.InstanceId, algorithm, peer)));
+                () => store.DeriveSharedSecretAsync(new KeyAgreementRequest(alias, created.Info.InstanceId, algorithm, peer)));
         }
     }
 

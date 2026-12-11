@@ -109,7 +109,7 @@ public class ExternalStoreImportTests
         var replay = await store.ImportAsync(new KeyImportRequest(operationId, "byok", retry));
 
         replay.Replayed.Should().BeTrue();
-        replay.InstanceId.Should().Be(original.InstanceId, "a replay returns the original receipt");
+        replay.Info.InstanceId.Should().Be(original.Info.InstanceId, "a replay returns the original receipt");
         store.ReaderEntries.Should().Be(1, "a recognized replay never re-reads private material");
         retry.IsConsumed.Should().BeTrue("but it is not left lying around with the caller either");
     }
@@ -180,7 +180,7 @@ public class ExternalStoreImportTests
             results.Should().HaveCount(attempts);
             results.Count(result => !result.Replayed).Should().Be(1, "the mutation commits once");
             results.Count(result => result.Replayed).Should().Be(attempts - 1);
-            results.Select(result => result.InstanceId).Distinct().Should().ContainSingle(
+            results.Select(result => result.Info.InstanceId).Distinct().Should().ContainSingle(
                 "every retry returns the original stable receipt");
             store.ReaderEntries.Should().Be(1, "only the committing call may read private material");
             materials.Should().OnlyContain(material => material.IsConsumed,
@@ -266,7 +266,7 @@ public class ExternalStoreImportTests
         var listed = await store.ListKeysAsync();
 
         var info = listed.Should().ContainSingle().Subject;
-        info.InstanceId.Should().Be(result.InstanceId);
+        info.InstanceId.Should().Be(result.Info.InstanceId);
         // A store passes the Sign capability it advertises for the key; this one advertises none,
         // so the test builds the one a signing store would.
         var signer = new KeyInstanceSigner(
@@ -295,7 +295,7 @@ public class ExternalStoreImportTests
         var info = await store.GetInfoAsync("byok");
 
         info.Should().NotBeNull();
-        info!.InstanceId.Should().Be(result.InstanceId);
+        info!.InstanceId.Should().Be(result.Info.InstanceId);
         info.Should().Be(result.Info);
         (await store.GetInfoAsync("absent")).Should().BeNull();
     }

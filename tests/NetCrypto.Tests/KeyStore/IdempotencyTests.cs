@@ -22,7 +22,7 @@ public class IdempotencyTests
 
         first.Replayed.Should().BeFalse();
         second.Replayed.Should().BeTrue();
-        second.InstanceId.Should().Be(first.InstanceId);
+        second.Info.InstanceId.Should().Be(first.Info.InstanceId);
         second.Info.Should().Be(first.Info);
         (await store.ListKeysAsync()).Should().ContainSingle("a retry must not double-create").Which.Should().Be(first.Info);
     }
@@ -67,7 +67,7 @@ public class IdempotencyTests
         using var store = CapableStoreTestSupport.NewStore(_backend, "ns");
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
-        var request = new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", created.InstanceId);
+        var request = new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", created.Info.InstanceId);
 
         var first = await store.DeleteAsync(request);
         var second = await store.DeleteAsync(request);
@@ -91,10 +91,10 @@ public class IdempotencyTests
 
         var replay = await after.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519));
         replay.Replayed.Should().BeTrue();
-        replay.InstanceId.Should().Be(created.InstanceId);
+        replay.Info.InstanceId.Should().Be(created.Info.InstanceId);
 
         var receipt = await after.GetMutationOutcomeAsync(KeyMutationKind.Generate, operationId);
-        receipt.Should().BeOfType<KeyGeneratedOutcome>().Which.InstanceId.Should().Be(created.InstanceId);
+        receipt.Should().BeOfType<KeyGeneratedOutcome>().Which.Info.InstanceId.Should().Be(created.Info.InstanceId);
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public class IdempotencyTests
         var deleteId = CapableStoreTestSupport.NewOperationId();
 
         var created = await store.GenerateAsync(new KeyGenerateRequest(generateId, "k", KeyType.Ed25519));
-        await store.DeleteAsync(new KeyDeleteRequest(deleteId, "k", created.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(deleteId, "k", created.Info.InstanceId));
 
         var generated = await store.GetMutationOutcomeAsync(KeyMutationKind.Generate, generateId);
         generated.Should().BeOfType<KeyGeneratedOutcome>();
@@ -138,7 +138,7 @@ public class IdempotencyTests
         var operationId = CapableStoreTestSupport.NewOperationId();
 
         var created = await store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519));
-        var deleted = await store.DeleteAsync(new KeyDeleteRequest(operationId, "k", created.InstanceId));
+        var deleted = await store.DeleteAsync(new KeyDeleteRequest(operationId, "k", created.Info.InstanceId));
 
         deleted.Replayed.Should().BeFalse("kind is part of mutation identity");
         deleted.Deleted.Should().BeTrue();

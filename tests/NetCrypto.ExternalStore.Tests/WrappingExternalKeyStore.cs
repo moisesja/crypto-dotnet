@@ -151,7 +151,7 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
             PublicKey = accepted.PublicKey,
             InstanceId = instanceId,
         };
-        var result = new KeyMutationResult(info, instanceId, Replayed: false);
+        var result = new KeyMutationResult(info, Replayed: false);
 
         // Both writes happen under _gate, so no concurrent caller can observe custody without
         // the receipt that makes an exact retry recognizable (or vice versa).

@@ -137,14 +137,14 @@ var outsideKey = keyGen.Generate(KeyType.P256);
 using var material = TransferableKeyMaterial.FromKeyPair(outsideKey); // wiped here if the store never accepts it
 outsideKey.Dispose();
 var imported = await store.ImportAsync(new KeyImportRequest(NewOperationId(), "migrated-p256", material));
-Console.WriteLine($"  Imported '{imported.Info.Alias}' ({imported.Info.KeyType}), instance {imported.InstanceId}");
+Console.WriteLine($"  Imported '{imported.Info.Alias}' ({imported.Info.KeyType}), instance {imported.Info.InstanceId}");
 
 var keys = await store.ListKeysAsync();
 Console.WriteLine($"  Keys:      [{string.Join(", ", keys.Select(k => k.Alias))}]");
 Check(keys.Count == 2, "store lists both keys");
 
 // DeleteAsync is how key rotation ends: the old key instance ceases to exist.
-var deleted = await store.DeleteAsync(new KeyDeleteRequest(NewOperationId(), "migrated-p256", imported.InstanceId));
+var deleted = await store.DeleteAsync(new KeyDeleteRequest(NewOperationId(), "migrated-p256", imported.Info.InstanceId));
 Console.WriteLine($"  Deleted 'migrated-p256': {deleted.Deleted}");
 Check(deleted.Deleted && await store.GetInfoAsync("migrated-p256") is null, "deleted key is gone");
 Console.WriteLine();

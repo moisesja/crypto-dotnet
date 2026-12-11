@@ -76,11 +76,11 @@ public class KeyInstanceSignerTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
-        var signer = await store.CreateSignerAsync("evm", created.InstanceId, KeyStoreAlgorithms.Es256K);
+        var signer = await store.CreateSignerAsync("evm", created.Info.InstanceId, KeyStoreAlgorithms.Es256K);
         var recoverable = signer.Should().BeAssignableTo<IRecoverableDigestSigner>().Subject;
 
         var viaSigner = await recoverable.SignDigestAsync(Digest);
-        var viaRequest = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, Digest));
+        var viaRequest = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, Digest));
 
         viaSigner.Signature64.Should().Equal(viaRequest.Signature64);
         viaSigner.RecoveryId.Should().Be(viaRequest.RecoveryId);
@@ -758,9 +758,9 @@ public class KeyInstanceSignerTests
         using var store = CapableStoreTestSupport.NewStore();
         var first = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
-        var stale = (KeyInstanceSigner)await store.CreateSignerAsync("evm", first.InstanceId, KeyStoreAlgorithms.Es256K);
+        var stale = (KeyInstanceSigner)await store.CreateSignerAsync("evm", first.Info.InstanceId, KeyStoreAlgorithms.Es256K);
 
-        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "evm", first.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "evm", first.Info.InstanceId));
         var second = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
@@ -770,7 +770,7 @@ public class KeyInstanceSignerTests
             .Should().ThrowExactlyAsync<KeyNotFoundException>();
 
         await AssertSignsUnderAsync(
-            (KeyInstanceSigner)await store.CreateSignerAsync("evm", second.InstanceId, KeyStoreAlgorithms.Es256K),
+            (KeyInstanceSigner)await store.CreateSignerAsync("evm", second.Info.InstanceId, KeyStoreAlgorithms.Es256K),
             second.Info.PublicKey);
     }
 
@@ -1010,12 +1010,12 @@ public class KeyInstanceSignerTests
         using var store = CapableStoreTestSupport.NewStore();
         var first = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "ed", KeyType.Ed25519));
-        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "ed", first.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "ed", first.Info.InstanceId));
         await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "ed", KeyType.Ed25519));
 
         await FluentActions.Awaiting(() => store.CreateSignerAsync("missing", NewInstanceId(), KeyStoreAlgorithms.Ed25519))
             .Should().ThrowExactlyAsync<KeyNotFoundException>();
-        await FluentActions.Awaiting(() => store.CreateSignerAsync("ed", first.InstanceId, KeyStoreAlgorithms.Ed25519))
+        await FluentActions.Awaiting(() => store.CreateSignerAsync("ed", first.Info.InstanceId, KeyStoreAlgorithms.Ed25519))
             .Should().ThrowExactlyAsync<KeyNotFoundException>();
     }
 
@@ -1757,7 +1757,7 @@ public class KeyInstanceSignerTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "other", KeyType.Ed25519));
         var store = new HostileCapableStore(inner)
         {
-            Sign = (request, ct) => inner.SignAsync(request with { Alias = "other", InstanceId = other.InstanceId }, ct),
+            Sign = (request, ct) => inner.SignAsync(request with { Alias = "other", InstanceId = other.Info.InstanceId }, ct),
             InfoLie = lied => lied with { PublicKey = other.Info.PublicKey },
         };
         var signer = new KeyInstanceSigner(store, info, SignCapability(KeyType.Ed25519, KeyStoreAlgorithms.Ed25519));

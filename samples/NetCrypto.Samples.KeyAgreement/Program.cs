@@ -94,7 +94,7 @@ bobP.Dispose(); // Bob's P-256 key now lives only in the store
 // algorithm id for its curve (EcdhX25519, EcdhP256, EcdhP384, EcdhP521);
 // an id that does not match the key is refused before any work is done.
 var bobZstore = await keyStore.DeriveSharedSecretAsync(new KeyAgreementRequest(
-    "bob-p256", bobInStore.InstanceId, KeyStoreAlgorithms.EcdhP256, aliceP.PublicKey));
+    "bob-p256", bobInStore.Info.InstanceId, KeyStoreAlgorithms.EcdhP256, aliceP.PublicKey));
 Console.WriteLine($"  Bob Z via store ({bobZstore.Length} bytes): {Convert.ToHexString(bobZstore)}");
 Check(bobZstore.AsSpan().SequenceEqual(bobZp), "store-bound Z equals the raw DeriveSharedSecret Z (scalar never left the store)");
 Console.WriteLine();

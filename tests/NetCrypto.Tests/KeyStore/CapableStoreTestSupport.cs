@@ -104,7 +104,7 @@ internal static class CapableStoreTestSupport
         this CapableInMemoryKeyStore store, string alias, KeyType keyType)
     {
         var result = await store.GenerateAsync(new KeyGenerateRequest(NewOperationId(), alias, keyType));
-        return (alias, result.InstanceId);
+        return (alias, result.Info.InstanceId);
     }
 
     /// <summary>
@@ -118,7 +118,7 @@ internal static class CapableStoreTestSupport
     {
         using var material = TransferableKeyMaterial.FromKeyPair(pair);
         var result = await store.ImportAsync(new KeyImportRequest(NewOperationId(), alias, material), ct);
-        return (alias, result.InstanceId);
+        return (alias, result.Info.InstanceId);
     }
 
     /// <summary>

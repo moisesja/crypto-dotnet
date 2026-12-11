@@ -1191,7 +1191,7 @@ public class CapableKeyStoreHardeningTests
         imported.Info.PublicKey.Should().Equal(publicKey);
 
         var signature = await store.SignAsync(
-            new KeySignRequest("k", imported.InstanceId, KeyStoreAlgorithms.Es256P1363, Payload));
+            new KeySignRequest("k", imported.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, Payload));
         CapableStoreTestSupport.CryptoProvider
             .Verify(KeyType.P256, publicKey, Payload, signature, EcdsaSignatureFormat.IeeeP1363)
             .Should().BeTrue();
