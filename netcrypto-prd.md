@@ -995,8 +995,9 @@ composition. Paged `ListAsync` and `ListKeysAsync` are out of scope and tracked 
     through `ImportAsync(KeyImportRequest)`. `Find(Secp256k1, SignDigest)` is non-null with
     `Algorithm == null` and `MaxInputBytes == 32`; no other key type advertises it; a capability
     for it with an algorithm is an `ArgumentException`. A SignDigest capability for Ed25519, P-256
-    or X25519 names `KeyType` (also when its bound is wrong too), and one for secp256k1 with a
-    bound of 1, 31, 33 or `int.MaxValue` names `MaxInputBytes`. Through `with` on the store's
+    or X25519 names `KeyType` (also when its bound is wrong too, including a bound of 0 or -1), and
+    one for secp256k1 with a bound of -1, 0, 1, 31, 33 or `int.MaxValue` names `MaxInputBytes`;
+    through `with` on the store's capability a bound of 0 or -1 names `MaxInputBytes` too. Through `with` on the store's
     capability, `KeyType = P256` names `KeyType`, `MaxInputBytes = 1` or `33` names
     `MaxInputBytes`, and both together name `KeyType`; `Operation = SignDigest` on a secp256k1
     Generate capability with a bound of 512, or on a P-256 one with a bound of 32, names
@@ -1253,11 +1254,15 @@ that may never leave its store.
   recovers to `PublicKey` over the given digest — and not identical bytes for a repeated digest,
   because a conforming HSM- or KMS-backed implementation may choose a random nonce on every call
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
-  `KeyStoreSigner` and `KeyInstanceSigner` check the recovery before returning; `KeyPairSigner`
-  relies on its `KeyPair`'s public half belonging to its private half, which it does not check
-  (pairs from `DefaultKeyGenerator` always do), so a pair assembled from mismatched halves gives a
-  signature that recovers to another key.
-  Callers that compared bytes across retries recover the key instead. Determinism is a property
+  All three implementations check the recovery before returning: `KeyStoreSigner` and
+  `KeyInstanceSigner` against their snapshot of the public key, and `KeyPairSigner` (PR #125
+  re-review) against its `KeyPair`'s public half, in the form the pair holds it, so a pair
+  assembled from mismatched halves gets `CryptographicException` instead of a signature for
+  another key. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
+  check. To validate a result, a caller recovers the public key over the digest it asked to have
+  signed and compares it with the key it expects. Recovery cannot tell a retry from a second
+  signing of the same digest, since both recover to the same key, so a caller that needs to
+  recognize or deduplicate an operation uses its own application request id. Determinism is a property
   of the in-repo implementations: `KeyPairSigner` signs through FR-12's
   `Secp256k1Recoverable.Sign` (RFC 6979), and `KeyStoreSigner` and `KeyInstanceSigner` return what
   their store produced, so they are deterministic exactly when the store is, as
@@ -1324,6 +1329,10 @@ that may never leave its store.
   abstraction promises validity only, so a `KeyInstanceSigner` over a store that chooses a fresh
   random nonce on every call is accepted, returning different bytes for the same digest, each
   low-S and recovering to `PublicKey`.
+- [ ] Through `IRecoverableDigestSigner`, a `KeyPairSigner` over a `KeyPair` whose public half
+  belongs to another key throws `CryptographicException` instead of returning a signature; one
+  over a consistent pair, compressed or uncompressed public half, returns a signature that
+  recovers to `PublicKey` in that form (PR #125 re-review).
 - [ ] External known-good vector: the EIP-155 example (private key `0x4646…46`, published
   signing hash → published r/s and raw recid 0) reproduced through both the `KeyPairSigner`
   and key-store paths — pinned against published bytes, not writer/reader parity.
