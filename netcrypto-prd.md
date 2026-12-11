@@ -245,7 +245,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
-     size by its encoder, so nothing a caller passes can reach that leniency.
+     size by the managed encoder. Direct callers of the native ABI supply their
+     own buffers and can observe that trailing bytes are ignored.
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.

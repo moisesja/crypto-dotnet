@@ -49,3 +49,7 @@ For each admission guard, a throwaway current-dependency build independently ver
 These checks used zkryptium 0.9.0. Historical decoder behavior was established by the external review. The second independent defensive review inspected ABI lengths, admission order, unwind handling and release-matrix selection. Its finding that helper tests alone miss caller bypasses led to the two export-level controls above.
 
 The release workflow checks its explicit target artifact before uploading it on linux-x64, osx-arm64 and win-x64. The linux-arm64 and osx-x64 jobs cross-compile, and retain their existing packaging and checksum checks. The matching macOS arm64 command ran locally. Final-revision GitHub checks and external approval are pending.
+
+## External re-review of 42d6050
+
+The reviewer found no blocking production defects and requested stronger coverage of short inputs at the export. The subprocess now checks an absent proof with a valid public key and valid message and index encodings. The check observed the documented error code and empty stderr on both macOS arm64 release library paths. All five locked Rust tests and all 186 managed proof-length tests passed. The managed test commentary describes the wrapper's minimum and the decoder's scalar-length check. FR-5 distinguishes the managed encoder from callers that supply their own native message buffers. This follow-up changes tests and documentation only.

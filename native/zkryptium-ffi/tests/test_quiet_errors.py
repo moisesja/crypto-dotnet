@@ -83,6 +83,7 @@ def exercise_exports(library):
     check(0, prove, *common, proof, len(proof), ct.byref(proof_len))
     if proof_len.value != 272:
         raise AssertionError(f"unexpected proof length: {proof_len.value}")
+    check(-1, verify_proof, pk, *empty, *empty, *empty, *items, *items)
     check(-1, verify_proof, pk, proof, 272, *empty, other_header, len(other_header),
           *items, *items)
     for length, expected in [(272, 0), (240, -1), (271, -1), (273, -1)]:
