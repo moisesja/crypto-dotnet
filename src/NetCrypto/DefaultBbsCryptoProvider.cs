@@ -13,7 +13,7 @@ namespace NetCrypto;
 /// <see cref="KeyType.Bls12381G1"/>. Raw FFI keygen is intentionally internal: there is no public
 /// raw secret/public-key minting helper, keeping the surface minimal and backend-agnostic.
 /// </remarks>
-public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
+public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
 {
     private const int SecretKeySize = 32;
     private const int PublicKeySize = 96;

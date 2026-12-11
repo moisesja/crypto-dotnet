@@ -42,6 +42,16 @@ public class BbsUnavailableTests
     }
 
     [Fact]
+    public void HolderBindingWithoutNativeLibraryReportsUnavailable()
+    {
+        _bbs.IsHolderBindingAvailable.Should().BeFalse();
+        FluentActions.Invoking(() => _bbs.CreateHolderBindingSecret())
+            .Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+        FluentActions.Invoking(() => _bbs.VerifyHolderBindingProof(WellFormedPublicKey, [], [], []))
+            .Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+    }
+
+    [Fact]
     public void Sign_WithoutNativeLibrary_ThrowsBbsUnavailableExceptionWithInnerException()
     {
         var act = () => _bbs.Sign(WellFormedSecretKey, OneMessage);

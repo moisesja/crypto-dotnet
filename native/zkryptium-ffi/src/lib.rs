@@ -6,6 +6,8 @@
 
 use std::slice;
 
+mod holder_binding;
+
 use zkryptium::{
     bbsplus::keys::{BBSplusPublicKey, BBSplusSecretKey},
     keys::pair::KeyPair,

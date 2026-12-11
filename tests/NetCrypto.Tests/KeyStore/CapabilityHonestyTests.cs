@@ -260,15 +260,15 @@ public class CapabilityHonestyTests
                 }
 
                 default:
-                    // BbsSign is not advertised by a store without a BBS provider; BbsByReferenceTests
-                    // covers it with one.
+                    // The BBS signing operations are omitted here because this store has no BBS provider.
                     throw new Xunit.Sdk.XunitException(
                         $"{capability.Operation} is advertised, but this test does not know how to exercise it.");
             }
         }
 
         capabilities.Capabilities.Select(c => c.Operation).Distinct().Should().BeEquivalentTo(
-            Enum.GetValues<KeyStoreOperation>().Where(operation => operation != KeyStoreOperation.BbsSign),
+            Enum.GetValues<KeyStoreOperation>().Where(operation =>
+                operation is not (KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign)),
             "without a BBS provider, the store advertises every other operation");
     }
 

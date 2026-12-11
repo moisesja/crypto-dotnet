@@ -136,6 +136,21 @@ public sealed record KeyBbsSignRequest(
     IReadOnlyList<ReadOnlyMemory<byte>> Messages,
     ReadOnlyMemory<byte> Header);
 
+/// <summary>Blind-sign a holder commitment using a stored BLS12-381 G2 issuer key.</summary>
+/// <param name="Alias">The issuer key alias in the store's namespace.</param>
+/// <param name="InstanceId">The key instance the caller believes the alias holds.</param>
+/// <param name="Algorithm">The advertised draft-05 blind BBS algorithm.</param>
+/// <param name="Messages">The ordered issuer messages. May be empty.</param>
+/// <param name="Header">The issuer's signature header.</param>
+/// <param name="CommitmentWithProof">The holder's public 144-byte commitment and proof.</param>
+public sealed record KeyBbsBlindSignRequest(
+    string Alias,
+    KeyInstanceId InstanceId,
+    KeyStoreAlgorithmId Algorithm,
+    IReadOnlyList<ReadOnlyMemory<byte>> Messages,
+    ReadOnlyMemory<byte> Header,
+    ReadOnlyMemory<byte> CommitmentWithProof);
+
 /// <summary>
 /// A request to perform ECDH against a stored key-agreement key and return the raw shared
 /// secret Z.
