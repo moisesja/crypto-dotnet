@@ -248,7 +248,9 @@ public class UnsupportedInputParameterNameTests
         FluentActions.Invoking(() => JwkConverter.ToPublicJwk(KeyType.Secp256k1, uncompressed))
             .Should().ThrowExactly<System.Security.Cryptography.CryptographicException>();
 
-        // The identity (all-zero coordinates) and an off-curve point on the larger curves.
+        // All-zero coordinates and an off-curve point on the larger curves. Both are off the curve
+        // (b ≠ 0), so these rows show the exception type only; the identity check itself is pinned
+        // by EcPointValidatorTests.ExtractPublicKey_IdentityJwk_Throws.
         foreach (var (keyType, coordinate) in new[] { (KeyType.P256, 32), (KeyType.P384, 48), (KeyType.P521, 66) })
         {
             var identity = new byte[1 + 2 * coordinate];

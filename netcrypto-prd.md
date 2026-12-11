@@ -1240,10 +1240,12 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   `ArgumentException(jwk)` for a `kty` other than `OKP` or `EC` (case-sensitive, `null` included) and for a
   `crv` its `kty` does not support. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
   enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyType`
-  for a pair whose key type is outside the enum: these four name the component at fault, as
-  `TransferableKeyMaterial.FromKeyPair` does, not the containing pair. On all of them, a 33-byte compressed secp256k1
-  point whose `x` is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the name
-  their wrong-length check uses.
+  for a pair whose key type is outside the enum. Like `TransferableKeyMaterial.FromKeyPair`, these four name
+  the component at fault rather than the containing pair. They read the key type before the disposed pair's
+  public key, so a disposed pair whose key type is outside the enum gets `ArgumentException(keyType)` and
+  any other disposed pair `ObjectDisposedException`. On all five conversion methods, a 33-byte compressed
+  secp256k1 point whose `x` is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the
+  name their wrong-length check uses.
 
 ### FR-9 — Dependency-injection registration
 

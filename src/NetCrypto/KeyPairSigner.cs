@@ -15,11 +15,12 @@ namespace NetCrypto;
 /// For a signing algorithm, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, even if a custom provider accepts that representation. For a key type with
 /// no signing algorithm, <see cref="KeyType.X25519"/> or a value outside the enum, a key of a different
-/// length instead makes <see cref="SignAsync"/> raise the <see cref="ArgumentException"/> that
+/// length in a live pair instead makes <see cref="SignAsync"/> raise the <see cref="ArgumentException"/> that
 /// <see cref="DefaultCryptoProvider"/> raises for that key type, naming <c>keyType</c>, the key pair's,
 /// not a parameter of this class. A key of the right length, 32 bytes for both, reaches the provider,
-/// and <see cref="DefaultCryptoProvider"/> rejects it the same way. (<see cref="SignDigestAsync"/>
-/// refuses any key that is not secp256k1 with <see cref="NotSupportedException"/>.)
+/// and <see cref="DefaultCryptoProvider"/> rejects it the same way. (<see cref="SignDigestAsync"/>,
+/// after its own disposal and digest-length checks, refuses any key that is not secp256k1 with
+/// <see cref="NotSupportedException"/>.)
 /// Both signing methods check their cancellation token once, after the signer's own checks and
 /// before the private key is borrowed or signing begins. For <see cref="SignDigestAsync"/> those
 /// checks include the key type, which the key pair's public metadata answers. A key that is not
@@ -90,7 +91,9 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// would cost either a verification per signature or a public-key derivation per signer. A
     /// pair from <see cref="DefaultKeyGenerator"/> always matches.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The signer has been disposed; or the key pair has
+    /// been disposed elsewhere (for a signer that does not own it), reported before any check on
+    /// the key itself.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer reports that first; a fault that only borrowing the
     /// private key can reveal is not reached.</exception>
