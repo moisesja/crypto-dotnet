@@ -27,6 +27,13 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
 {
     private static readonly DefaultKeyGenerator Generator = new();
 
+    /// <summary>
+    /// The import capability's advertised bound, which for <see cref="KeyStoreOperation.Import"/> is
+    /// the UTF-8 length of the alias. The same constant drives the shared alias validator, so the
+    /// store never stores an alias beyond the limit it publishes.
+    /// </summary>
+    public const int MaxAliasBytes = 256;
+
     private readonly object _gate = new();
     private readonly byte[] _wrappingKey;
     private readonly Action<bool>? _afterReplayMiss;
@@ -66,7 +73,7 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
 
     public Task<KeyStoreCapabilitySet> GetCapabilitiesAsync(CancellationToken ct = default) =>
         Task.FromResult(new KeyStoreCapabilitySet(
-            "r1", [new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Import, null, 256)]));
+            "r1", [new KeyStoreCapability(KeyType.Ed25519, KeyStoreOperation.Import, null, MaxAliasBytes)]));
 
     /// <summary>
     /// The routed import. This method is the whole reason #28 exists: before the widening it
@@ -215,8 +222,8 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
     }
 
     // The one alias rule for import and lookup: non-null, non-empty, well-formed UTF-16 without
-    // control characters. Null is ArgumentNullException, anything else ArgumentException, both
-    // naming paramName.
+    // control characters, and at most MaxAliasBytes in UTF-8. Null is ArgumentNullException,
+    // anything else ArgumentException, both naming paramName.
     private static void RequireValidAlias(string alias, string paramName)
     {
         ArgumentException.ThrowIfNullOrEmpty(alias, paramName);
@@ -230,5 +237,11 @@ public sealed class WrappingExternalKeyStore : ICapableKeyStore
             if (char.IsControl(alias[i]) || char.IsSurrogate(alias[i]))
                 throw new ArgumentException("The alias must be well-formed UTF-16 without control characters.", paramName);
         }
+
+        // Measured after the well-formedness check, so the count is of the alias's real encoding.
+        var byteCount = System.Text.Encoding.UTF8.GetByteCount(alias);
+        if (byteCount > MaxAliasBytes)
+            throw new ArgumentException(
+                $"The alias is {byteCount} UTF-8 bytes; this store accepts at most {MaxAliasBytes}.", paramName);
     }
 }

@@ -304,17 +304,14 @@ public class ExternalStoreImportTests
     [InlineData("empty")]
     [InlineData("control character")]
     [InlineData("lone high surrogate")]
+    [InlineData("257 ASCII bytes")]
+    [InlineData("86 chars, 258 UTF-8 bytes")]
     public async Task TheAliasOnlyLookup_RefusesAnInvalidAlias_NamingIt_EvenOnAnEmptyStore(string @case)
     {
         // The documented contract, as a third-party store implements it: an invalid alias is an
         // argument fault naming `alias`, not a miss. Keyed by case name because xUnit's theory
         // serialization would turn a lone surrogate into U+FFFD.
-        var alias = @case switch
-        {
-            "empty" => "",
-            "control character" => "a\u0000b",
-            _ => "a\uD800",
-        };
+        var alias = InvalidAlias(@case);
         ICapableKeyStore store = NewStore();
 
         await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
@@ -328,19 +325,15 @@ public class ExternalStoreImportTests
     [InlineData("empty")]
     [InlineData("control character")]
     [InlineData("lone high surrogate")]
+    [InlineData("257 ASCII bytes")]
+    [InlineData("86 chars, 258 UTF-8 bytes")]
     public async Task AnImportUnderAnInvalidAlias_IsRefusedBeforeTheRead_AndTheMaterialStaysUsable(string @case)
     {
         // #126 review follow-up: the import used to accept an alias its own lookup refuses (an
         // empty alias consumed the material and listed a key no lookup could reach). Import and
         // lookup now share one rule, and import applies it before accepting, as the reference
         // store does. Keyed by case name for the same xUnit serialization reason as above.
-        var alias = @case switch
-        {
-            "null" => null!,
-            "empty" => "",
-            "control character" => "a\u0000b",
-            _ => "a\uD800",
-        };
+        var alias = InvalidAlias(@case);
         var store = NewStore();
         using var source = Generator.Generate(KeyType.Ed25519);
         var expectedPrivateKey = source.PrivateKey;
@@ -358,6 +351,41 @@ public class ExternalStoreImportTests
         await store.ImportAsync(new KeyImportRequest(NewOperationId(), "byok", material));
         store.ReaderEntries.Should().Be(1);
         store.Unwrap("byok").Should().Equal(expectedPrivateKey);
+    }
+
+    // The invalid aliases the import and lookup theories share, keyed by case name. The two
+    // length rows sit just past the fixture's advertised Import bound: 257 ASCII bytes, and 86
+    // three-byte characters (258 UTF-8 bytes) that a character count would let through.
+    private static string InvalidAlias(string @case) => @case switch
+    {
+        "null" => null!,
+        "empty" => "",
+        "control character" => "a\u0000b",
+        "lone high surrogate" => "a\uD800",
+        "257 ASCII bytes" => new string('a', WrappingExternalKeyStore.MaxAliasBytes + 1),
+        "86 chars, 258 UTF-8 bytes" => string.Concat(Enumerable.Repeat("€", 86)),
+        _ => throw new ArgumentOutOfRangeException(nameof(@case), @case, null),
+    };
+
+    [Theory]
+    [InlineData("256 ASCII bytes")]
+    [InlineData("85 three-byte chars and one ASCII, 256 UTF-8 bytes")]
+    public async Task AnAliasOfExactlyTheAdvertisedBound_IsImportedAndLookedUp(string @case)
+    {
+        var alias = @case.StartsWith("256", StringComparison.Ordinal)
+            ? new string('a', WrappingExternalKeyStore.MaxAliasBytes)
+            : string.Concat(Enumerable.Repeat("€", 85)) + "a";
+        System.Text.Encoding.UTF8.GetByteCount(alias).Should().Be(WrappingExternalKeyStore.MaxAliasBytes);
+        var store = NewStore();
+        (await store.GetCapabilitiesAsync()).Capabilities.Should().ContainSingle()
+            .Which.MaxInputBytes.Should().Be(WrappingExternalKeyStore.MaxAliasBytes, "the bound the store publishes");
+        using var source = Generator.Generate(KeyType.Ed25519);
+
+        var result = await store.ImportAsync(
+            new KeyImportRequest(NewOperationId(), alias, TransferableKeyMaterial.FromKeyPair(source)));
+
+        result.Info.Alias.Should().Be(alias);
+        (await store.GetInfoAsync(alias)).Should().BeSameAs(result.Info);
     }
 
     [Fact]
