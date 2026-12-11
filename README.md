@@ -61,7 +61,7 @@ byte[] storeSignature = await store.SignAsync(new KeySignRequest(
     "issuer-key", info!.InstanceId, KeyStoreAlgorithms.Ed25519, data));
 
 ISigner signer = await store.CreateSignerAsync(       // a signer bound to that instance
-    "issuer-key", created.InstanceId, KeyStoreAlgorithms.Ed25519);
+    "issuer-key", created.Info.InstanceId, KeyStoreAlgorithms.Ed25519);
 ```
 
 2.0.0 removed the alias-only `IKeyStore`, `InMemoryKeyStore` and `KeyStoreSigner`. The

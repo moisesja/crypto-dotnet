@@ -457,9 +457,15 @@ implements this interface's, and its other alias-only members belong to no inter
   `KeyBbsSignRequest`, `KeyAgreementRequest`, and (2.0.0, issue #117)
   `KeySignDigestRequest(Alias, InstanceId, Digest32)`. Like `KeySignRequest`, it validates nothing
   itself; the store validates every field at entry and names `request`.
-- Results and receipts: `KeyMutationResult`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
+- Results and receipts: `KeyMutationResult(Info, Replayed)`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
-  `KeyDeletionOutcome`.
+  `KeyDeletionOutcome`. A generate or import result, and its receipt, carry the instance id once:
+  as `Info.InstanceId`. Until 2.0.0 they also had an `InstanceId` of their own, which nothing
+  checked against the info's; issue #118 removed it (owner decision). The delete receipt has no
+  info, so its `InstanceId` stays. Every receipt's constructor refuses a `default`
+  `OperationId`, and the delete receipt's a `default` `InstanceId`, as an `ArgumentException`
+  naming the parameter; their id properties have no setter, so a `with` expression only copies
+  the checked values.
 - `TransferableKeyMaterial` — one-way, single-use import owner with **no** private-key getter,
   format, or export surface. Its one sanctioned read is the store-side `Consume<T>` accessor
   (with the `KeyMaterialReader<T>` delegate and `Discard()`), **public since 1.7.0** — while it
@@ -1143,6 +1149,12 @@ composition. A paged `ListKeysAsync` is out of scope and tracked separately.
     store implements it.
   - `StoredKeyInfo.InstanceId` is a `required` `KeyInstanceId`, and a `default` id is refused in an
     initializer and a `with` expression, naming `InstanceId`.
+  - `KeyMutationResult`, `KeyGeneratedOutcome` and `KeyImportedOutcome` have no `InstanceId` of
+    their own. For generate and import, fresh and replayed, `Info.InstanceId` is the stored
+    instance and equals the receipt's; a replay after the key was deleted and recreated still
+    reports the original instance; the delete receipt names the deleted instance. The receipt
+    constructors refuse a `default` operation id (`operationId`) and the delete receipt a `default`
+    instance id (`instanceId`); no id property of a receipt has a setter.
   - Defenses only the removed import could reach (a wrong-length or out-of-range stored key, a
     mismatched or zero-scalar pair, a malformed stored public key) keep their tests by planting
     the entry in the backend.

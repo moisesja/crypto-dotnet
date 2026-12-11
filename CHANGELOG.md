@@ -67,7 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `GetInfoAsync(string alias, CancellationToken)` moved onto `ICapableKeyStore`. It returns the
     info of whatever instance the alias holds, always with that instance's id, or `null`. It is how
     a caller first learns the `KeyInstanceId` every other request names; `ListKeysAsync()` and the
-    `InstanceId` of a generate or import result are the others.
+    `Info.InstanceId` of a generate or import result are the others.
+  - `KeyMutationResult.InstanceId`, `KeyGeneratedOutcome.InstanceId` and
+    `KeyImportedOutcome.InstanceId` are removed: each duplicated `Info.InstanceId`, and nothing
+    checked that the two agreed. Read `Info.InstanceId`. `KeyMutationResult`'s constructor is now
+    `(Info, Replayed)`, and the two outcome constructors drop their `instanceId` parameter. The
+    receipt constructors refuse a `default` operation id, and `KeyDeletionOutcome`'s a `default`
+    instance id, with `ArgumentException` naming the parameter; a third-party store that built a
+    receipt from an unchecked id now gets that exception.
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.
@@ -86,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   |---|---|
   | `new InMemoryKeyStore(generator, provider)` | `new CapableInMemoryKeyStore(generator, provider)` (optionally with an `IBbsCryptoProvider`). It accepts fewer aliases: besides null and empty, it refuses control characters, unpaired surrogates and more than 512 UTF-8 bytes, as `ArgumentException` naming `alias` or, inside a request, `request`. |
   | `IKeyStore` (implementing it) | `ICapableKeyStore`: the contract in the README's "Implementing a capable key store" |
-  | `GenerateAsync(alias, keyType)` → `StoredKeyInfo` | `GenerateAsync(new KeyGenerateRequest(opId, alias, keyType))` → `KeyMutationResult` (`.Info`, `.InstanceId`, `.Replayed`) |
+  | `GenerateAsync(alias, keyType)` → `StoredKeyInfo` | `GenerateAsync(new KeyGenerateRequest(opId, alias, keyType))` → `KeyMutationResult` (`.Info`, whose `.InstanceId` is the new key's id, and `.Replayed`) |
   | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. `FromKeyPair` refuses a public key that does not have the canonical length for its type (for the EC types, that of compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed key), and the store refuses any pair whose public key is not the one it derives from the private key, which covers every other non-canonical encoding. The removed member stored the pair as given. |
   | `GetInfoAsync(alias)` | same signature, now on `ICapableKeyStore` (with `InMemoryKeyStore`'s callers getting the alias rules above); `GetInfoAsync(alias, id)` also confirms the alias still holds `id` |
   | `SignAsync(alias, data)` | `SignAsync(new KeySignRequest(alias, id, algorithm, data))`, where the algorithm that gives the removed member's encoding is `KeyStoreAlgorithms.Ed25519` (`ed25519`) for Ed25519, `Es256Der` (`es256-der`) for P-256, `Es384Der` (`es384-der`) for P-384, `Es512Der` (`es512-der`) for P-521, `Es256K` (`es256k`) for secp256k1, `Bls12381G1Basic` / `Bls12381G2Basic` (`bls12381g1-basic` / `bls12381g2-basic`) for BLS12-381 G1 / G2. The `-p1363` ids give JOSE's fixed-width ECDSA instead. |
@@ -95,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `DeriveSharedSecretAsync(alias, peerPublicKey)` | `DeriveSharedSecretAsync(new KeyAgreementRequest(alias, id, algorithm, peerPublicKey))` with `EcdhX25519`, `EcdhP256`, `EcdhP384` or `EcdhP521`. A key that cannot do ECDH is `KeyStoreException(Unsupported)` (was `ArgumentException`); a malformed peer key is `ArgumentException` naming `request` (was `peerPublicKey`). |
   | `SignDigestAsync(alias, digest32)` | `SignDigestAsync(new KeySignDigestRequest(alias, id, digest32))`. A key that is not secp256k1 is `KeyStoreException(Unsupported)` (was `NotSupportedException`); a digest that is not 32 bytes is `ArgumentException` naming `request` (was `digest32`). |
   | `ListAsync()` → aliases | `ListKeysAsync()` → `StoredKeyInfo`s, each with its alias and instance id |
+  | `KeyMutationResult.InstanceId` | `KeyMutationResult.Info.InstanceId` |
+  | `new KeyMutationResult(info, instanceId, replayed)` | `new KeyMutationResult(info, replayed)` |
+  | `KeyGeneratedOutcome.InstanceId`, `KeyImportedOutcome.InstanceId` | `.Info.InstanceId` |
+  | `new KeyGeneratedOutcome(opId, at, info, instanceId)`, `new KeyImportedOutcome(opId, at, info, instanceId)` | the same without `instanceId` |
   | `DeleteAsync(alias)` → `bool` | `DeleteAsync(new KeyDeleteRequest(opId, alias, id))` → `KeyDeleteResult.Deleted`; it deletes only the instance named, so it cannot destroy a key that replaced the one you meant |
 
   Errors on the replacements follow `ICapableKeyStore`'s taxonomy: a backend or stored-key
