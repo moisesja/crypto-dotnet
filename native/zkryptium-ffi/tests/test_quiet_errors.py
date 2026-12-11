@@ -1,20 +1,24 @@
-"""Check the C exports of the host release build in a child with its own stderr."""
+"""Check the six BBS exports of a native library in a child with its own stderr."""
 
+import argparse
 import ctypes as ct
 from pathlib import Path
 import subprocess
 import sys
-import unittest
 
 
-def exercise_exports():
+def host_release_library():
     names = {
         "darwin": "libzkryptium_ffi.dylib",
         "linux": "libzkryptium_ffi.so",
         "win32": "zkryptium_ffi.dll",
     }
     crate = Path(__file__).resolve().parents[1]
-    lib = ct.CDLL(str(crate / "target" / "release" / names[sys.platform]))
+    return crate / "target" / "release" / names[sys.platform]
+
+
+def exercise_exports(library):
+    lib = ct.CDLL(str(library))
     byte_ptr = ct.POINTER(ct.c_ubyte)
     size = ct.c_size_t
 
@@ -47,6 +51,8 @@ def exercise_exports():
     check(-1, keygen, ikm, 31, *empty, sk, pk)
     check(0, keygen, ikm, len(ikm), *empty, sk, pk)
     check(-1, sk_to_pk, None, derived_pk)
+    invalid_scalar = (ct.c_ubyte * 32)(*[255] * 32)
+    check(-1, sk_to_pk, invalid_scalar, derived_pk)
     check(0, sk_to_pk, sk, derived_pk)
     if bytes(derived_pk) != bytes(pk):
         raise AssertionError("bbs_sk_to_pk returned a different public key")
@@ -57,33 +63,59 @@ def exercise_exports():
     items = (zero_count, len(zero_count))
     sig = (ct.c_ubyte * 80)()
     check(-1, sign, sk, pk, *empty, *empty, sig)
+    # Two empty messages need two complete length prefixes after the count.
+    truncated_items = (ct.c_ubyte * 11)(2)
+    check(-1, sign, sk, pk, *empty, truncated_items, len(truncated_items), sig)
+    check(-1, sign, invalid_scalar, pk, *empty, *items, sig)
     check(0, sign, sk, pk, *empty, *items, sig)
     check(-1, verify, pk, *empty, zero_count, 3, sig)
+    other_header = (ct.c_ubyte * 1)(1)
+    check(-1, verify, pk, other_header, len(other_header), *items, sig)
     check(0, verify, pk, *empty, *items, sig)
 
     proof = (ct.c_ubyte * 273)()
     proof_len = size()
     common = (pk, sig, *empty, *empty, *items, *items)
+    undecodable_sig = (ct.c_ubyte * 80)()
+    check(-1, prove, pk, undecodable_sig, *empty, *empty, *items, *items,
+          proof, len(proof), ct.byref(proof_len))
     check(-1, prove, *common, proof, 271, ct.byref(proof_len))
     check(0, prove, *common, proof, len(proof), ct.byref(proof_len))
     if proof_len.value != 272:
         raise AssertionError(f"unexpected proof length: {proof_len.value}")
-    for length, expected in [(272, 0), (271, -1), (273, -1)]:
+    check(-1, verify_proof, pk, proof, 272, *empty, other_header, len(other_header),
+          *items, *items)
+    for length, expected in [(272, 0), (240, -1), (271, -1), (273, -1)]:
         check(expected, verify_proof, pk, proof, length, *empty, *empty, *items, *items)
 
 
-class QuietErrors(unittest.TestCase):
-    def test_release_library(self):
-        child = subprocess.run(
-            [sys.executable, __file__, "--exercise"],
-            capture_output=True, timeout=60,
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("library", type=Path, nargs="?", default=host_release_library())
+    parser.add_argument("--exercise", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    library = args.library.resolve(strict=True)
+    if args.exercise:
+        try:
+            exercise_exports(library)
+        except AssertionError as error:
+            # Keep assertion diagnostics distinct from the native error stream.
+            print(error)
+            return 1
+        return 0
+
+    child = subprocess.run(
+        [sys.executable, __file__, "--exercise", str(library)],
+        capture_output=True, timeout=60,
+    )
+    if child.stderr or child.returncode:
+        raise AssertionError(
+            f"native check exited {child.returncode}\n"
+            f"return-code assertions: {child.stdout.decode(errors='replace')}\n"
+            f"native stderr: {child.stderr!r}"
         )
-        self.assertEqual(child.returncode, 0, child.stderr.decode(errors="replace"))
-        self.assertEqual(child.stderr, b"")
+    return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--exercise"]:
-        exercise_exports()
-    else:
-        unittest.main()
+    sys.exit(main())
