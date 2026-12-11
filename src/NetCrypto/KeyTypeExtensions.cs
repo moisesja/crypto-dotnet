@@ -133,7 +133,7 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Validates that a public key represents a valid point for its key type.
+    /// Checks a public key's point or encoding length, depending on the key type.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -144,8 +144,8 @@ public static class KeyTypeExtensions
     /// the prime-order subgroup other than the identity, as draft-irtf-cfrg-bbs-signatures-10
     /// §4.2.4.6 (<c>octets_to_pubkey</c>) and <c>KeyValidate</c> in draft-irtf-cfrg-bls-signature
     /// require. Any other length returns <c>false</c>.</description></item>
-    /// <item><description>Ed25519 and X25519: returns <c>true</c> for a non-null input.
-    /// This predicate skips the encoding length and point checks for these key types.</description></item>
+    /// <item><description>Ed25519 and X25519: returns <c>true</c> for a 32-byte encoding and
+    /// <c>false</c> for other lengths. This is a length check.</description></item>
     /// </list>
     /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types. For the BLS12-381
     /// types the check runs in the native blst library that Nethermind.Crypto.Bls ships. If that
@@ -160,7 +160,7 @@ public static class KeyTypeExtensions
         if (keyType is KeyType.Ed25519 or KeyType.X25519)
         {
             ArgumentNullException.ThrowIfNull(rawKey);
-            return true;
+            return keyType.IsValidKeyLength(rawKey.Length);
         }
 
         // Outside the catch-all below: the BLS check answers for every input. It throws only when
