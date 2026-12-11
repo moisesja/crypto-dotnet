@@ -80,6 +80,58 @@ public class ClosedReceiptFamilyTests
             "an override written outside NetCrypto does not implement the private protected member");
     }
 
+    [Theory]
+    [InlineData("protected")]
+    [InlineData("protected internal")]
+    [InlineData("internal")]
+    public void AnotherAssembly_CannotCompleteAReceipt_WithAnOverrideOfAnyOtherAccessibility(string accessibility)
+    {
+        // Pins the closing member's accessibility from outside: were it protected or protected
+        // internal, this override would compile and complete the type.
+        var source = $$"""
+            public sealed record Forged : NetCrypto.KeyMutationOutcome
+            {
+                public Forged(NetCrypto.KeyMutationOutcome original) : base(original) { }
+                /// <summary>An attempted override.</summary>
+                {{accessibility}} override void ClosedToOtherAssemblies() { }
+            }
+            """;
+
+        CompileErrors(source).Should().Contain(e => e.Id == "CS0534" && e.GetMessage().Contains("ClosedToOtherAssemblies"),
+            $"a {accessibility} override cannot implement a private protected member");
+    }
+
+    [Theory]
+    [InlineData("KeyGeneratedOutcome")]
+    [InlineData("KeyImportedOutcome")]
+    [InlineData("KeyDeletionOutcome")]
+    public void AnotherAssembly_CannotDeriveFromAnyReceipt_TheyAreSealed(string receipt)
+    {
+        // The base being closed is not enough if a concrete receipt is open: a type deriving from
+        // KeyDeletionOutcome would be a receipt too, with its own Equals and PrintMembers.
+        var source = $$"""
+            public sealed record Forged : NetCrypto.{{receipt}}
+            {
+                public Forged(NetCrypto.{{receipt}} original) : base(original) { }
+            }
+            """;
+
+        CompileErrors(source).Should().Contain(e => e.Id == "CS0509", $"{receipt} is sealed");
+    }
+
+    [Fact]
+    public void TheClosingMember_IsPrivateProtectedAndAbstract_AsSeenFromOutside()
+    {
+        var member = typeof(KeyMutationOutcome).GetMethod(
+            "ClosedToOtherAssemblies", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        member.Should().NotBeNull();
+        member!.IsAbstract.Should().BeTrue();
+        member.IsFamilyAndAssembly.Should().BeTrue("private protected: derived types in this assembly only");
+        new[] { typeof(KeyGeneratedOutcome), typeof(KeyImportedOutcome), typeof(KeyDeletionOutcome) }
+            .Should().OnlyContain(type => type.IsSealed);
+    }
+
     [Fact]
     public void Controls_TheHarnessCompilesOrdinaryUseOfTheReceipts_AndOrdinaryRecordDerivation()
     {
