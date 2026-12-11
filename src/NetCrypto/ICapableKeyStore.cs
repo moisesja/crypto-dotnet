@@ -108,9 +108,9 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <param name="request">The generation request, carrying its idempotency key.</param>
     /// <param name="ct">A token to cancel the operation before acceptance.</param>
     /// <returns>
-    /// The created key's public metadata and instance id, with
-    /// <see cref="KeyMutationResult.Replayed"/> indicating whether this call did the work or
-    /// matched an earlier one.
+    /// The created key's public metadata in <see cref="KeyMutationResult.Info"/>, including its
+    /// instance id (<c>Info.InstanceId</c>), with <see cref="KeyMutationResult.Replayed"/>
+    /// indicating whether this call did the work or matched an earlier one.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">
@@ -135,7 +135,10 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// </remarks>
     /// <param name="request">The import request, carrying its idempotency key and the material.</param>
     /// <param name="ct">A token to cancel the operation before acceptance.</param>
-    /// <returns>The imported key's public metadata and instance id.</returns>
+    /// <returns>
+    /// The imported key's public metadata in <see cref="KeyMutationResult.Info"/>, including its
+    /// instance id (<c>Info.InstanceId</c>).
+    /// </returns>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="request"/> or its <see cref="KeyImportRequest.Material"/> is <c>null</c>.
     /// </exception>
@@ -319,8 +322,9 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// give a different valid signature, because a store backed by an HSM or KMS may choose a
     /// random nonce on every call. To validate a result, check that the signature is 64 bytes, its
     /// recovery id is 0–3 and its <c>S</c> is at most <c>n/2</c> (recovery alone also accepts the
-    /// high-S twin), then recover the public key from it over the digest you asked to have signed
-    /// and compare that with the instance's public key. Recovery
+    /// high-S twin), then recover the public key from it over the digest you asked to have signed,
+    /// in the SEC1 form of the instance's public key (compressed when it is 33 bytes), and compare
+    /// the two byte for byte. A recovery that throws means the result is invalid. Recovery
     /// cannot tell a retry from a second signing of the same digest, since both recover to the same
     /// key, so to recognize or deduplicate an operation use your application's own request id,
     /// never the signature bytes or the recovered key. <see cref="CapableInMemoryKeyStore"/> uses

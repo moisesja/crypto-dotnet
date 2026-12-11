@@ -75,7 +75,7 @@ public class CapableKeyStoreBoundaryTests
         var replay = await store.GenerateAsync(new KeyGenerateRequest(operationId, "k", KeyType.Ed25519), cts.Token);
 
         replay.Replayed.Should().BeTrue();
-        replay.InstanceId.Should().Be(created.InstanceId);
+        replay.Info.InstanceId.Should().Be(created.Info.InstanceId);
     }
 
     // ------------------------------------------------------------ rule 9: finite bounds

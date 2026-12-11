@@ -165,16 +165,16 @@ public class MutationClockTests
 
         retry.Replayed.Should().BeFalse("the failed call recorded nothing, so the retry is a fresh attempt");
         h.Generator.GenerateCalls.Should().Be(1, "only the retry ran the generator");
-        (await restarted.GetInfoAsync(Alias, retry.InstanceId)).Should().NotBeNull("the retry stored the key");
+        (await restarted.GetInfoAsync(Alias, retry.Info.InstanceId)).Should().NotBeNull("the retry stored the key");
         var receipt = (await restarted.GetMutationOutcomeAsync(KeyMutationKind.Generate, h.OperationId))
             .Should().BeOfType<KeyGeneratedOutcome>().Subject;
-        receipt.InstanceId.Should().Be(retry.InstanceId);
+        receipt.Info.InstanceId.Should().Be(retry.Info.InstanceId);
         receipt.RecordedAt.Should().Be(ScriptedClock.FixedTime, "the retry read the recovered clock");
 
         var replay = await restarted.GenerateAsync(h.GenerateRequest);
 
         replay.Replayed.Should().BeTrue("the retry recorded its outcome");
-        replay.InstanceId.Should().Be(retry.InstanceId);
+        replay.Info.InstanceId.Should().Be(retry.Info.InstanceId);
     }
 
     [Fact]
@@ -193,11 +193,11 @@ public class MutationClockTests
         retry.Replayed.Should().BeFalse("the failed call recorded nothing, so the retry is a fresh attempt");
         h.Material.IsConsumed.Should().BeTrue("the retry accepted the same material object");
         h.Material.ReadCount.Should().Be(1, "only the retry read the material");
-        (await restarted.GetInfoAsync(Alias, retry.InstanceId))!.PublicKey
+        (await restarted.GetInfoAsync(Alias, retry.Info.InstanceId))!.PublicKey
             .Should().Equal(h.Source!.PublicKey, "the stored key is the one the material carried");
         var receipt = (await restarted.GetMutationOutcomeAsync(KeyMutationKind.Import, h.OperationId))
             .Should().BeOfType<KeyImportedOutcome>().Subject;
-        receipt.InstanceId.Should().Be(retry.InstanceId);
+        receipt.Info.InstanceId.Should().Be(retry.Info.InstanceId);
         receipt.RecordedAt.Should().Be(ScriptedClock.FixedTime, "the retry read the recovered clock");
 
         // The retry spent the material, so the caller re-sends the same key; the request is the
@@ -206,7 +206,7 @@ public class MutationClockTests
         var replay = await restarted.ImportAsync(new KeyImportRequest(h.OperationId, Alias, resent));
 
         replay.Replayed.Should().BeTrue("the retry recorded its outcome");
-        replay.InstanceId.Should().Be(retry.InstanceId);
+        replay.Info.InstanceId.Should().Be(retry.Info.InstanceId);
     }
 
     [Fact]

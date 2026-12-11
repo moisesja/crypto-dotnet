@@ -6,6 +6,8 @@ NetCrypto.ICapableKeyStore.CreateSignerAsync(string! alias, NetCrypto.KeyInstanc
 NetCrypto.ICapableKeyStore.GetInfoAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
 NetCrypto.ICapableKeyStore.ListKeysAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<NetCrypto.StoredKeyInfo!>!>!
 NetCrypto.ICapableKeyStore.SignDigestAsync(NetCrypto.KeySignDigestRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.KeyGeneratedOutcome.KeyGeneratedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info) -> void
+NetCrypto.KeyImportedOutcome.KeyImportedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info) -> void
 NetCrypto.KeyInstanceSigner
 NetCrypto.KeyInstanceSigner.KeyInstanceSigner(NetCrypto.ICapableKeyStore! store, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyStoreCapability! capability) -> void
 NetCrypto.KeyInstanceSigner.KeyType.get -> NetCrypto.KeyType
@@ -13,6 +15,7 @@ NetCrypto.KeyInstanceSigner.MultibasePublicKey.get -> string!
 NetCrypto.KeyInstanceSigner.PublicKey.get -> System.ReadOnlyMemory<byte>
 NetCrypto.KeyInstanceSigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.KeyInstanceSigner.SignDigestAsync(System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.KeyMutationResult.KeyMutationResult(NetCrypto.StoredKeyInfo! Info, bool Replayed) -> void
 NetCrypto.KeySignDigestRequest
 NetCrypto.KeySignDigestRequest.Alias.get -> string!
 NetCrypto.KeySignDigestRequest.Alias.init -> void
@@ -53,6 +56,13 @@ NetCrypto.StoredKeyInfo.InstanceId.get -> NetCrypto.KeyInstanceId
 *REMOVED*NetCrypto.InMemoryKeyStore.ListAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
 *REMOVED*NetCrypto.InMemoryKeyStore.SignAsync(string! alias, System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 *REMOVED*NetCrypto.InMemoryKeyStore.SignDigestAsync(string! alias, System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+*REMOVED*NetCrypto.KeyGeneratedOutcome.InstanceId.get -> NetCrypto.KeyInstanceId
+*REMOVED*NetCrypto.KeyGeneratedOutcome.KeyGeneratedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyInstanceId instanceId) -> void
+*REMOVED*NetCrypto.KeyImportedOutcome.InstanceId.get -> NetCrypto.KeyInstanceId
+*REMOVED*NetCrypto.KeyImportedOutcome.KeyImportedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyInstanceId instanceId) -> void
+*REMOVED*NetCrypto.KeyMutationResult.InstanceId.get -> NetCrypto.KeyInstanceId
+*REMOVED*NetCrypto.KeyMutationResult.InstanceId.init -> void
+*REMOVED*NetCrypto.KeyMutationResult.KeyMutationResult(NetCrypto.StoredKeyInfo! Info, NetCrypto.KeyInstanceId InstanceId, bool Replayed) -> void
 *REMOVED*NetCrypto.KeyStoreSigner
 *REMOVED*NetCrypto.KeyStoreSigner.KeyStoreSigner(NetCrypto.IKeyStore! store, string! alias, NetCrypto.KeyType keyType, byte[]! publicKey) -> void
 *REMOVED*NetCrypto.KeyStoreSigner.KeyType.get -> NetCrypto.KeyType

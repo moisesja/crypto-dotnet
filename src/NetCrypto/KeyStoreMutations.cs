@@ -21,8 +21,16 @@ public enum KeyMutationKind
 }
 
 /// <summary>The result of a generate or import: what now exists, and whether this call created it.</summary>
-/// <param name="Info">Public metadata for the key. Never contains private key material.</param>
-/// <param name="InstanceId">The immutable identity of the created key instance.</param>
+/// <remarks>
+/// The created key instance's identity is <c>Info.InstanceId</c>
+/// (<see cref="StoredKeyInfo.InstanceId"/>), the one place the result carries it. Before 2.0.0 the
+/// result also had an <c>InstanceId</c> of its own, which nothing checked against the info's;
+/// issue #118 removed it.
+/// </remarks>
+/// <param name="Info">
+/// Public metadata for the key, including its <see cref="StoredKeyInfo.InstanceId"/>, which must
+/// not be <c>default</c>. Never contains private key material, and never <c>null</c>.
+/// </param>
 /// <param name="Replayed">
 /// <c>true</c> when this call matched an earlier mutation under the same
 /// <see cref="KeyOperationId"/> and returned that original outcome instead of performing a new
@@ -35,19 +43,43 @@ public enum KeyMutationKind
 /// way to ask whether it is still there.
 /// </para>
 /// </param>
-public sealed record KeyMutationResult(StoredKeyInfo Info, KeyInstanceId InstanceId, bool Replayed)
+public sealed record KeyMutationResult(StoredKeyInfo Info, bool Replayed)
 {
-    private readonly StoredKeyInfo _info = Info ?? throw new ArgumentNullException(nameof(Info));
+    private readonly StoredKeyInfo _info = MutationInfo.Require(Info, nameof(Info));
 
     /// <inheritdoc cref="KeyMutationResult" />
     /// <remarks>
-    /// Null-checked on <c>init</c> rather than only in the constructor, because a <c>with</c>
-    /// expression skips a property initializer.
+    /// Checked on <c>init</c> as well as in the constructor, because a <c>with</c> expression skips
+    /// a property initializer: the info must not be <c>null</c>, and its
+    /// <see cref="StoredKeyInfo.InstanceId"/>, the result's only instance id, must not be
+    /// <c>default</c>. (A <see cref="StoredKeyInfo"/> refuses a <c>default</c> id itself, but one
+    /// built by a serializer that ignores <c>required</c> members can still carry one.)
     /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">The value's <see cref="StoredKeyInfo.InstanceId"/> is <c>default</c>.</exception>
     public StoredKeyInfo Info
     {
         get => _info;
-        init => _info = value ?? throw new ArgumentNullException(nameof(Info));
+        init => _info = MutationInfo.Require(value, nameof(Info));
+    }
+}
+
+/// <summary>
+/// The check every mutation result and receipt applies to the <see cref="StoredKeyInfo"/> that
+/// carries its key's instance id.
+/// </summary>
+internal static class MutationInfo
+{
+    /// <summary>
+    /// Returns <paramref name="info"/> when it is not <c>null</c> and its instance id is not
+    /// <c>default</c>; otherwise throws, naming <paramref name="paramName"/>.
+    /// </summary>
+    internal static StoredKeyInfo Require(StoredKeyInfo? info, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(info, paramName);
+        KeyStoreIdentifier.Require(
+            info.InstanceId.Value, paramName, $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.InstanceId)}");
+        return info;
     }
 }
 
@@ -84,6 +116,11 @@ public abstract record KeyMutationOutcome
 {
     private protected KeyMutationOutcome(KeyOperationId operationId, KeyMutationKind kind, DateTimeOffset recordedAt)
     {
+        // A receipt is found by its operation id, so one without an id answers no lookup. A
+        // KeyOperationId validates itself on construction and on init; only default slips past
+        // that, and it is refused here. The property has no setter, so a with expression copies
+        // the checked value and cannot replace it.
+        KeyStoreIdentifier.Require(operationId.Value, nameof(operationId), "operation id");
         OperationId = operationId;
         Kind = kind;
         RecordedAt = recordedAt;
@@ -104,51 +141,61 @@ public abstract record KeyMutationOutcome
 }
 
 /// <summary>Receipt for a completed key generation.</summary>
+/// <remarks>
+/// The created key instance's identity is <c>Info.InstanceId</c>. Before 2.0.0 the receipt also had
+/// an <c>InstanceId</c> of its own; issue #118 removed the duplicate.
+/// </remarks>
 public sealed record KeyGeneratedOutcome : KeyMutationOutcome
 {
     /// <summary>Records a completed key generation.</summary>
     /// <param name="operationId">The idempotency key the generation was recorded under.</param>
     /// <param name="recordedAt">The store's own clock reading for the generation.</param>
-    /// <param name="info">Public metadata for the created key.</param>
-    /// <param name="instanceId">The immutable identity of the created key instance.</param>
+    /// <param name="info">Public metadata for the created key, including its instance id.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
-    public KeyGeneratedOutcome(
-        KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info, KeyInstanceId instanceId)
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationId"/> is <c>default</c>, or <paramref name="info"/>'s instance id is
+    /// <c>default</c>.
+    /// </exception>
+    public KeyGeneratedOutcome(KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info)
         : base(operationId, KeyMutationKind.Generate, recordedAt)
     {
-        Info = info ?? throw new ArgumentNullException(nameof(info));
-        InstanceId = instanceId;
+        Info = MutationInfo.Require(info, nameof(info));
     }
 
-    /// <summary>Public metadata for the created key. Never contains private key material.</summary>
+    /// <summary>
+    /// Public metadata for the created key, including its <see cref="StoredKeyInfo.InstanceId"/>.
+    /// Never contains private key material.
+    /// </summary>
     public StoredKeyInfo Info { get; }
-
-    /// <summary>The immutable identity of the created key instance.</summary>
-    public KeyInstanceId InstanceId { get; }
 }
 
 /// <summary>Receipt for a completed key import.</summary>
+/// <remarks>
+/// The imported key instance's identity is <c>Info.InstanceId</c>. Before 2.0.0 the receipt also had
+/// an <c>InstanceId</c> of its own; issue #118 removed the duplicate.
+/// </remarks>
 public sealed record KeyImportedOutcome : KeyMutationOutcome
 {
     /// <summary>Records a completed key import.</summary>
     /// <param name="operationId">The idempotency key the import was recorded under.</param>
     /// <param name="recordedAt">The store's own clock reading for the import.</param>
-    /// <param name="info">Public metadata for the imported key.</param>
-    /// <param name="instanceId">The immutable identity of the imported key instance.</param>
+    /// <param name="info">Public metadata for the imported key, including its instance id.</param>
     /// <exception cref="ArgumentNullException"><paramref name="info"/> is <c>null</c>.</exception>
-    public KeyImportedOutcome(
-        KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info, KeyInstanceId instanceId)
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationId"/> is <c>default</c>, or <paramref name="info"/>'s instance id is
+    /// <c>default</c>.
+    /// </exception>
+    public KeyImportedOutcome(KeyOperationId operationId, DateTimeOffset recordedAt, StoredKeyInfo info)
         : base(operationId, KeyMutationKind.Import, recordedAt)
     {
-        Info = info ?? throw new ArgumentNullException(nameof(info));
-        InstanceId = instanceId;
+        Info = MutationInfo.Require(info, nameof(info));
     }
 
-    /// <summary>Public metadata for the imported key. Never contains private key material.</summary>
+    /// <summary>
+    /// Public metadata for the imported key, including its <see cref="StoredKeyInfo.InstanceId"/>.
+    /// Never contains private key material.
+    /// </summary>
     public StoredKeyInfo Info { get; }
-
-    /// <summary>The immutable identity of the imported key instance.</summary>
-    public KeyInstanceId InstanceId { get; }
 }
 
 /// <summary>Receipt for a completed delete.</summary>
@@ -159,10 +206,16 @@ public sealed record KeyDeletionOutcome : KeyMutationOutcome
     /// <param name="recordedAt">The store's own clock reading for the delete.</param>
     /// <param name="instanceId">The key instance the delete addressed.</param>
     /// <param name="deleted">Whether a key was actually destroyed.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationId"/> or <paramref name="instanceId"/> is <c>default</c>.
+    /// </exception>
     public KeyDeletionOutcome(
         KeyOperationId operationId, DateTimeOffset recordedAt, KeyInstanceId instanceId, bool deleted)
         : base(operationId, KeyMutationKind.Delete, recordedAt)
     {
+        // The only id a delete receipt carries (it has no StoredKeyInfo). A KeyInstanceId validates
+        // itself; only default slips past that. No setter, so a with expression cannot replace it.
+        KeyStoreIdentifier.Require(instanceId.Value, nameof(instanceId), "key instance id");
         InstanceId = instanceId;
         Deleted = deleted;
     }

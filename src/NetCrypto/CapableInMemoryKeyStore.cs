@@ -268,7 +268,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             {
                 RequireSameRequest(recorded, fingerprint, KeyMutationKind.Generate, request.OperationId);
                 var previous = (KeyGeneratedOutcome)recorded.Outcome;
-                return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
+                return Task.FromResult(new KeyMutationResult(previous.Info, Replayed: true));
             }
 
             // Nothing has happened yet. An already-cancelled call stops here, before the clock is
@@ -300,13 +300,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
                 var instanceId = NewInstanceId();
                 var info = NewInfo(request.Alias, request.KeyType, publicKey, instanceId);
-                var outcome = new KeyGeneratedOutcome(request.OperationId, recordedAt, info, instanceId);
+                var outcome = new KeyGeneratedOutcome(request.OperationId, recordedAt, info);
 
                 _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
                 stored = true;
                 _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
 
-                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+                return Task.FromResult(new KeyMutationResult(info, Replayed: false));
             }
             finally
             {
@@ -354,7 +354,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 // the material of a replayed import.
                 material.Discard();
                 var previous = (KeyImportedOutcome)recorded.Outcome;
-                return Task.FromResult(new KeyMutationResult(previous.Info, previous.InstanceId, Replayed: true));
+                return Task.FromResult(new KeyMutationResult(previous.Info, Replayed: true));
             }
 
             ct.ThrowIfCancellationRequested();
@@ -385,13 +385,13 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
                 var instanceId = NewInstanceId();
                 var info = NewInfo(request.Alias, keyPair, instanceId);
-                var outcome = new KeyImportedOutcome(request.OperationId, recordedAt, info, instanceId);
+                var outcome = new KeyImportedOutcome(request.OperationId, recordedAt, info);
 
                 _backend.Keys[KeyKey(request.Alias)] = new InMemoryKeyStoreBackend.StoredEntry(keyPair, info, instanceId);
                 stored = true;
                 _backend.Ledger[ledgerKey] = new InMemoryKeyStoreBackend.LedgerEntry(fingerprint, outcome, Deleted: false);
 
-                return Task.FromResult(new KeyMutationResult(info, instanceId, Replayed: false));
+                return Task.FromResult(new KeyMutationResult(info, Replayed: false));
             }
             finally
             {

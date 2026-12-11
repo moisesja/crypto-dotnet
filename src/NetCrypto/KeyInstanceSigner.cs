@@ -31,6 +31,18 @@ namespace NetCrypto;
 /// <see cref="CryptographicException"/>.
 /// </para>
 /// <para>
+/// <b>Which exception a refused signature reaches the caller as.</b> Two checks can refuse a
+/// signature, and the caller sees a different type for each. A store that checks its own output,
+/// as FR-7b rule 11 requires and <see cref="CapableInMemoryKeyStore"/> does, refuses a result its
+/// producer made with <see cref="KeyStoreException"/> and <see cref="KeyStoreError.Unavailable"/>;
+/// that passes through this signer unchanged. For a recoverable signature
+/// <see cref="CapableInMemoryKeyStore"/>'s exception carries the
+/// <see cref="CryptographicException"/> from its check as the inner exception; for an ordinary
+/// signature that simply does not verify it carries none. A result the store returned and this
+/// signer's own check refuses is a <see cref="CryptographicException"/>. A caller that wants to
+/// treat every refused signature alike catches both.
+/// </para>
+/// <para>
 /// Because it verifies, it accepts only the <see cref="KeyStoreOperation.Sign"/> identifiers in
 /// <see cref="KeyStoreAlgorithms"/>, each for its own key type. A store with identifiers of its
 /// own supplies its own <see cref="ISigner"/> for them. On the ordinary path a valid high-S
@@ -268,9 +280,11 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// disposed or whose backend is disposed.
     /// </exception>
     /// <exception cref="CryptographicException">
-    /// The store returned a <c>null</c> task; a <c>null</c> or empty signature; one of a length the
-    /// algorithm does not allow; one the verifier cannot process; or one that does not verify under
-    /// this signer's public key.
+    /// This signer's own check refused what the store returned: a <c>null</c> task; a <c>null</c>
+    /// or empty signature; one of a length the algorithm does not allow; one the verifier cannot
+    /// process; or one that does not verify under this signer's public key. A signature the store
+    /// itself refuses reaches the caller as the store's <see cref="KeyStoreException"/> instead
+    /// (see the class remarks).
     /// </exception>
     public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
     {
@@ -319,8 +333,12 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// disposed or whose backend is disposed.
     /// </exception>
     /// <exception cref="CryptographicException">
-    /// The store returned a <c>null</c> task, or a signature that is malformed, not low-S, or does
-    /// not recover to this signer's public key.
+    /// This signer's own check refused what the store returned: a <c>null</c> task, or a signature
+    /// that is malformed, not low-S, or does not recover to this signer's public key. A signature
+    /// the store itself refuses reaches the caller as the store's <see cref="KeyStoreException"/>
+    /// with <see cref="KeyStoreError.Unavailable"/> instead; from
+    /// <see cref="CapableInMemoryKeyStore"/> its inner exception is the
+    /// <see cref="CryptographicException"/> from the store's check.
     /// </exception>
     public Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
     {

@@ -36,8 +36,8 @@ public class RecoverableDigestRequestTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
-        var first = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, Digest));
-        var second = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, Digest));
+        var first = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, Digest));
+        var second = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, Digest));
 
         first.Signature64.Should().HaveCount(64);
         first.RecoveryId.Should().BeInRange(0, 3);
@@ -69,7 +69,7 @@ public class RecoverableDigestRequestTests
             TransferableKeyMaterial.FromRawKey(KeyType.Secp256k1, keyPair.PublicKey, privateKey)));
 
         var signature = await store.SignDigestAsync(
-            new KeySignDigestRequest("eip155", imported.InstanceId, signingHash));
+            new KeySignDigestRequest("eip155", imported.Info.InstanceId, signingHash));
 
         signature.Signature64.AsSpan(0, 32).ToArray().Should().Equal(expectedR);
         signature.Signature64.AsSpan(32, 32).ToArray().Should().Equal(expectedS);
@@ -85,7 +85,7 @@ public class RecoverableDigestRequestTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
         var zero = new byte[32];
 
-        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, zero));
+        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, zero));
 
         Secp256k1Recoverable.RecoverPublicKey(zero, signature.Signature64, signature.RecoveryId, compressed: true)
             .Should().Equal(created.Info.PublicKey);
@@ -99,7 +99,7 @@ public class RecoverableDigestRequestTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
         var callerDigest = (byte[])Digest.Clone();
 
-        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, callerDigest));
+        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, callerDigest));
         Array.Clear(callerDigest);
 
         Secp256k1Recoverable.RecoverPublicKey(Digest, signature.Signature64, signature.RecoveryId, compressed: true)
@@ -182,15 +182,15 @@ public class RecoverableDigestRequestTests
         using var store = CapableStoreTestSupport.NewStore();
         var stale = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
-        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "evm", stale.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "evm", stale.Info.InstanceId));
         var current = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
-        var act = () => store.SignDigestAsync(new KeySignDigestRequest("evm", stale.InstanceId, Digest));
+        var act = () => store.SignDigestAsync(new KeySignDigestRequest("evm", stale.Info.InstanceId, Digest));
 
         await act.Should().ThrowExactlyAsync<KeyNotFoundException>(
             "a stale instance must fail rather than sign under the key that now answers to the alias");
-        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", current.InstanceId, Digest));
+        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", current.Info.InstanceId, Digest));
         Secp256k1Recoverable.RecoverPublicKey(Digest, signature.Signature64, signature.RecoveryId, compressed: true)
             .Should().Equal(current.Info.PublicKey);
     }
@@ -392,7 +392,7 @@ public class RecoverableDigestRequestTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
-        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, Digest), cts.Token);
+        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, Digest), cts.Token);
 
         Secp256k1Recoverable.RecoverPublicKey(Digest, signature.Signature64, signature.RecoveryId, compressed: true)
             .Should().Equal(created.Info.PublicKey, "the producer takes no token; once invoked, cancellation does not stop it");
@@ -488,7 +488,7 @@ public class RecoverableDigestRequestTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "evm", KeyType.Secp256k1));
 
-        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.InstanceId, Digest));
+        var signature = await store.SignDigestAsync(new KeySignDigestRequest("evm", created.Info.InstanceId, Digest));
         var returned = (byte[])signature.Signature64.Clone();
         Array.Fill(retained!, (byte)0xAB);
 

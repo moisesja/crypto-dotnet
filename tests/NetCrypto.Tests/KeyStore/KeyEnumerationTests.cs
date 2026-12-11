@@ -34,7 +34,7 @@ public class KeyEnumerationTests
         var listed = await store.ListKeysAsync();
 
         listed.Select(info => info.Alias).Should().Equal("a-generated", "b-imported", "c-generated", "d-imported");
-        listed.Select(info => info.InstanceId).Should().Equal(mutations.Select(mutation => mutation.InstanceId),
+        listed.Select(info => info.InstanceId).Should().Equal(mutations.Select(mutation => mutation.Info.InstanceId),
             "each listed key carries the instance id its generate or import returned");
         listed.Should().Equal(mutations.Select(mutation => mutation.Info),
             "each listed info is the info its mutation returned");

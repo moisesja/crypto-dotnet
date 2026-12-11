@@ -16,10 +16,10 @@ public class KeyInstanceIdentityTests
         using var store = CapableStoreTestSupport.NewStore();
 
         var first = await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
-        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", first.InstanceId));
+        await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", first.Info.InstanceId));
         var second = await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
 
-        second.InstanceId.Should().NotBe(first.InstanceId);
+        second.Info.InstanceId.Should().NotBe(first.Info.InstanceId);
         second.Info.PublicKey.Should().NotEqual(first.Info.PublicKey, "a re-created alias holds a genuinely different key");
     }
 
@@ -28,7 +28,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
@@ -40,7 +40,7 @@ public class KeyInstanceIdentityTests
         // The alias still works for whoever holds the current instance — the guard rejects the
         // stale reference, it does not brick the alias.
         var signature = await store.SignAsync(
-            new KeySignRequest("k", current.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
+            new KeySignRequest("k", current.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
         signature.Should().HaveCount(64);
     }
 
@@ -49,7 +49,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.X25519));
@@ -66,14 +66,14 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
         (await store.GetInfoAsync("k", stale)).Should().BeNull();
-        (await store.GetInfoAsync("k", current.InstanceId)).Should().NotBeNull();
+        (await store.GetInfoAsync("k", current.Info.InstanceId)).Should().NotBeNull();
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public class KeyInstanceIdentityTests
     {
         using var store = CapableStoreTestSupport.NewStore();
         var stale = (await store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).InstanceId;
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519))).Info.InstanceId;
 
         await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
         var current = await store.GenerateAsync(
@@ -90,7 +90,7 @@ public class KeyInstanceIdentityTests
         var result = await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", stale));
 
         result.Deleted.Should().BeFalse("a stale reference must never destroy the key that replaced it");
-        (await store.GetInfoAsync("k", current.InstanceId)).Should().NotBeNull();
+        (await store.GetInfoAsync("k", current.Info.InstanceId)).Should().NotBeNull();
     }
 
     [Fact]
@@ -104,9 +104,9 @@ public class KeyInstanceIdentityTests
         {
             var created = await store.GenerateAsync(
                 new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", KeyType.Ed25519));
-            seen.Add(created.InstanceId).Should().BeTrue($"instance id {created.InstanceId.Value} was minted twice");
+            seen.Add(created.Info.InstanceId).Should().BeTrue($"instance id {created.Info.InstanceId.Value} was minted twice");
 
-            await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", created.InstanceId));
+            await store.DeleteAsync(new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "reused-alias", created.Info.InstanceId));
         }
 
         seen.Should().HaveCount(200);
@@ -120,9 +120,9 @@ public class KeyInstanceIdentityTests
         var created = await store.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
-        created.Info.InstanceId.Should().Be(created.InstanceId);
-        (await store.GetInfoAsync("k", created.InstanceId))!.InstanceId.Should().Be(created.InstanceId);
-        (await store.GetInfoAsync("k"))!.InstanceId.Should().Be(created.InstanceId);
+        created.Info.InstanceId.Should().Be(created.Info.InstanceId);
+        (await store.GetInfoAsync("k", created.Info.InstanceId))!.InstanceId.Should().Be(created.Info.InstanceId);
+        (await store.GetInfoAsync("k"))!.InstanceId.Should().Be(created.Info.InstanceId);
     }
 
     [Fact]

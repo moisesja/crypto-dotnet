@@ -20,7 +20,7 @@ public class NamespaceIsolationTests
         var created = await tenantA.GenerateAsync(
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "shared-name", KeyType.Ed25519));
 
-        (await tenantB.GetInfoAsync("shared-name", created.InstanceId)).Should().BeNull();
+        (await tenantB.GetInfoAsync("shared-name", created.Info.InstanceId)).Should().BeNull();
         (await tenantB.GetInfoAsync("shared-name")).Should().BeNull();
         (await tenantB.ListKeysAsync()).Should().BeEmpty();
         (await tenantA.ListKeysAsync()).Should().ContainSingle().Which.Should().Be(created.Info);
@@ -36,7 +36,7 @@ public class NamespaceIsolationTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.P256));
 
         var act = () => tenantB.SignAsync(
-            new KeySignRequest("k", created.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
+            new KeySignRequest("k", created.Info.InstanceId, KeyStoreAlgorithms.Es256P1363, "x"u8.ToArray()));
         await act.Should().ThrowAsync<KeyNotFoundException>();
     }
 
@@ -51,7 +51,7 @@ public class NamespaceIsolationTests
         using var peer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.X25519);
 
         var act = () => tenantB.DeriveSharedSecretAsync(
-            new KeyAgreementRequest("k", created.InstanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
+            new KeyAgreementRequest("k", created.Info.InstanceId, KeyStoreAlgorithms.EcdhX25519, peer.PublicKey));
         await act.Should().ThrowAsync<KeyNotFoundException>();
     }
 
@@ -67,12 +67,12 @@ public class NamespaceIsolationTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Secp256k1));
 
         (await tenantB.ListKeysAsync()).Should().BeEmpty();
-        (await tenantA.ListKeysAsync()).Should().ContainSingle().Which.InstanceId.Should().Be(created.InstanceId);
+        (await tenantA.ListKeysAsync()).Should().ContainSingle().Which.InstanceId.Should().Be(created.Info.InstanceId);
 
-        var digest = () => tenantB.SignDigestAsync(new KeySignDigestRequest("k", created.InstanceId, new byte[32]));
+        var digest = () => tenantB.SignDigestAsync(new KeySignDigestRequest("k", created.Info.InstanceId, new byte[32]));
         await digest.Should().ThrowExactlyAsync<KeyNotFoundException>();
 
-        var signer = () => tenantB.CreateSignerAsync("k", created.InstanceId, KeyStoreAlgorithms.Es256K);
+        var signer = () => tenantB.CreateSignerAsync("k", created.Info.InstanceId, KeyStoreAlgorithms.Es256K);
         await signer.Should().ThrowExactlyAsync<KeyNotFoundException>();
     }
 
@@ -86,10 +86,10 @@ public class NamespaceIsolationTests
             new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
         var result = await tenantB.DeleteAsync(
-            new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", created.InstanceId));
+            new KeyDeleteRequest(CapableStoreTestSupport.NewOperationId(), "k", created.Info.InstanceId));
         result.Deleted.Should().BeFalse();
 
-        (await tenantA.GetInfoAsync("k", created.InstanceId)).Should().NotBeNull("the key survived the attempt");
+        (await tenantA.GetInfoAsync("k", created.Info.InstanceId)).Should().NotBeNull("the key survived the attempt");
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public class NamespaceIsolationTests
         var a = await tenantA.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
         var b = await tenantB.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
 
-        b.InstanceId.Should().NotBe(a.InstanceId);
+        b.Info.InstanceId.Should().NotBe(a.Info.InstanceId);
         b.Info.PublicKey.Should().NotEqual(a.Info.PublicKey);
     }
 
@@ -117,11 +117,11 @@ public class NamespaceIsolationTests
 
         a.Replayed.Should().BeFalse();
         b.Replayed.Should().BeFalse("mutation identity includes the namespace");
-        b.InstanceId.Should().NotBe(a.InstanceId);
+        b.Info.InstanceId.Should().NotBe(a.Info.InstanceId);
 
         (await tenantB.GetMutationOutcomeAsync(KeyMutationKind.Generate, operationId))
             .Should().BeOfType<KeyGeneratedOutcome>()
-            .Which.InstanceId.Should().Be(b.InstanceId, "each namespace reads its own receipt");
+            .Which.Info.InstanceId.Should().Be(b.Info.InstanceId, "each namespace reads its own receipt");
     }
 
     [Fact]
@@ -133,7 +133,7 @@ public class NamespaceIsolationTests
         var b = await tenantB.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", KeyType.Ed25519));
         tenantA.Dispose();
 
-        (await tenantB.GetInfoAsync("k", b.InstanceId)).Should().NotBeNull(
+        (await tenantB.GetInfoAsync("k", b.Info.InstanceId)).Should().NotBeNull(
             "a store handed a shared backend must not dispose state it does not own");
     }
 

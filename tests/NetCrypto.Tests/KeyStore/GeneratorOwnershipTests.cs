@@ -362,7 +362,7 @@ public class GeneratorOwnershipTests
         copies.Copies.Should().ContainSingle();
         backend.Keys[("ns", "k")].KeyPair.Should().BeSameAs(copies.Copies[0], "the import stored its copy");
         var signature = await store.SignAsync(
-            new KeySignRequest("k", result!.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
+            new KeySignRequest("k", result!.Info.InstanceId, KeyStoreAlgorithms.Ed25519, Payload));
         CapableStoreTestSupport.CryptoProvider.Verify(KeyType.Ed25519, source.PublicKey, Payload, signature)
             .Should().BeTrue("the stored copy is the imported key");
     }
