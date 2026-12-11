@@ -145,6 +145,29 @@ public class KeyInstanceSignerAcceptanceTests
         signer.MultibasePublicKey.Should().Be(multibase);
     }
 
+    // Issue #118: StoredKeyInfo refuses a default instance id on init, but an info built without
+    // running its initializer still carries one: a serializer that ignores `required` (Newtonsoft
+    // does), Activator.CreateInstance, or reflection. The signer is bound to an instance, so it
+    // re-checks the id it was given and refuses the info before it exists.
+    [Fact]
+    public void AnInfoThatBypassedItsInitCheck_WithADefaultInstanceId_IsRefusedByTheSigner()
+    {
+        using var keyPair = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Secp256k1);
+        var info = InfoFor(keyPair, "evm") with { };
+        typeof(StoredKeyInfo)
+            .GetField("_instanceId", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(info, default(KeyInstanceId));
+        info.InstanceId.Value.Should().BeNull("precondition: the info carries a default id");
+        var store = new RecordingCapableStore(keyPair);
+
+        var act = () => new KeyInstanceSigner(store, info, SignCapability(KeyType.Secp256k1, KeyStoreAlgorithms.Es256K));
+
+        act.Should().ThrowExactly<ArgumentException>()
+            .WithParameterName("info")
+            .WithMessage("*InstanceId*");
+        store.Calls.Should().BeEmpty("the constructor refuses the info without calling the store");
+    }
+
     /// <summary>
     /// A hand-written <see cref="ICapableKeyStore"/> standing in for an HSM- or KMS-backed store:
     /// it holds a real <see cref="KeyPair"/> and reads the private key only inside its two signing

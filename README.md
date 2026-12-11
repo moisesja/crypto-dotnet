@@ -119,7 +119,7 @@ id every other request names. The other three came with issue #117 and replace a
   instance gets `KeyNotFoundException` from you), and checks every signature you return against
   its own snapshot of the public key.
 - `ListKeysAsync()` lists every key in the namespace with its alias, key type, public key and a
-  non-null `KeyInstanceId`. It is how a caller learns the instance an alias holds.
+  `KeyInstanceId` (never `default`). It is how a caller learns the instance an alias holds.
 
 `CapableInMemoryKeyStore` is the reference implementation and the contract oracle;
 `samples/NetCrypto.Samples.CapableKeyStore` is the worked example.

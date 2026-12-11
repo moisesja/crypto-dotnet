@@ -36,12 +36,20 @@ public sealed record StoredKeyInfo
     /// minted when it generated or imported the key.
     /// </summary>
     /// <remarks>
-    /// Required, and never <c>default</c>: every key an <see cref="ICapableKeyStore"/> holds has
-    /// an instance, and every request that uses the key names it, so a caller holding this info
-    /// can detect later alias rebinding instead of silently signing under a different key. The
-    /// <c>init</c> accessor refuses a <c>default</c> id, so neither an object initializer nor a
-    /// <c>with</c> expression can install one. (Nullable before 2.0.0, when the alias-only
-    /// <c>IKeyStore</c> members produced infos without an instance; issue #118.)
+    /// <para>
+    /// Required: every key an <see cref="ICapableKeyStore"/> holds has an instance, and every
+    /// request that uses the key names it, so a caller holding this info can detect later alias
+    /// rebinding instead of silently signing under a different key. The <c>init</c> accessor
+    /// refuses a <c>default</c> id, so neither an object initializer nor a <c>with</c> expression
+    /// can install one. (Nullable before 2.0.0, when the alias-only <c>IKeyStore</c> members
+    /// produced infos without an instance; issue #118.)
+    /// </para>
+    /// <para>
+    /// An info created without running its initializer can still carry a <c>default</c> id: one
+    /// built by reflection or <c>Activator.CreateInstance</c>, or by a serializer that ignores
+    /// <c>required</c> members. Code that accepts an info from outside, as
+    /// <see cref="KeyInstanceSigner"/>'s constructor does, checks the id itself.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">The id is <c>default</c> (its <see cref="KeyInstanceId.Value"/> is <c>null</c>).</exception>
     public required KeyInstanceId InstanceId

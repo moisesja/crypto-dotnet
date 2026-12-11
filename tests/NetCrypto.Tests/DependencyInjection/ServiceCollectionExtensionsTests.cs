@@ -241,7 +241,7 @@ public class ServiceCollectionExtensionsTests
     {
         var act = () => ServiceCollectionExtensions.AddNetCrypto(null!);
 
-        act.Should().Throw<ArgumentNullException>();
+        act.Should().Throw<ArgumentNullException>().WithParameterName("services");
     }
 
     [Fact]

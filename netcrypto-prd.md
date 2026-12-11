@@ -1215,7 +1215,9 @@ that may never leave its store.
   any crypto operation, at every entry point. Digest content is opaque — no semantic validation
   (an all-zero digest is a valid ECDSA input). On the signers (`KeyPairSigner`,
   `KeyInstanceSigner`) the parameter is `digest32` and a non-secp256k1 key is
-  `NotSupportedException` naming the key type; a disposed signer is `ObjectDisposedException`. On
+  `NotSupportedException` naming the key type; a disposed `KeyPairSigner` is
+  `ObjectDisposedException`, and `KeyInstanceSigner`, which holds nothing to dispose, passes on the
+  `ObjectDisposedException` of a disposed store. On
   the store, `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)` follows the request family
   (issue #117): a digest that is not 32 bytes is an `ArgumentException` naming `request`, a key that
   is not secp256k1 is `KeyStoreException(Unsupported)` (FR-7b rule 1), an unknown alias or stale

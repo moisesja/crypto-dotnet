@@ -94,6 +94,60 @@ public class AliasLookupTests
         (await store.GetInfoAsync(alias, oldId)).Should().BeNull();
     }
 
+    // Keyed by case name: xUnit serializes theory data, and a lone surrogate does not survive the
+    // round trip (it comes back as U+FFFD, a valid alias), so the theory passes only the name.
+    private static readonly Dictionary<string, string> IllFormedAliasByCase = new()
+    {
+        // Unpaired surrogates: Encoding.UTF8 would encode each of these to U+FFFD's bytes, so a
+        // lookup that accepted them could answer for a different alias (FR-7b rule 12).
+        ["lone high surrogate"] = "\uD800",
+        ["lone low surrogate"] = "\uDC00",
+        ["reversed pair"] = "\uDC00\uD800",
+        ["high surrogate before a letter"] = "a\uD800b",
+        ["trailing high surrogate"] = "wallet-\uD83D",
+        // One byte over the advertised 512-byte bound, in 1-, 3- and 4-byte UTF-8 sequences.
+        ["513 ASCII bytes"] = new string('a', 513),
+        ["171 three-byte chars (513 bytes)"] = new string('€', 171),
+        ["128 four-byte chars and one ASCII byte (513 bytes)"] = string.Concat(Enumerable.Repeat("😀", 128)) + "a",
+        // DEL and a C1 control.
+        ["DEL"] = "a\u007Fb",
+        ["C1 control"] = "a\u0085b",
+    };
+
+    public static TheoryData<string> IllFormedAliasCases => new(IllFormedAliasByCase.Keys);
+
+    [Theory]
+    [MemberData(nameof(IllFormedAliasCases))]
+    public async Task AnIllFormedOrOverLongAlias_IsAParameterFault_NamingTheAlias(string @case)
+    {
+        var alias = IllFormedAliasByCase[@case];
+        ICapableKeyStore store = CapableStoreTestSupport.NewStore();
+
+        await FluentActions.Awaiting(() => store.GetInfoAsync(alias))
+            .Should().ThrowExactlyAsync<ArgumentException>(@case)
+            .WithParameterName("alias");
+        ((IDisposable)store).Dispose();
+    }
+
+    public static TheoryData<string, string> AliasesAtTheBound => new()
+    {
+        { "512 ASCII bytes", new string('a', 512) },
+        { "170 three-byte chars and two ASCII bytes (512 bytes)", new string('€', 170) + "ab" },
+        { "128 four-byte chars (512 bytes)", string.Concat(Enumerable.Repeat("😀", 128)) },
+    };
+
+    [Theory]
+    [MemberData(nameof(AliasesAtTheBound))]
+    public async Task AnAliasOfExactly512Utf8Bytes_IsLookedUp(string @case, string alias)
+    {
+        System.Text.Encoding.UTF8.GetByteCount(alias).Should().Be(512, "precondition: {0}", @case);
+        using var store = CapableStoreTestSupport.NewStore();
+
+        (await store.GetInfoAsync(alias)).Should().BeNull("nothing is stored under it yet");
+        var (_, instanceId) = await store.SeedAsync(alias, KeyType.Ed25519);
+        (await store.GetInfoAsync(alias))!.InstanceId.Should().Be(instanceId);
+    }
+
     [Fact]
     public async Task ThroughTheInterface_ABareDefaultLiteral_BindsToTheAliasOnlyLookup()
     {

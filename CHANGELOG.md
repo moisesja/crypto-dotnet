@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before copying it or calling the store. (#117)
 - **`ICapableKeyStore.ListKeysAsync()`**, the request-based replacement for the alias-only
   `IKeyStore.ListAsync`, which this release removes: every key in the namespace with its alias, key type, public key and a
-  non-null `KeyInstanceId`. It is how a caller discovers the instance an alias holds.
+  `KeyInstanceId` (never `default`). It is how a caller discovers the instance an alias holds.
   `CapableInMemoryKeyStore` orders the keys by alias, ordinal. (#117)
 
 ### Changed
@@ -61,11 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Removed | Replacement |
   |---|---|
-  | `new InMemoryKeyStore(generator, provider)` | `new CapableInMemoryKeyStore(generator, provider)` (optionally with an `IBbsCryptoProvider`) |
+  | `new InMemoryKeyStore(generator, provider)` | `new CapableInMemoryKeyStore(generator, provider)` (optionally with an `IBbsCryptoProvider`). It accepts fewer aliases: besides null and empty, it refuses control characters, unpaired surrogates and more than 512 UTF-8 bytes, as `ArgumentException` naming `alias` or, inside a request, `request`. |
   | `IKeyStore` (implementing it) | `ICapableKeyStore`: the contract in the README's "Implementing a capable key store" |
   | `GenerateAsync(alias, keyType)` → `StoredKeyInfo` | `GenerateAsync(new KeyGenerateRequest(opId, alias, keyType))` → `KeyMutationResult` (`.Info`, `.InstanceId`, `.Replayed`) |
-  | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. The store now checks that the public key belongs to the private key. |
-  | `GetInfoAsync(alias)` | unchanged, now on `ICapableKeyStore`; `GetInfoAsync(alias, id)` also confirms the alias still holds `id` |
+  | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. `FromKeyPair` refuses a pair whose public key is not the canonical encoding for its type (for the EC types, compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed one), and the store refuses one whose public key does not belong to its private key. The removed member stored either as given. |
+  | `GetInfoAsync(alias)` | same signature, now on `ICapableKeyStore` (with `InMemoryKeyStore`'s callers getting the alias rules above); `GetInfoAsync(alias, id)` also confirms the alias still holds `id` |
   | `SignAsync(alias, data)` | `SignAsync(new KeySignRequest(alias, id, algorithm, data))`, where the algorithm that gives the removed member's encoding is `KeyStoreAlgorithms.Ed25519` (`ed25519`) for Ed25519, `Es256Der` (`es256-der`) for P-256, `Es384Der` (`es384-der`) for P-384, `Es512Der` (`es512-der`) for P-521, `Es256K` (`es256k`) for secp256k1, `Bls12381G1Basic` / `Bls12381G2Basic` (`bls12381g1-basic` / `bls12381g2-basic`) for BLS12-381 G1 / G2. The `-p1363` ids give JOSE's fixed-width ECDSA instead. |
   | `CreateSignerAsync(alias)` → `KeyStoreSigner` | `CreateSignerAsync(alias, id, algorithm)` → `KeyInstanceSigner`, with the algorithm as for `SignAsync`; a secp256k1 signer is still an `IRecoverableDigestSigner` |
   | `new KeyStoreSigner(store, alias, keyType, publicKey)` | `CreateSignerAsync(alias, id, algorithm)`, or, inside a third-party store, `new KeyInstanceSigner(store, info, capability)` with the `Sign` capability it advertises |
