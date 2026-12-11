@@ -1256,12 +1256,15 @@ that may never leave its store.
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   All three implementations check the recovery before returning: `KeyStoreSigner` and
   `KeyInstanceSigner` against their snapshot of the public key, and `KeyPairSigner` (PR #125
-  re-review) against its `KeyPair`'s public half, in the form the pair holds it, so a pair
-  assembled from mismatched halves gets `CryptographicException` instead of a signature for
-  another key. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
-  check. To validate a result, a caller recovers the public key over the digest it asked to have
-  signed and compares it with the key it expects, after checking the shape (64 bytes, recovery
-  id 0–3) and `S ≤ n/2`, since recovery alone also accepts the high-S twin. Recovery cannot tell a retry from a second
+  re-review) against its `KeyPair`'s public half byte for byte, read in place without a copy
+  (compressed SEC1 at 33 bytes, uncompressed at 65; any other length is refused before signing),
+  so a pair assembled from mismatched halves, or holding the right key in another encoding, gets
+  `CryptographicException` instead of a signature that does not recover to `PublicKey`. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
+  check. To validate a result, a caller checks the shape (64 bytes, recovery id 0–3) and
+  `S ≤ n/2`, since recovery alone also accepts the high-S twin, then recovers the public key over
+  the digest it asked to have signed, in the SEC1 form of the key it expects (compressed when that
+  key is 33 bytes), and compares the two byte for byte; a recovery that throws means the result is
+  invalid. Recovery cannot tell a retry from a second
   signing of the same digest, since both recover to the same key, so a caller that needs to
   recognize or deduplicate an operation uses its own application request id. Determinism is a property
   of the in-repo implementations: `KeyPairSigner` signs through FR-12's
@@ -1333,9 +1336,14 @@ that may never leave its store.
 - [ ] Through `IRecoverableDigestSigner`, a `KeyPairSigner` over a `KeyPair` whose public half
   belongs to another key throws `CryptographicException` instead of returning a signature; one
   over a consistent pair, compressed or uncompressed public half, returns a signature that
-  recovers to `PublicKey` in that form (PR #125 re-review).
-  So does one whose public half is the negated point (either form) or the right key in another
-  encoding (hybrid `0x06`/`0x07`, raw `x‖y`, a trailing byte). A cancelled token still stops the
+  recovers to `PublicKey` in that form (PR #125 re-review). A `KeyPairSigner` whose public half
+  is the negated point (either form), or the right key in another encoding (hybrid
+  `0x06`/`0x07`, raw `x‖y`, a trailing byte), also throws `CryptographicException` and returns
+  no signature; a public half that is neither 33 nor 65 bytes is refused before signing, so with
+  a zero private scalar the caller gets that `CryptographicException`, not the scalar's
+  `ArgumentException`, and a 16 MiB public half costs no copy of it (under 64 KiB allocated per
+  call). An invalid private scalar (zero, `n`, `n + 1`, all `0xFF`, 31, 33 or 0 bytes) with a
+  valid public half is `ArgumentException` naming `privateKey`. A cancelled token still stops the
   call before signing with mismatched halves, and a digest the caller rewrites during the call is
   signed and checked as one snapshot.
 - [ ] External known-good vector: the EIP-155 example (private key `0x4646…46`, published

@@ -281,8 +281,9 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// give a different valid signature, because a store backed by an HSM or KMS may choose a
     /// random nonce on every call. To validate a result, check that the signature is 64 bytes, its
     /// recovery id is 0–3 and its <c>S</c> is at most <c>n/2</c> (recovery alone also accepts the
-    /// high-S twin), then recover the public key from it over the digest you asked to have signed
-    /// and compare that with the instance's public key. Recovery
+    /// high-S twin), then recover the public key from it over the digest you asked to have signed,
+    /// in the SEC1 form of the instance's public key (compressed when it is 33 bytes), and compare
+    /// the two byte for byte. A recovery that throws means the result is invalid. Recovery
     /// cannot tell a retry from a second signing of the same digest, since both recover to the same
     /// key, so to recognize or deduplicate an operation use your application's own request id,
     /// never the signature bytes or the recovered key. <see cref="CapableInMemoryKeyStore"/> uses
