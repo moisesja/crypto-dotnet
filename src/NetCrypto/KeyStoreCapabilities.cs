@@ -74,8 +74,9 @@ public enum KeyStoreOperation
 /// <paramref name="KeyType"/> / <paramref name="Operation"/> is not a defined enum value; or
 /// <paramref name="Operation"/> is <see cref="KeyStoreOperation.SignDigest"/> and the capability
 /// is one no store can honor: <paramref name="KeyType"/> is not <see cref="KeyType.Secp256k1"/>
-/// (the exception names <c>KeyType</c>, checked first), or <paramref name="MaxInputBytes"/> is
-/// not 32 (it names <c>MaxInputBytes</c>). A <c>with</c> expression that sets
+/// (the exception names <c>KeyType</c>, checked first, whatever the bound, zero or a negative
+/// bound included), or <paramref name="MaxInputBytes"/> is not 32 (it names
+/// <c>MaxInputBytes</c>, a bound of zero or below included). A <c>with</c> expression that sets
 /// <see cref="Operation"/>, <see cref="KeyType"/> or <see cref="MaxInputBytes"/> is checked the
 /// same way against the other two, and the exception names the property being set.
 /// </exception>
@@ -95,10 +96,11 @@ public sealed record KeyStoreCapability(
     private readonly KeyStoreOperation _operation = RequireDefined(Operation);
     private readonly KeyStoreAlgorithmId? _algorithm = ValidateAlgorithm(Operation, Algorithm);
 
-    // Initialized last, so the SignDigest rule sees all three values, each already checked on its
-    // own. Of a key type and a bound it both refuses, it names the key type.
-    private readonly int _maxInputBytes = RequireSatisfiable(
-        KeyType, Operation, RequirePositive(MaxInputBytes), paramName: null);
+    // Initialized last, so the SignDigest rule sees all three values. It runs before the
+    // positive-bound check, so for a SignDigest capability whose key type and bound are both wrong
+    // (a bound of zero or below included) the exception names the key type.
+    private readonly int _maxInputBytes = RequirePositive(RequireSatisfiable(
+        KeyType, Operation, MaxInputBytes, paramName: null));
 
     /// <inheritdoc cref="KeyStoreCapability" />
     /// <remarks>
@@ -163,8 +165,8 @@ public sealed record KeyStoreCapability(
     public int MaxInputBytes
     {
         get => _maxInputBytes;
-        init => _maxInputBytes = RequireSatisfiable(
-            _keyType, _operation, RequirePositive(value), nameof(MaxInputBytes));
+        init => _maxInputBytes = RequirePositive(RequireSatisfiable(
+            _keyType, _operation, value, nameof(MaxInputBytes)));
     }
 
     private static KeyType RequireDefined(KeyType keyType) => Enum.IsDefined(keyType)

@@ -279,8 +279,11 @@ public interface ICapableKeyStore : IKeyStore, IKeyStoreCapabilityProvider
     /// <para>
     /// The contract is a valid signature, not identical bytes: signing the same digest again may
     /// give a different valid signature, because a store backed by an HSM or KMS may choose a
-    /// random nonce on every call. A caller that needs to recognize a retry's result recovers the
-    /// public key from it rather than comparing bytes. <see cref="CapableInMemoryKeyStore"/> uses
+    /// random nonce on every call. To validate a result, recover the public key from it over the
+    /// digest you asked to have signed and compare that with the instance's public key. Recovery
+    /// cannot tell a retry from a second signing of the same digest, since both recover to the same
+    /// key, so to recognize or deduplicate an operation use your application's own request id,
+    /// never the signature bytes or the recovered key. <see cref="CapableInMemoryKeyStore"/> uses
     /// RFC 6979 nonces through <see cref="Secp256k1Recoverable.Sign"/>, so its signatures are
     /// deterministic.
     /// </para>
