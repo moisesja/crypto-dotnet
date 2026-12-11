@@ -269,14 +269,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `JwkConverter.ExtractPublicKey` names `jwk` for an unsupported `kty` or `crv`.
   - `JwkConverter.ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the enum.
     `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)`, `KeyPair.ToPublicJwk()` and
-    `KeyPair.ToPrivateJwk()` name `keyPair` for such a pair. These five name `publicKey` for a
-    compressed secp256k1 point that is not on the curve, the name their wrong-length check
-    already used.
+    `KeyPair.ToPrivateJwk()` name `keyType` too, the pair's: like
+    `TransferableKeyMaterial.FromKeyPair`, they name the component at fault, not the containing
+    pair. These five name `publicKey` for a compressed secp256k1 point that is not on the curve,
+    the name their wrong-length check already used. Their XML docs now list these exceptions.
   - `KeyTypeExtensions.FromMulticodec` names `codec` for an unknown code. `NormalizeToCompressed`
     names `publicKey` for an uncompressed secp256k1 point that is not on the curve.
 
   The capable store and `KeyInstanceSigner` never pass these key types to the provider: they
-  refuse them first under their own contracts, as before.
+  refuse them first under their own contracts, as before. One store seam can see the change. On
+  `DeriveSharedSecretAsync`, `CapableInMemoryKeyStore` already reports a provider
+  `ArgumentException` naming `publicKey` as the caller's `ArgumentException(request)`. An injected
+  provider whose `DeriveSharedSecret` lets one of the secp256k1 exceptions above escape is now
+  reported that way, where its unnamed exception was `KeyStoreException(Unavailable)` before. The
+  default provider never reaches them.
 
 - `CapableInMemoryKeyStore.DeleteAsync(KeyDeleteRequest)` removes and records nothing when its
   `TimeProvider` disposes the store or its backend during the call. It reports

@@ -124,7 +124,7 @@ Migrate verbatim, including: Ed25519 (NSec, 32-byte seed private keys), NIST ECD
 - [ ] Both BLS `Verify` overloads require compressed keys and signatures. G1 keys take a 48-byte public key and 96-byte signature, G2 keys a 96-byte public key and 48-byte signature. Uncompressed inputs return `false`. Decode private snapshots so both the managed length and flag checks and the native decoder see the same bytes.
 - [ ] Cross-format test: P-256 signature produced as DER verifies as DER and fails (returns `false`, no throw) when verified as IeeeP1363, and vice versa.
 - [ ] Two-party agreement test per ECDH-capable type (X25519, P-256, P-384, P-521): independently generated pairs derive byte-identical shared secrets from both sides; a non-ECDH key type (e.g. Ed25519) throws `ArgumentException` naming `keyType`.
-- [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113).
+- [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. The overloads that take a format check it first, so an undefined format is named `format` whatever else is wrong. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113).
 - [ ] Ed25519 sign/verify validated against RFC 8032 §7.1 test vectors (TEST 1–3 minimum: secret key, public key, message, expected signature).
 - [ ] secp256k1 signing emits low-S; verification accepts both a valid low-S compact signature and its high-S `(R, n-S)` equivalent through both overloads. Zero/out-of-range scalars, malformed lengths, wrong data, and wrong keys still return `false` without leaking backend exceptions (issue #23).
 - [ ] No type from NSec/NBitcoin/Nethermind appears in any public signature (NFR-1).
@@ -1214,10 +1214,11 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] **Parameter names for unsupported input (issue #113).** `ExtractPublicKey` throws
   `ArgumentException(jwk)` for a `kty` other than `OKP` or `EC` (case-sensitive, `null` included) and for a
   `crv` its `kty` does not support. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
-  enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyPair` for
-  a pair whose key type is outside the enum. On all of them, a 33-byte compressed secp256k1 point whose `x`
-  is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the name their wrong-length
-  check uses.
+  enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyType`
+  for a pair whose key type is outside the enum: a member that takes a key pair names the component at
+  fault, as `TransferableKeyMaterial.FromKeyPair` does. On all of them, a 33-byte compressed secp256k1
+  point whose `x` is not the x-coordinate of a curve point is `ArgumentException(publicKey)`, the name
+  their wrong-length check uses.
 
 ### FR-9 — Dependency-injection registration
 

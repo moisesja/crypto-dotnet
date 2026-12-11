@@ -11,11 +11,17 @@ public interface IKeyGenerator
 {
     /// <summary>Generate a new random key pair for the given key type.</summary>
     /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst for key generation.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> is outside the enum.
+    /// <see cref="DefaultKeyGenerator"/> names <paramref name="keyType"/>.</exception>
     KeyPair Generate(KeyType keyType);
 
     /// <summary>Restore a key pair from an existing private key.</summary>
     /// <exception cref="DllNotFoundException">The default BLS implementation cannot load blst
     /// when importing a 32-byte private key.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> is outside the enum, or
+    /// <paramref name="privateKey"/> is not a valid private key for it.
+    /// <see cref="DefaultKeyGenerator"/> names the parameter at fault, <paramref name="keyType"/>
+    /// when both are.</exception>
     KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey);
 
     /// <summary>

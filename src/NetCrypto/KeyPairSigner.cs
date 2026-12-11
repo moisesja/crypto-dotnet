@@ -17,7 +17,8 @@ namespace NetCrypto;
 /// no signing algorithm, <see cref="KeyType.X25519"/> or a value outside the enum, a different length
 /// instead raises the <see cref="ArgumentException"/> that <see cref="DefaultCryptoProvider"/> raises
 /// for that key type, naming <c>keyType</c>, the key pair's, not a parameter of this class. A key of
-/// the right length reaches the provider, and <see cref="DefaultCryptoProvider"/> rejects it the same way.
+/// the right length, 32 bytes for both, reaches the provider, and <see cref="DefaultCryptoProvider"/>
+/// rejects it the same way.
 /// Both signing methods check their cancellation token once, after the signer's own checks and
 /// before the private key is borrowed or signing begins. For <see cref="SignDigestAsync"/> those
 /// checks include the key type, which the key pair's public metadata answers. A key that is not
