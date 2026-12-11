@@ -42,7 +42,7 @@ public static class KeyTypeExtensions
     public static KeyType FromMulticodec(ulong codec) =>
         KeyTypeByCode.TryGetValue(codec, out var keyType)
             ? keyType
-            : throw new ArgumentException($"Unknown multicodec: 0x{codec:X}");
+            : throw new ArgumentException($"Unknown multicodec: 0x{codec:X}", nameof(codec));
 
     /// <summary>
     /// Validates that raw key bytes have the expected length for the given key type.
@@ -84,7 +84,7 @@ public static class KeyTypeExtensions
             case KeyType.Secp256k1 when publicKey.Length == 65 && publicKey[0] == 0x04:
             {
                 if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
-                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.");
+                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
                 var compressed = new byte[33];
                 pubKey.WriteToSpan(compressed: true, compressed, out _);
                 return compressed;

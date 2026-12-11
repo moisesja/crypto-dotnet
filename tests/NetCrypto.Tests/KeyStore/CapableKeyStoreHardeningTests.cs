@@ -101,12 +101,15 @@ public class CapableKeyStoreHardeningTests
     [InlineData((KeyType)8, "Unsupported key type for signing: 8")]
     public async Task MalformedSigningPair_PreservesUnsupportedAlgorithmDiagnostic(KeyType keyType, string message)
     {
+        // A wrong-length pair of a type that cannot sign keeps the provider's diagnostic, not the
+        // length one. Issue #113: that diagnostic names keyType, as DefaultCryptoProvider.Sign does,
+        // and the runtime appends the parameter to the message.
         using var pair = new KeyPair { KeyType = keyType, PrivateKey = [1], PublicKey = [2] };
         using var signer = new KeyPairSigner(pair, CapableStoreTestSupport.CryptoProvider, ownsKeyPair: false);
         var sign = () => signer.SignAsync(Payload);
         var actual = (await sign.Should().ThrowExactlyAsync<ArgumentException>()).Which;
-        actual.ParamName.Should().BeNull();
-        actual.Message.Should().Be(message);
+        actual.ParamName.Should().Be("keyType");
+        actual.Message.Should().Be($"{message} (Parameter 'keyType')");
     }
 
     [Fact]

@@ -502,7 +502,7 @@ public class DefaultCryptoProviderTests
         var data = "Hello"u8.ToArray();
 
         var act = () => _crypto.Sign(KeyType.X25519, keyPair.PrivateKey, data);
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>().WithParameterName("keyType");
     }
 
     [Fact]

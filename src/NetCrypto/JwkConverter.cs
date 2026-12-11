@@ -23,7 +23,7 @@ public static class JwkConverter
             KeyType.Secp256k1 => CreateEcJwk("secp256k1", publicKey),
             KeyType.Bls12381G1 => CreateOkpJwk("BLS12381G1", publicKey),
             KeyType.Bls12381G2 => CreateOkpJwk("BLS12381G2", publicKey),
-            _ => throw new ArgumentException($"Unsupported key type: {keyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType))
         };
     }
 
@@ -41,7 +41,7 @@ public static class JwkConverter
             KeyType.Secp256k1 => CreateEcJwk("secp256k1", keyPair.PublicKey),
             KeyType.Bls12381G1 => CreateOkpJwk("BLS12381G1", keyPair.PublicKey),
             KeyType.Bls12381G2 => CreateOkpJwk("BLS12381G2", keyPair.PublicKey),
-            _ => throw new ArgumentException($"Unsupported key type: {keyPair.KeyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyPair.KeyType}", nameof(keyPair))
         };
     }
 
@@ -107,7 +107,7 @@ public static class JwkConverter
                 "X25519" => KeyType.X25519,
                 "BLS12381G1" => KeyType.Bls12381G1,
                 "BLS12381G2" => KeyType.Bls12381G2,
-                _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}")
+                _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}", nameof(jwk))
             };
             var publicKey = DecodeBase64UrlCoordinate(jwk.X, "x");
 
@@ -128,7 +128,7 @@ public static class JwkConverter
                 "P-384" => KeyType.P384,
                 "P-521" => KeyType.P521,
                 "secp256k1" => KeyType.Secp256k1,
-                _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}")
+                _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}", nameof(jwk))
             };
             var x = DecodeBase64UrlCoordinate(jwk.X, "x");
             var y = DecodeBase64UrlCoordinate(jwk.Y, "y");
@@ -155,7 +155,7 @@ public static class JwkConverter
             return (keyType, publicKey);
         }
 
-        throw new ArgumentException($"Unsupported JWK key type: {jwk.Kty}");
+        throw new ArgumentException($"Unsupported JWK key type: {jwk.Kty}", nameof(jwk));
     }
 
     private static int CoordinateLength(KeyType keyType) => keyType switch
@@ -247,10 +247,12 @@ public static class JwkConverter
         };
     }
 
-    private static (byte[] X, byte[] Y) DecompressToCoordinates(string crv, byte[] compressedPoint)
+    // publicKey is the public parameter of that name on ToPublicJwk(KeyType, byte[]), or the key
+    // pair's public half on ToPublicJwk(KeyPair): the name CreateEcJwk's length check also uses.
+    private static (byte[] X, byte[] Y) DecompressToCoordinates(string crv, byte[] publicKey)
     {
         if (crv == "secp256k1")
-            return DefaultCryptoProvider.DecompressSecp256k1Point(compressedPoint);
+            return DefaultCryptoProvider.DecompressSecp256k1Point(publicKey, nameof(publicKey));
 
         var curve = crv switch
         {
@@ -259,7 +261,7 @@ public static class JwkConverter
             "P-521" => ECCurve.NamedCurves.nistP521,
             _ => throw new ArgumentException($"Unsupported curve for decompression: {crv}")
         };
-        var parameters = DefaultCryptoProvider.DecompressEcPoint(compressedPoint, curve);
+        var parameters = DefaultCryptoProvider.DecompressEcPoint(publicKey, curve);
         return (parameters.Q.X!, parameters.Q.Y!);
     }
 }

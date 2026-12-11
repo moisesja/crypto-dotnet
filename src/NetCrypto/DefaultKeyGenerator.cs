@@ -41,7 +41,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
             KeyType.P521 => GenerateEcDsa(ECCurve.NamedCurves.nistP521, KeyType.P521),
             KeyType.Secp256k1 => GenerateSecp256k1(),
             KeyType.Bls12381G1 or KeyType.Bls12381G2 => GenerateBls(keyType),
-            _ => throw new ArgumentException($"Unsupported key type: {keyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType))
         };
     }
 
@@ -57,7 +57,7 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
             KeyType.P521 => RestoreEcDsa(privateKey, ECCurve.NamedCurves.nistP521, KeyType.P521),
             KeyType.Secp256k1 => RestoreSecp256k1(privateKey),
             KeyType.Bls12381G1 or KeyType.Bls12381G2 => RestoreBls(keyType, privateKey),
-            _ => throw new ArgumentException($"Unsupported key type: {keyType}")
+            _ => throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType))
         };
     }
 
