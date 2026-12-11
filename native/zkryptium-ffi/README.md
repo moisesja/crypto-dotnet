@@ -4,6 +4,14 @@ C-ABI wrapper around [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptiu
 
 This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto via P/Invoke.
 
+## Error reporting
+
+The six BBS exports return `-1` quietly for ordinary validation failures. The
+release build uses Rust's unwind panic strategy. For an unwinding panic,
+the active Rust panic hook runs before the FFI wrapper catches the unwind and
+returns `-1`. The wrapper leaves that hook in place so other users of the same
+Rust runtime retain their diagnostics. Discard output buffers after any error.
+
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) toolchain — pinned to the version in `rust-toolchain.toml`

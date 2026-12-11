@@ -249,6 +249,9 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
+   - The six native BBS exports return `-1` without writing to stderr on ordinary
+     validation failures (#42). The release wrapper catches unwinding Rust panics.
+     The active panic hook runs first and can emit diagnostics for an unexpected panic.
 9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
    number of messages the proof covers, `L = R + U` (draft-10 §3.5.4): `R`, the revealed indices,
    and `U`, the hidden messages the proof's length implies (`272 + 32·U` bytes). zkryptium creates

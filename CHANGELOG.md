@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI checks that all six native BBS exports return their documented error code
+  quietly on representative invalid inputs. The release profile explicitly uses
+  Rust's unwind strategy and preserves the active panic hook. (#42)
+
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key

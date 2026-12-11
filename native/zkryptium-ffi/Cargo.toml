@@ -10,5 +10,7 @@ crate-type = ["cdylib"]
 zkryptium = "0.9"
 
 [profile.release]
+# ffi_call catches unwinding Rust panics at the C ABI boundary.
+panic = "unwind"
 lto = true
 strip = true

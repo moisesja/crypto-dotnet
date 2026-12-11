@@ -83,12 +83,10 @@ unsafe fn decode_indices(ptr: *const u8, total_len: usize) -> Option<Vec<usize>>
 /// Run an FFI body, mapping both a logical error (`None`) and a panic to the `-1`
 /// error code, and success (`Some(())`) to `0`.
 ///
-/// Catching the unwind here is mandatory for soundness: a panic from inside this
-/// crate or zkryptium (e.g. an `unwrap`, an out-of-bounds index, or a `usize`
-/// underflow on a malformed input) must NOT unwind across the `extern "C"`
-/// boundary into the .NET runtime — that is undefined behavior. `AssertUnwindSafe`
-/// is justified because a caught panic discards the (caller-owned) output buffer
-/// and returns an error; no observable invariant survives the failed call.
+/// Expected validation failures return `None` quietly. For an unexpected panic
+/// the active Rust panic hook runs before this catches the unwind. Installing
+/// a silent hook would also suppress diagnostics from unrelated Rust code
+/// sharing that hook. Callers must discard the outputs on error.
 fn ffi_call<F: FnOnce() -> Option<()>>(f: F) -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(Some(())) => 0,
