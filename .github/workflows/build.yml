@@ -40,6 +40,7 @@ jobs:
           # stale rather than silently resolving newer (unaudited) transitive crates.
           cargo build --release --locked
           cargo test --release --locked
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/test_quiet_errors.py
 
       # The test and Bbs-sample projects copy the freshly built binary into their
       # outputs via Exists()-conditional items, so building after cargo suffices.

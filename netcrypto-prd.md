@@ -237,18 +237,25 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
      (draft-10 §4.2.4.5 steps 1–2 and 17), and `VerifyProof` returns `false` for any other length,
      including a valid proof with 1 to 31 bytes appended, which zkryptium 0.6.1 dropped
-     (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's — the first thing
-     `from_bytes` does, so an invalid length costs no more than a short one; NetCrypto adds no
-     managed duplicate, for the reasons given for the identity check. How long a valid-length proof
+     (`chunks_exact(32)`) and accepted. The FFI rejects proofs shorter than the
+     272-byte fixed part before calling zkryptium. On admitted inputs, zkryptium
+     0.9.0 checks the full length formula at the start of `from_bytes`. How long a valid-length proof
      a verifier accepts is change 9 (issue #56). The other parsers of caller bytes
      behind the FFI were audited for the same leniency: signature, public key and secret key have
      exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
-     size by its encoder, so nothing a caller passes can reach that leniency.
+     size by the managed encoder. Direct callers of the native ABI supply their
+     own buffers and can observe that trailing bytes are ignored.
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
+   - With ABI-valid buffers, the six native BBS exports report input-validation
+     errors through `-1` without writing to stderr (#42). The wrapper checks
+     that the input buffer can hold the declared item prefixes before reserving
+     storage. The crate requires the unwind panic strategy and retains its own
+     panic diagnostics so unexpected internal faults can be investigated. The
+     default hook may write to stderr before the wrapper catches such an unwind.
 9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
    number of messages the proof covers, `L = R + U` (draft-10 §3.5.4): `R`, the revealed indices,
    and `U`, the hidden messages the proof's length implies (`272 + 32·U` bytes). zkryptium creates

@@ -1,0 +1,122 @@
+"""Check the six BBS exports of a native library in a child with its own stderr."""
+
+import argparse
+import ctypes as ct
+from pathlib import Path
+import subprocess
+import sys
+
+
+def host_release_library():
+    names = {
+        "darwin": "libzkryptium_ffi.dylib",
+        "linux": "libzkryptium_ffi.so",
+        "win32": "zkryptium_ffi.dll",
+    }
+    crate = Path(__file__).resolve().parents[1]
+    return crate / "target" / "release" / names[sys.platform]
+
+
+def exercise_exports(library):
+    lib = ct.CDLL(str(library))
+    byte_ptr = ct.POINTER(ct.c_ubyte)
+    size = ct.c_size_t
+
+    def export(name, *types):
+        f = getattr(lib, name)
+        f.argtypes = types
+        f.restype = ct.c_int32
+        return f
+
+    keygen = export("bbs_keygen", byte_ptr, size, byte_ptr, size, byte_ptr, byte_ptr)
+    sk_to_pk = export("bbs_sk_to_pk", byte_ptr, byte_ptr)
+    sign = export("bbs_sign", byte_ptr, byte_ptr, byte_ptr, size, byte_ptr, size, byte_ptr)
+    verify = export("bbs_verify", byte_ptr, byte_ptr, size, byte_ptr, size, byte_ptr)
+    prove = export("bbs_proof_gen", byte_ptr, byte_ptr, byte_ptr, size, byte_ptr, size,
+                   byte_ptr, size, byte_ptr, size, byte_ptr, size, ct.POINTER(size))
+    verify_proof = export("bbs_proof_verify", byte_ptr, byte_ptr, size, byte_ptr, size,
+                          byte_ptr, size, byte_ptr, size, byte_ptr, size)
+
+    def check(expected, function, *args):
+        result = function(*args)
+        if result != expected:
+            raise AssertionError(f"{function.__name__}: expected {expected}, got {result}")
+
+    ikm = (ct.c_ubyte * 32)(*range(32))
+    sk = (ct.c_ubyte * 32)()
+    pk = (ct.c_ubyte * 96)()
+    derived_pk = (ct.c_ubyte * 96)()
+    empty = (None, 0)
+    check(-1, keygen, *empty, *empty, sk, pk)
+    check(-1, keygen, ikm, 31, *empty, sk, pk)
+    check(0, keygen, ikm, len(ikm), *empty, sk, pk)
+    check(-1, sk_to_pk, None, derived_pk)
+    invalid_scalar = (ct.c_ubyte * 32)(*[255] * 32)
+    check(-1, sk_to_pk, invalid_scalar, derived_pk)
+    check(0, sk_to_pk, sk, derived_pk)
+    if bytes(derived_pk) != bytes(pk):
+        raise AssertionError("bbs_sk_to_pk returned a different public key")
+
+    # Both private encodings use a little-endian u32 count. Zero messages and
+    # zero disclosed indices produce a 272-byte proof and exercise every export.
+    zero_count = (ct.c_ubyte * 4)()
+    items = (zero_count, len(zero_count))
+    sig = (ct.c_ubyte * 80)()
+    check(-1, sign, sk, pk, *empty, *empty, sig)
+    # Two empty messages need two complete length prefixes after the count.
+    truncated_items = (ct.c_ubyte * 11)(2)
+    check(-1, sign, sk, pk, *empty, truncated_items, len(truncated_items), sig)
+    check(-1, sign, invalid_scalar, pk, *empty, *items, sig)
+    check(0, sign, sk, pk, *empty, *items, sig)
+    check(-1, verify, pk, *empty, zero_count, 3, sig)
+    other_header = (ct.c_ubyte * 1)(1)
+    check(-1, verify, pk, other_header, len(other_header), *items, sig)
+    check(0, verify, pk, *empty, *items, sig)
+
+    proof = (ct.c_ubyte * 273)()
+    proof_len = size()
+    common = (pk, sig, *empty, *empty, *items, *items)
+    undecodable_sig = (ct.c_ubyte * 80)()
+    check(-1, prove, pk, undecodable_sig, *empty, *empty, *items, *items,
+          proof, len(proof), ct.byref(proof_len))
+    check(-1, prove, *common, proof, 271, ct.byref(proof_len))
+    check(0, prove, *common, proof, len(proof), ct.byref(proof_len))
+    if proof_len.value != 272:
+        raise AssertionError(f"unexpected proof length: {proof_len.value}")
+    check(-1, verify_proof, pk, *empty, *empty, *empty, *items, *items)
+    check(-1, verify_proof, pk, proof, 272, *empty, other_header, len(other_header),
+          *items, *items)
+    for length, expected in [(272, 0), (240, -1), (271, -1), (273, -1)]:
+        check(expected, verify_proof, pk, proof, length, *empty, *empty, *items, *items)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("library", type=Path, nargs="?", default=host_release_library())
+    parser.add_argument("--exercise", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    library = args.library.resolve(strict=True)
+    if args.exercise:
+        try:
+            exercise_exports(library)
+        except AssertionError as error:
+            # Keep assertion diagnostics distinct from the native error stream.
+            print(error)
+            return 1
+        return 0
+
+    child = subprocess.run(
+        [sys.executable, __file__, "--exercise", str(library)],
+        capture_output=True, timeout=60,
+    )
+    if child.stderr or child.returncode:
+        raise AssertionError(
+            f"native check exited {child.returncode}\n"
+            f"return-code assertions: {child.stdout.decode(errors='replace')}\n"
+            f"native stderr: {child.stderr!r}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

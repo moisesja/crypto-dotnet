@@ -10,5 +10,7 @@ crate-type = ["cdylib"]
 zkryptium = "0.9"
 
 [profile.release]
+# The crate rejects builds that override this strategy to abort.
+panic = "unwind"
 lto = true
 strip = true

@@ -4,6 +4,18 @@ C-ABI wrapper around [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptiu
 
 This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto via P/Invoke.
 
+## Error reporting
+
+With ABI-valid buffers, input-validation errors return `-1` without writing to
+stderr. Discard the outputs after any error. The crate requires the unwind
+panic strategy at compile time. It keeps its default Rust panic hook to retain
+diagnostics for unexpected faults in the native library. Such a panic can
+therefore print to the host's stderr before the FFI wrapper catches the unwind.
+
+After building, run `python3 tests/test_quiet_errors.py` in this directory.
+Pass the path to a native library to check a specific release artifact on a
+compatible host.
+
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) toolchain — pinned to the version in `rust-toolchain.toml`
