@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.IdentityModel.Tokens;
 using NetCrypto;
 
 namespace NetCrypto.Tests.Jwk;
@@ -6,6 +7,77 @@ namespace NetCrypto.Tests.Jwk;
 public class JwkConverterTests
 {
     private readonly DefaultKeyGenerator _keyGen = new();
+
+    [Theory]
+    [InlineData(KeyType.Ed25519, 0)]
+    [InlineData(KeyType.Ed25519, 31)]
+    [InlineData(KeyType.Ed25519, 33)]
+    [InlineData(KeyType.X25519, 0)]
+    [InlineData(KeyType.X25519, 31)]
+    [InlineData(KeyType.X25519, 33)]
+    [InlineData(KeyType.Bls12381G1, 0)]
+    [InlineData(KeyType.Bls12381G1, 47)]
+    [InlineData(KeyType.Bls12381G1, 49)]
+    [InlineData(KeyType.Bls12381G2, 0)]
+    [InlineData(KeyType.Bls12381G2, 95)]
+    [InlineData(KeyType.Bls12381G2, 97)]
+    public void ToPublicJwk_OkpWrongLength_NamesPublicKey(KeyType keyType, int length)
+    {
+        using var pair = new KeyPair
+        {
+            KeyType = keyType,
+            PrivateKey = new byte[32],
+            PublicKey = new byte[length],
+        };
+
+        FluentActions.Invoking(() => JwkConverter.ToPublicJwk(keyType, pair.PublicKey))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
+        FluentActions.Invoking(() => JwkConverter.ToPublicJwk(pair))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
+        FluentActions.Invoking(() => JwkConverter.ToPrivateJwk(pair))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
+    }
+
+    [Theory]
+    [InlineData("Ed25519", 0)]
+    [InlineData("Ed25519", 31)]
+    [InlineData("Ed25519", 33)]
+    [InlineData("X25519", 0)]
+    [InlineData("X25519", 31)]
+    [InlineData("X25519", 33)]
+    public void ExtractPublicKey_OkpWrongLength_NamesJwk(string curve, int length)
+    {
+        var coordinate = Base64Url.Encode(Enumerable.Repeat((byte)0x2a, length).ToArray());
+        var jwk = new JsonWebKey { Kty = "OKP", Crv = curve, X = coordinate };
+
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk");
+    }
+
+    [Theory]
+    [InlineData("Ed25519")]
+    [InlineData("X25519")]
+    public void ExtractPublicKey_OkpMissingCoordinate_NamesJwk(string curve)
+    {
+        var jwk = new JsonWebKey { Kty = "OKP", Crv = curve };
+
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk");
+    }
+
+    [Theory]
+    [InlineData("Ed25519")]
+    [InlineData("X25519")]
+    public void ExtractPublicKey_OkpStandardBase64AtTheExpectedLength_NamesJwk(string curve)
+    {
+        var bytes = Enumerable.Repeat((byte)0xfb, 32).ToArray();
+        var coordinate = Convert.ToBase64String(bytes).TrimEnd('=');
+        coordinate.Should().Contain("+");
+        var jwk = new JsonWebKey { Kty = "OKP", Crv = curve, X = coordinate };
+
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk");
+    }
 
     [Fact]
     public void ToPublicJwk_Ed25519_ProducesCorrectFormat()

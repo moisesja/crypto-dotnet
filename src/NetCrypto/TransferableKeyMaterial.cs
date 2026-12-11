@@ -116,10 +116,10 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// disposed — it is the caller's object and disposing it here would be a surprising side
     /// effect — so dispose it yourself once the transfer object exists, to avoid leaving a
     /// second live copy of the secret behind.
-    /// Both key lengths are validated before a transfer owner is created, matching
-    /// <see cref="FromRawKey"/>. In particular, a malformed private key is rejected while it is
-    /// only borrowed from <paramref name="keyPair"/>, before it can cross the single-read custody
-    /// boundary.
+    /// Both key lengths are validated before a transfer owner is created, matching the length
+    /// checks and public metadata contract of <see cref="FromRawKey"/>. A malformed private key is
+    /// rejected while it is only borrowed from <paramref name="keyPair"/>, before it can cross the
+    /// single-read custody boundary.
     /// </remarks>
     /// <param name="keyPair">The key pair to transfer. Must not be disposed.</param>
     /// <returns>A fresh, unconsumed transfer object owning its own copy of the material.</returns>
@@ -151,15 +151,18 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// Copies raw key material into a transferable owner.
     /// </summary>
     /// <remarks>
-    /// The caller still owns wiping whatever buffer <paramref name="privateKey"/> points at;
-    /// this type can only guarantee the copy it holds.
-    /// </remarks>
-    /// <remarks>
-    /// Both lengths are checked against <paramref name="keyType"/> here, at the entry point. A
-    /// wrong-length key that is only rejected later has already crossed the custody boundary:
-    /// the store would hold it, publish its metadata as a real key, and hand out a signer for
-    /// it, with the failure surfacing from a backend at first use — which is precisely the
-    /// "first use is the probe" problem this contract exists to remove (NFR-3).
+    /// <para>
+    /// The caller owns wiping the original <paramref name="privateKey"/> buffer.
+    /// </para>
+    /// <para>
+    /// This factory checks both lengths against <paramref name="keyType"/> before the material
+    /// crosses the custody boundary. Without that check, a consumer could keep an unusable key,
+    /// publish it as key metadata, and make the first operation discover the bad length (NFR-3).
+    /// </para>
+    /// <para>
+    /// The public bytes are caller-supplied metadata. <see cref="CapableInMemoryKeyStore.ImportAsync"/>
+    /// derives and checks the public key against that metadata before committing a fresh import.
+    /// </para>
     /// </remarks>
     /// <param name="keyType">The type of the key being transferred.</param>
     /// <param name="publicKey">

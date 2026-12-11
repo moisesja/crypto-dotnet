@@ -732,7 +732,9 @@ correct):
     from the transferred secret and rejects a mismatch before commit; the transfer is spent either
     way, because the store has already seen the secret. Both `TransferableKeyMaterial.FromRawKey`
     and `FromKeyPair` refuse undefined key types and wrong-length material at construction, before
-    it ever crosses the boundary.
+    it ever crosses the boundary. The transfer factories check the type and lengths. The transfer's
+    public key is caller-supplied metadata. The reference store verifies correspondence to the
+    derived public key before committing a fresh import (#59).
 14. **A callback must not re-enter what invoked it, and untrusted callback code must not run
     under a private lock.** `Monitor` is reentrant, so a provider callback would otherwise pass
     straight through the backend lock — and a nested delete zeroizes the pinned buffer an
@@ -1246,6 +1248,18 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] Migrated tests under `tests/NetDid.Core.Tests/Jwk/` pass unmodified.
 - [ ] Round-trip per supported key type: raw key → JWK → `ExtractPublicKey` → identical bytes + `KeyType`.
 - [ ] `ToPrivateJwk` includes `d`; `ToPublicJwk` output contains no private material (assert `D == null`).
+- [ ] **OKP encoding lengths (#59).** Ed25519 and X25519 require exactly 32 public-key bytes,
+  BLS12-381 G1 requires 48, and G2 requires 96. `ExtractPublicKey` throws
+  `ArgumentException(jwk)` for an `x` coordinate that decodes to the wrong length, including
+  zero bytes. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` for a
+  wrong length. OKP conversion to JWK checks the length. BLS extraction also applies the point
+  checks below.
+- [ ] **Private encoding lengths (#59).** `ToPrivateJwk` and its `KeyPair` convenience method
+  require the raw private-key width for the pair's type. P-384 requires 48 bytes, P-521 requires
+  66, and each other supported type requires 32. A wrong length throws
+  `ArgumentException(privateKey)` after public conversion succeeds. The transient private
+  copy is wiped even when the length check fails. Source review verifies this by construction.
+  The length check and encoding share the `try` whose `finally` wipes the copy.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
@@ -1926,6 +1940,12 @@ Every public method validates lengths/nulls and throws `ArgumentException`/`Argu
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
 or P-521 key, validate its complete affine point against the stated curve. An invalid
 uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129).
+
+**Ed25519 and X25519 point predicate.** `IsValidEcPoint` throws
+`ArgumentNullException(rawKey)` for these key types and tests the encoding length of non-null
+inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
+branches treat null as a failed point check, preserving their existing predicate contract
+(FR-6, FR-19 and issues #54 and #59).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

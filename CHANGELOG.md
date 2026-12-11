@@ -304,6 +304,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The BBS native library checks the available message framing before reserving
   storage and rejects undersized proofs before decoding them. (#42)
 
+- JWK conversion rejects wrong-length OKP public keys with
+  `ArgumentException(publicKey)` and wrong-length private keys of any supported
+  type with `ArgumentException(privateKey)`. Previously it serialized those bytes.
+  Extraction rejects wrong-length Ed25519 and X25519 `x` coordinates, including
+  an empty string, with `ArgumentException(jwk)`. Previously it returned the
+  decoded bytes at any length. For these two key types, `IsValidEcPoint` used to
+  return `true` for null or wrong-length inputs. It now throws
+  `ArgumentNullException(rawKey)` for null and returns `false` for the wrong
+  length. (#59)
+
 - `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
   requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
   except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`.

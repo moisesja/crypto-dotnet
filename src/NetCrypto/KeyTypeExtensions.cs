@@ -133,7 +133,7 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Validates that a public key represents a valid point for its key type.
+    /// Checks a public key's point or encoding length, depending on the key type.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -144,8 +144,8 @@ public static class KeyTypeExtensions
     /// the prime-order subgroup other than the identity, as draft-irtf-cfrg-bbs-signatures-10
     /// §4.2.4.6 (<c>octets_to_pubkey</c>) and <c>KeyValidate</c> in draft-irtf-cfrg-bls-signature
     /// require. Any other length returns <c>false</c>.</description></item>
-    /// <item><description>Ed25519 and X25519: always <c>true</c> (validation is
-    /// length-only).</description></item>
+    /// <item><description>Ed25519 and X25519: returns <c>true</c> for a 32-byte encoding and
+    /// <c>false</c> for other lengths. This is a length check.</description></item>
     /// </list>
     /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types. For the BLS12-381
     /// types the check runs in the native blst library that Nethermind.Crypto.Bls ships. If that
@@ -153,8 +153,16 @@ public static class KeyTypeExtensions
     /// its own <c>DllImport</c> resolver for that assembly — the resulting
     /// <see cref="TypeInitializationException"/> is thrown rather than reported as <c>false</c>.
     /// </remarks>
+    /// <exception cref="ArgumentNullException">The key type is Ed25519 or X25519 and
+    /// <paramref name="rawKey"/> is <c>null</c>.</exception>
     public static bool IsValidEcPoint(this KeyType keyType, byte[] rawKey)
     {
+        if (keyType is KeyType.Ed25519 or KeyType.X25519)
+        {
+            ArgumentNullException.ThrowIfNull(rawKey);
+            return keyType.IsValidKeyLength(rawKey.Length);
+        }
+
         // Outside the catch-all below: the BLS check answers for every input. It throws only when
         // Nethermind.Crypto.Bls cannot initialize (blst missing or not loadable, or the host has
         // already set a DllImport resolver for that assembly) — an environment fault that must not
@@ -175,7 +183,7 @@ public static class KeyTypeExtensions
                 case KeyType.Secp256k1:
                     return ECPubKey.TryCreate(rawKey, null, out _, out _);
                 default:
-                    return true; // Ed25519 / X25519 (and undefined values): no point validation here
+                    return true; // Undefined values have no point check.
             }
         }
         catch
