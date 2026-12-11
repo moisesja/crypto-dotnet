@@ -16,17 +16,17 @@ use zkryptium::{
     },
 };
 
-const SECRET_BYTES: usize = 32;
-const PUBLIC_KEY_BYTES: usize = 96;
-const SIGNATURE_BYTES: usize = 80;
-const COMMITMENT_BYTES: usize = 48 + 3 * 32;
-const PROOF_MIN_BYTES: usize = 8 + 272 + 2 * 32; // Framing, core proof, blind, holder message.
-const MAX_ISSUER_MESSAGES: usize = 4096;
+pub(super) const SECRET_BYTES: usize = 32;
+pub(super) const PUBLIC_KEY_BYTES: usize = 96;
+pub(super) const SIGNATURE_BYTES: usize = 80;
+pub(super) const COMMITMENT_BYTES: usize = 48 + 3 * 32;
+pub(super) const PROOF_MIN_BYTES: usize = 8 + 272 + 2 * 32; // Framing, core proof, blind, holder message.
+pub(super) const MAX_ISSUER_MESSAGES: usize = 4096;
 
-struct HolderMessage([Message; 1]);
+pub(super) struct HolderMessage(pub(super) [Message; 1]);
 
 impl HolderMessage {
-    unsafe fn read(secret: *const u8) -> Option<Self> {
+    pub(super) unsafe fn read(secret: *const u8) -> Option<Self> {
         let bytes = unsafe { as_slice(secret, SECRET_BYTES)? };
         Some(Self([Message::hash(bytes)]))
     }
@@ -46,23 +46,23 @@ fn bounded_count(encoded: &[u8]) -> Option<usize> {
     (count <= MAX_ISSUER_MESSAGES && count <= remaining.len() / 4).then_some(count)
 }
 
-unsafe fn messages(pointer: *const u8, length: usize) -> Option<Vec<Message>> {
+pub(super) unsafe fn messages(pointer: *const u8, length: usize) -> Option<Vec<Message>> {
     bounded_count(unsafe { as_slice(pointer, length)? })?;
     let messages = unsafe { decode_messages(pointer, length)? };
     Some(messages.into_iter().map(Message::hash).collect())
 }
 
-unsafe fn indices(pointer: *const u8, length: usize) -> Option<Vec<usize>> {
+pub(super) unsafe fn indices(pointer: *const u8, length: usize) -> Option<Vec<usize>> {
     bounded_count(unsafe { as_slice(pointer, length)? })?;
     unsafe { decode_indices(pointer, length) }
 }
 
-unsafe fn blind_factor(pointer: *const u8) -> Option<BlindFactor> {
+pub(super) unsafe fn blind_factor(pointer: *const u8) -> Option<BlindFactor> {
     let bytes = unsafe { as_slice(pointer, SECRET_BYTES)? };
     BlindFactor::from_bytes(bytes.try_into().ok()?).ok()
 }
 
-fn disclosures(count: usize, indices: &[usize]) -> Option<Vec<Disclosure>> {
+pub(super) fn disclosures(count: usize, indices: &[usize]) -> Option<Vec<Disclosure>> {
     if count > MAX_ISSUER_MESSAGES || indices.windows(2).any(|pair| pair[0] >= pair[1]) {
         return None;
     }

@@ -4,9 +4,15 @@ C-ABI wrapper around [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptiu
 
 This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto via P/Invoke.
 
+The separate `bbs_nym_*` exports wrap BLS12-381 SHA-256 Per Verifier Linkability draft-05.
+They use one nym scalar, an optional always-hidden holder message, and ordered issuer
+disclosures. The proof framing accounts for the hidden blinding factor and nym in both
+profiles. Work is bounded before proof verification. The separate probe resolves all six
+exports before managed callers advertise the pseudonym capability.
+
 ## Error reporting
 
-With ABI-valid buffers, all twelve BBS exports return input-validation errors
+With ABI-valid buffers, the twelve baseline and holder-binding exports return input-validation errors
 without writing to stderr. The return value is `-1` for a general input error.
 Holder-binding signing uses `-2` for an invalid commitment or commitment proof and
 `-3` for an invalid issuer secret scalar. Discard the outputs after any error. The crate requires the unwind panic strategy at compile time. It keeps its

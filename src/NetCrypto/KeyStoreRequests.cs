@@ -151,6 +151,25 @@ public sealed record KeyBbsBlindSignRequest(
     ReadOnlyMemory<byte> Header,
     ReadOnlyMemory<byte> CommitmentWithProof);
 
+/// <summary>Issue a BBS pseudonym signature using a stored BLS12-381 G2 key.</summary>
+/// <param name="Alias">The issuer key alias.</param>
+/// <param name="InstanceId">The expected key instance.</param>
+/// <param name="Algorithm">The advertised draft-05 pseudonym algorithm.</param>
+/// <param name="Messages">The ordered issuer messages.</param>
+/// <param name="Header">The issuer's signature header.</param>
+/// <param name="Profile">Whether the commitment also binds a holder secret.</param>
+/// <param name="CommitmentWithProof">The holder's public issuance commitment.</param>
+/// <param name="IssuerEntropy">The issuer's 32-byte contribution, sent to the holder alongside the signature.</param>
+public sealed record KeyBbsPseudonymSignRequest(
+    string Alias,
+    KeyInstanceId InstanceId,
+    KeyStoreAlgorithmId Algorithm,
+    IReadOnlyList<ReadOnlyMemory<byte>> Messages,
+    ReadOnlyMemory<byte> Header,
+    BbsPseudonymProfile Profile,
+    ReadOnlyMemory<byte> CommitmentWithProof,
+    ReadOnlyMemory<byte> IssuerEntropy);
+
 /// <summary>
 /// A request to perform ECDH against a stored key-agreement key and return the raw shared
 /// secret Z.

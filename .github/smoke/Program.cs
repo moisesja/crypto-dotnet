@@ -4,7 +4,7 @@ using NetCrypto;
 // package, checks signing, selective disclosure and strict proof decoding.
 var bbs = new DefaultBbsCryptoProvider();
 Console.WriteLine($"IsAvailable = {bbs.IsAvailable}");
-if (!bbs.IsAvailable || !bbs.IsHolderBindingAvailable)
+if (!bbs.IsAvailable || !bbs.IsHolderBindingAvailable || !bbs.IsPseudonymAvailable)
 {
     Console.Error.WriteLine("FAIL: BBS native library not available on this RID.");
     return 1;
@@ -32,4 +32,23 @@ var received = bbs.VerifyHolderBindingSignature(publicKey, blindSignature, commi
 var holderProof = bbs.DeriveHolderBindingProof(publicKey, blindSignature, commitment, messages, indices);
 var holderVerified = bbs.VerifyHolderBindingProof(publicKey, holderProof, disclosed, indices);
 Console.WriteLine($"Blind BBS signature = {received}, holder-binding proof = {holderVerified}");
-return ok && verified && !acceptedTrailingByte && received && holderVerified ? 0 : 1;
+
+using var proverNym = bbs.CreatePseudonymSecret();
+var pseudonymVerified = true;
+foreach (var profile in new[] { BbsPseudonymProfile.Pseudonym, BbsPseudonymProfile.HolderBindingPseudonym })
+{
+    using var nymCommitment = bbs.CreatePseudonymCommitment(proverNym,
+        profile == BbsPseudonymProfile.HolderBindingPseudonym ? holder : null);
+    var entropy = bbs.CreatePseudonymIssuerEntropy();
+    var nymSignature = keyPair.WithPrivateKey(key => bbs.SignPseudonym(
+        key, profile, nymCommitment.CommitmentWithProof, entropy, messages));
+    using var credential = bbs.VerifyAndFinalizePseudonym(publicKey, nymSignature, nymCommitment, entropy, messages);
+    if (credential is null)
+        return 1;
+    var presentation = bbs.DerivePseudonymProof(credential, "smoke verifier"u8, indices);
+    var result = bbs.VerifyPseudonymProof(publicKey, profile, presentation.Proof,
+        presentation.Pseudonym, "smoke verifier"u8, disclosed, indices);
+    pseudonymVerified &= result is { Length: 48 };
+}
+Console.WriteLine($"Pseudonym profiles verify = {pseudonymVerified}");
+return ok && verified && !acceptedTrailingByte && received && holderVerified && pseudonymVerified ? 0 : 1;

@@ -1,4 +1,4 @@
-"""Check all twelve BBS exports of a native library in a child with its own stderr."""
+"""Check the twelve baseline and holder-binding BBS exports of a native library in a child with its own stderr."""
 
 import argparse
 import ctypes as ct

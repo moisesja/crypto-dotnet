@@ -53,14 +53,6 @@ public sealed partial class DefaultBbsCryptoProvider
         }
     }
 
-    internal static bool MatchesHolderBindingIssuerKey(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
-    {
-        Span<byte> derivedKey = stackalloc byte[PublicKeySize];
-        return privateKey.Length == SecretKeySize && publicKey.Length == PublicKeySize
-            && TryDerivePublicKey(privateKey, derivedKey)
-            && CryptographicOperations.FixedTimeEquals(derivedKey, publicKey);
-    }
-
     /// <inheritdoc />
     public byte[] SignHolderBinding(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> commitmentWithProof,
         IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)

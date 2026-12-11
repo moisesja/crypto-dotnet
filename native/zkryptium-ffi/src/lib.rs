@@ -10,6 +10,7 @@ compile_error!("zkryptium-ffi requires panic=unwind to catch panics at the C ABI
 use std::slice;
 
 mod holder_binding;
+mod pseudonym;
 
 use zkryptium::{
     bbsplus::keys::{BBSplusPublicKey, BBSplusSecretKey},
