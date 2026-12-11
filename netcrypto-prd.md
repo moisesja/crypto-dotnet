@@ -1256,8 +1256,9 @@ that may never leave its store.
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   All three implementations check the recovery before returning: `KeyStoreSigner` and
   `KeyInstanceSigner` against their snapshot of the public key, and `KeyPairSigner` (PR #125
-  re-review) against its `KeyPair`'s public half byte for byte, read in place without a copy
-  (compressed SEC1 at 33 bytes, uncompressed at 65; any other length is refused before signing),
+  re-review) against its `KeyPair`'s public half byte for byte (compressed SEC1 at 33 bytes,
+  uncompressed at 65; any other length is refused before signing, without a copy; the check runs
+  after the pair's lock is released, so a waiting `KeyPair.Dispose` is not held back),
   so a pair assembled from mismatched halves, or holding the right key in another encoding, gets
   `CryptographicException` instead of a signature that does not recover to `PublicKey`. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller checks the shape (64 bytes, recovery id 0–3) and
@@ -1342,7 +1343,12 @@ that may never leave its store.
   no signature; a public half that is neither 33 nor 65 bytes is refused before signing, so with
   a zero private scalar the caller gets that `CryptographicException`, not the scalar's
   `ArgumentException`, and a 16 MiB public half costs no copy of it (under 64 KiB allocated per
-  call). An invalid private scalar (zero, `n`, `n + 1`, all `0xFF`, 31, 33 or 0 bytes) with a
+  call). With four threads signing on one key pair, the pair's `Dispose` completes with a median
+  under 100 ms over five trials (it took 250-800 ms while the check held the lock). Through
+  `KeyInstanceSigner` over `CapableInMemoryKeyStore`, a recoverable signature the store's own
+  check refuses reaches the caller as `KeyStoreException(Unavailable)` with the
+  `CryptographicException` inside, and an ordinary one as `KeyStoreException(Unavailable)`;
+  one the signer's check refuses is `CryptographicException`. An invalid private scalar (zero, `n`, `n + 1`, all `0xFF`, 31, 33 or 0 bytes) with a
   valid public half is `ArgumentException` naming `privateKey`. A cancelled token still stops the
   call before signing with mismatched halves, and a digest the caller rewrites during the call is
   signed and checked as one snapshot.
