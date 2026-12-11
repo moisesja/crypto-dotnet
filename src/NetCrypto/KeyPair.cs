@@ -166,25 +166,27 @@ public sealed class KeyPair : IDisposable
     // including when a caller constructed this pair with a private key of another length.
     internal byte[] WithProviderKey(KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use)
     {
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            int size = KeyType.PrivateKeyLength();
-            if (_privateKey.Length != size)
-                throw RawKeyGuard.InvalidProviderKey(KeyType, operation, size);
-
-            Span<byte> providerKey = stackalloc byte[66]; // P-521, the largest supported raw key.
-            return InvokeWithKeyCopy(_privateKey, providerKey[..size], use);
-        }
+        Span<byte> providerKey = stackalloc byte[66]; // P-521, the largest supported raw key.
+        return InvokeWithKeyCopy(operation, providerKey, use);
     }
 
-    internal static byte[] InvokeWithKeyCopy(ReadOnlySpan<byte> source, Span<byte> providerKey,
+    internal byte[] InvokeWithKeyCopy(KeyStoreOperation operation, Span<byte> providerKey,
         Func<ReadOnlySpan<byte>, byte[]> use)
     {
         try
         {
-            source.CopyTo(providerKey);
-            return use(providerKey);
+            int size;
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                size = KeyType.PrivateKeyLength();
+                if (_privateKey.Length != size)
+                    throw RawKeyGuard.InvalidProviderKey(KeyType, operation, size);
+
+                _privateKey.AsSpan().CopyTo(providerKey);
+            }
+
+            return use(providerKey[..size]);
         }
         finally
         {
@@ -237,7 +239,7 @@ public sealed class KeyPair : IDisposable
     /// </summary>
     /// <remarks>
     /// Waits until no call on another thread holds this pair's per-instance lock (for example a
-    /// <see cref="WithPrivateKey{T}"/> borrow, or a key store's call into its crypto provider) and
+    /// <see cref="WithPrivateKey{T}"/> borrow or a signing key snapshot) and
     /// then wipes. Called from inside this pair's own <see cref="WithPrivateKey{T}"/> callback, it
     /// does not wait: it wipes the span that borrow is reading, so do not dispose a pair there.
     /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is

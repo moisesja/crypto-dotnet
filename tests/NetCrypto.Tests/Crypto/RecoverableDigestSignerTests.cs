@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
+using NetCrypto.Tests.NonFunctional;
 
 namespace NetCrypto.Tests.Crypto;
 
@@ -94,74 +95,25 @@ public class RecoverableDigestSignerTests
     }
 
     [Fact]
-    public void KeyPairSigner_DigestSigningInALoop_DoesNotHoldOffTheKeyPairsDispose()
+    public void KeyPairSigner_DigestRecoveryRunsAfterTheKeyPairBorrow()
     {
-        // Adversarial round 6 on PR #125: with the recovery check run while the pair's lock was
-        // held, threads signing in a loop took the lock back before a waiting KeyPair.Dispose
-        // could, so the wipe waited for a gap in the signing (medians of 250-800 ms with four
-        // signing threads, measured on macOS). The check now runs after the lock is released, which
-        // leaves the waiting Dispose a gap on every call (medians of 2-7 ms). Median of five trials,
-        // and a bound far from both, so scheduling noise does not decide the outcome.
-        var latencies = new List<TimeSpan>();
-        for (var trial = 0; trial < 5; trial++)
-            latencies.Add(DisposeLatencyWhileSigning(signingThreads: 4));
+        // The recovery backend has no test callback. Check the borrow boundary directly
+        // instead of inferring it from how the OS schedules a waiting Dispose.
+        var signerType = typeof(KeyPairSigner);
+        var sign = signerType.GetMethod(nameof(KeyPairSigner.SignDigestAsync))!;
+        var instructions = RandomSourceWiringTests.Instructions(sign).ToList();
+        var borrow = instructions.Single(i =>
+            i.Member?.DeclaringType == typeof(KeyPair) && i.Member.Name == nameof(KeyPair.WithKeyMaterial));
+        var recovery = instructions.Single(i =>
+            i.Member?.DeclaringType == typeof(RecoverableSignatureCheck) &&
+            i.Member.Name == nameof(RecoverableSignatureCheck.CopyAndCheck));
 
-        latencies.Sort();
-        latencies[2].Should().BeLessThan(TimeSpan.FromMilliseconds(100),
-            "threads signing on the pair must let Dispose take its lock between calls; trials: {0}",
-            string.Join(", ", latencies.Select(l => $"{l.TotalMilliseconds:F1} ms")));
-    }
-
-    private TimeSpan DisposeLatencyWhileSigning(int signingThreads)
-    {
-        // Background threads and bounded joins, so a regression fails rather than hangs (L15).
-        var pair = _keyGen.Generate(KeyType.Secp256k1);
-        var signer = new KeyPairSigner(pair, _crypto, ownsKeyPair: false);
-        var digest = SHA256.HashData("dispose while signing"u8);
-        var stop = 0;
-        var unexpected = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
-        using var signing = new CountdownEvent(signingThreads);
-        var threads = Enumerable.Range(0, signingThreads).Select(_ => new Thread(() =>
-        {
-            var signalled = false;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                while (Volatile.Read(ref stop) == 0 && clock.ElapsedMilliseconds < 5000)
-                {
-                    try
-                    {
-                        signer.SignDigestAsync(digest).GetAwaiter().GetResult();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        break;
-                    }
-
-                    if (!signalled)
-                    {
-                        signalled = true;
-                        signing.Signal();
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                unexpected.Enqueue(ex);
-            }
-        }) { IsBackground = true }).ToList();
-        threads.ForEach(t => t.Start());
-
-        signing.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("every loop signs at least once");
-        Thread.Sleep(50);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        pair.Dispose();
-        var latency = watch.Elapsed;
-        Volatile.Write(ref stop, 1);
-
-        threads.Should().OnlyContain(t => t.Join(TimeSpan.FromSeconds(10)));
-        unexpected.Should().BeEmpty();
-        return latency;
+        recovery.Offset.Should().BeGreaterThan(borrow.Offset);
+        var otherRecoveryCalls = RandomSourceWiringTests.Calls.Where(call =>
+            call.Caller != sign &&
+            (call.Caller.DeclaringType == signerType || call.Caller.DeclaringType?.DeclaringType == signerType) &&
+            call.Callee.DeclaringType == typeof(RecoverableSignatureCheck));
+        otherRecoveryCalls.Should().BeEmpty();
     }
 
     [Fact]

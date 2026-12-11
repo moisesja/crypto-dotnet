@@ -418,11 +418,22 @@ disposed elsewhere. `KeyInstanceSigner` adds no check of its own. It passes its 
 on both signing paths, so the store's order applies, including the store's disposal reported
 before the cancellation (FR-7b).
 
+**Disposal during signing (issue #127, 2.0.0):** `KeyPairSigner.SignAsync` validates and
+snapshots the private key into a fixed-size stack buffer under the pair's lock, then releases
+the lock before invoking the provider. It wipes the scratch buffer on every exit. The pair's
+`Dispose` can complete during the provider call, and an already accepted signing call may still
+return its signature. Concurrent ordinary signing calls using the same pair can invoke the
+provider concurrently. Either signing method can throw `ThreadInterruptedException` while
+waiting to take the pair's lock. FR-12b describes the digest path's separate lock scope.
+
 **Acceptance criteria:**
 - [ ] Migrated tests (incl. `tests/NetDid.Core.Tests/KeyStore/`) pass unmodified, except those
   for the members 2.0.0 removed, which are deleted or ported to their request-based replacements
   (issue #118).
 - [ ] `KeyPairSigner.SignAsync` output verifies via `ICryptoProvider.Verify` for Ed25519 and P-256.
+- [ ] Four signing calls enter the provider concurrently. `KeyPair.Dispose` completes while the
+  provider calls are still pending. Their signatures verify against the original public key,
+  and a later signing attempt throws `ObjectDisposedException` (issue #127).
 - [ ] A recording `ICapableKeyStore` double proves `KeyInstanceSigner` never reads private key
   material: reading its metadata calls nothing, and one signature is exactly one request naming the
   signer's alias, instance id and algorithm, on both signing paths.
@@ -1341,9 +1352,11 @@ that may never leave its store.
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   Both implementations check the recovery before returning: `KeyInstanceSigner` against its
   snapshot of the public key, and `KeyPairSigner` (PR #125 re-review) against its `KeyPair`'s public half byte for byte (compressed SEC1 at 33 bytes,
-  uncompressed at 65; any other length is refused before signing, without a copy; the check runs
-  after the pair's lock is released, so a waiting `KeyPair.Dispose` is not held back),
-  so a pair assembled from mismatched halves, or holding the right key in another encoding, gets
+  uncompressed at 65). The pair's lock protects the length check, signing, and copying of the
+  bounded public half. Recovery verification runs after unlocking and can return the signature
+  after `KeyPair.Dispose` completes. A public half with a different length is refused before
+  signing and copying. A pair assembled from mismatched halves or holding the right key in
+  another encoding gets
   `CryptographicException` instead of a signature that does not recover to `PublicKey`. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller checks the shape (64 bytes, recovery id 0–3) and
   `S ≤ n/2`, since recovery alone also accepts the high-S twin, then recovers the public key over
@@ -1357,7 +1370,7 @@ that may never leave its store.
   produced, so it is deterministic exactly when the store is, as `CapableInMemoryKeyStore` is.
   secp256k1-only in this library
   (Ed25519/BLS have no recovery-id concept).
-- Implementations: `KeyPairSigner` (via the `KeyPair.WithPrivateKey` borrow — no private-key
+- Implementations: `KeyPairSigner` (via the `KeyPair.WithKeyMaterial` borrow — no private-key
   heap copy, per FR-18) and `KeyInstanceSigner` (the `ISigner` that
   `ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)` returns pattern-matches to
   `IRecoverableDigestSigner`; it signs through `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`,
@@ -1417,8 +1430,7 @@ that may never leave its store.
   no signature; a public half that is neither 33 nor 65 bytes is refused before signing, so with
   a zero private scalar the caller gets that `CryptographicException`, not the scalar's
   `ArgumentException`, and a 16 MiB public half costs no copy of it (under 64 KiB allocated per
-  call). With four threads signing on one key pair, the pair's `Dispose` completes with a median
-  under 100 ms over five trials (it took 250-800 ms while the check held the lock). Through
+  call). The recovery check executes after the material borrow returns (issue #127). Through
   `KeyInstanceSigner` over `CapableInMemoryKeyStore`, a recoverable signature the store's own
   check refuses reaches the caller as `KeyStoreException(Unavailable)` with the
   `CryptographicException` inside, and an ordinary one as `KeyStoreException(Unavailable)`;
@@ -1601,8 +1613,8 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    reference to the pairs it wiped, so a signer that keeps a disposed store reachable does not keep
    its keys alive. The cost: an
    interrupt no longer frees a thread from these waits. A thread disposing a pair while another
-   thread holds the pair's lock and does not return (a `WithPrivateKey` callback, or a store's
-   call into its crypto provider), or disposing a backend while another thread holds the
+   thread holds the pair's lock and does not return (for example in a `WithPrivateKey` callback),
+   or disposing a backend while another thread holds the
    backend's lock and does not release it (for example while it runs an injected generator,
    provider or clock that does not return), waits for it even when interrupted. That includes a
    store's generate or import retiring a pair its key generator returned and still holds. A

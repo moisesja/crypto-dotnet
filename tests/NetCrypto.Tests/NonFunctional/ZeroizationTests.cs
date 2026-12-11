@@ -199,9 +199,8 @@ public class ZeroizationTests
     public void WithProviderKey_InvokesTheWipingHelper()
     {
         const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
-        const BindingFlags helper = BindingFlags.NonPublic | BindingFlags.Static;
         var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey), instance)!;
-        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), helper)!;
+        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), instance)!;
         var calls = RandomSourceWiringTests.Instructions(method)
             .Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
             .Select(i => i.Member).ToList();
@@ -217,10 +216,11 @@ public class ZeroizationTests
     public void ProviderKeyCopy_WipesTheSpanPassedToTheCallback(bool providerThrows)
     {
         byte[] source = Enumerable.Repeat((byte)0xA5, 32).ToArray();
-        byte[] scratch = new byte[source.Length];
+        byte[] scratch = Enumerable.Repeat((byte)0x5A, 66).ToArray();
+        using var pair = new KeyPair { KeyType = KeyType.Ed25519, PublicKey = [], PrivateKey = source };
         var failure = new InvalidOperationException("provider failed");
         byte[] output = [7];
-        var call = () => KeyPair.InvokeWithKeyCopy(source, scratch, key =>
+        var call = () => pair.InvokeWithKeyCopy(KeyStoreOperation.Sign, scratch, key =>
         {
             key.Overlaps(scratch).Should().BeTrue();
             key.SequenceEqual(source).Should().BeTrue();

@@ -10,7 +10,9 @@ namespace NetCrypto;
 /// zeroizing the private key material. Pass <c>ownsKeyPair: false</c> to the three-argument
 /// constructor when the key pair's lifecycle is managed elsewhere. Callers that never dispose
 /// keep the pre-1.2.0 behavior unchanged. For ordinary signing the injected provider receives
-/// a temporary private-key copy, which the signer wipes when the call finishes. Signing requires
+/// a temporary private-key copy taken under the pair's lock. The lock is released before the
+/// provider runs, and the copy is wiped when the call finishes. Concurrent signing calls that
+/// share a key pair can invoke the provider concurrently. Signing requires
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
 /// For a signing algorithm, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, even if a custom provider accepts that representation. For a key type with
@@ -91,9 +93,11 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// would cost either a verification per signature or a public-key derivation per signer. A
     /// pair from <see cref="DefaultKeyGenerator"/> always matches.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The signer has been disposed; or the key pair has
-    /// been disposed elsewhere (for a signer that does not own it), reported before any check on
-    /// the key itself.</exception>
+    /// <exception cref="ObjectDisposedException">The signer is disposed at entry or the key pair
+    /// is disposed when the snapshot takes its lock. An in-flight provider call can finish after
+    /// the pair is disposed because it has its own temporary key copy.</exception>
+    /// <exception cref="ThreadInterruptedException">The calling thread was interrupted while
+    /// waiting to take the key pair's lock.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer reports that first; a fault that only borrowing the
     /// private key can reveal is not reached.</exception>
@@ -128,10 +132,11 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <see cref="CryptographicException"/>, never a signature that does not recover to
     /// <see cref="PublicKey"/>.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The signer has been disposed; or the key pair
-    /// has been disposed, either elsewhere (for a signer that does not own it) or by this signer's
-    /// <see cref="Dispose"/> while the call was in flight. The exception names whichever object
-    /// was disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The signer is disposed at entry or the key pair
+    /// is disposed when the borrow takes its lock. After the borrow, recovery verification can
+    /// finish and return the signature after the pair is disposed.</exception>
+    /// <exception cref="ThreadInterruptedException">The calling thread was interrupted while
+    /// waiting to take the key pair's lock.</exception>
     /// <exception cref="CryptographicException">The key pair's public half is neither 33 nor 65
     /// bytes, refused before anything is signed; or the signature does not recover to
     /// <see cref="PublicKey"/>, because the public half belongs to another key or is not a
