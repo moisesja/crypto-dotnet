@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Blind BBS draft-05 holder binding with opaque holder and issuance handles, issuer signing
+  by key-store reference, and selective disclosure of issuer messages. (#35)
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key

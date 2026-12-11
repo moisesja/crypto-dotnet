@@ -1,0 +1,32 @@
+{
+  "source": "https://github.com/w3c/vc-di-bbs/tree/d1036535bc9da24919548831db3ddd487dfce83f/TestVectors/HolderBinding",
+  "secretKey": "66d36e118832af4c5e28b2dfe1b9577857e57b042a33e06bdea37b811ed09ee0",
+  "header": "3a5bbf25d34d90b18c35cd2357be6a6f42301e94fc9e52f77e93b773c5614bdf8eea112c04d89e133880f96766ebae73693f75f1bbcbbaa473dc06254bdec4fb",
+  "issuerMessagesUtf8": [
+    "_:b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://w3id.org/vdl#LicensedDriver> .\n",
+    "_:b0 <https://w3id.org/vdl#license> _:b2 .\n",
+    "_:b1 <https://schema.org/description> \"A license granting driving privileges in Utopia.\" .\n",
+    "_:b1 <https://schema.org/image> <data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUg...kSuQmCC> .\n",
+    "_:b1 <https://schema.org/name> \"Utopia Driver's License\" .\n",
+    "_:b1 <https://www.w3.org/2018/credentials#credentialSubject> _:b0 .\n",
+    "_:b1 <https://www.w3.org/2018/credentials#issuanceDate> \"2023-11-15T10:00:00-07:00\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n",
+    "_:b2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://w3id.org/vdl#Iso18013DriversLicense> .\n",
+    "_:b2 <https://w3id.org/vdl#birthDate> \"1998-08-28\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n",
+    "_:b2 <https://w3id.org/vdl#documentNumber> \"542426814\" .\n",
+    "_:b2 <https://w3id.org/vdl#drivingPrivileges> \"[{\\\"codes\\\":[{\\\"code\\\":\\\"D\\\"}],\\\"expiry_date\\\":\\\"2027-01-01\\\",\\\"issue_date\\\":\\\"2019-01-01\\\",\\\"vehicle_category_code\\\":\\\"D\\\"},{\\\"codes\\\":[{\\\"code\\\":\\\"C\\\"}],\\\"expiry_date\\\":\\\"2017-01-01\\\",\\\"issue_date\\\":\\\"2019-01-01\\\",\\\"vehicle_category_code\\\":\\\"C\\\"}]\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON> .\n",
+    "_:b2 <https://w3id.org/vdl#expiryDate> \"2028-08-27T12:00:00-06:00\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n",
+    "_:b2 <https://w3id.org/vdl#familyName> \"TURNER\" .\n",
+    "_:b2 <https://w3id.org/vdl#givenName> \"SUSAN\" .\n",
+    "_:b2 <https://w3id.org/vdl#issueDate> \"2023-01-15T10:00:00-07:00\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n",
+    "_:b2 <https://w3id.org/vdl#issuingAuthority> \"UADMV\" .\n",
+    "_:b2 <https://w3id.org/vdl#issuingCountry> \"UA\" .\n",
+    "_:b2 <https://w3id.org/vdl#portrait> <data:image/jpeg;base64,/9j/4AAQSkZJR...RSClooooP/2Q==> .\n",
+    "_:b2 <https://w3id.org/vdl#sex> \"2\"^^<http://www.w3.org/2001/XMLSchema#unsignedInt> .\n",
+    "_:b2 <https://w3id.org/vdl#unDistinguishingSign> \"UTA\" .\n",
+    "_:b2 <https://w3id.org/vdl/aamva#akaSuffix> \"1ST\" .\n",
+    "_:b2 <https://w3id.org/vdl/aamva#familyNameTruncation> \"N\" .\n",
+    "_:b2 <https://w3id.org/vdl/aamva#givenNameTruncation> \"N\" .\n"
+  ],
+  "commitmentWithProof": "ab77a14fddfafc7ae6ea82b0ef6048059225f96c9206903a34c6ec6beba702652e9d64fac1917e372853867d944e4a8059e0c26bc871cac14736e73685cd3006299539b93df64cdf661af2bc6300976528c5092c6dc842abaaa624f2184d3d5b75be0ede9c4822161149ef51a965ddda260e10b9246ecaea020ef952e3b3ed6e724bcb5d1a9c4004f0aea2cba030c27c",
+  "signature": "90eadd70a16661f3d596f3560fc485f7c23ba969eb7c237d481b3596b2f66279bd5a62fa523777eb73b5cfa361885f1a00864b960baf1b92d2b55c0652ebe39024f88e1377911c40bf14cb5fbc808ee1"
+}

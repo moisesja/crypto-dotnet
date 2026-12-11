@@ -67,6 +67,26 @@ jobs:
         shell: bash
         run: dotnet run --project tools/ApiCoverageCheck --configuration Release --no-build -- samples
 
+      - name: Build the Linux arm64 package target
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: native/zkryptium-ffi
+        shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+
+      - name: Build the macOS x64 package target
+        if: matrix.os == 'macos-latest'
+        working-directory: native/zkryptium-ffi
+        shell: bash
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
   # FR-20 fourth leg — BBS-absent supported mode: the native library is never built,
   # BBS-required tests are filtered out, the FR-5 unavailability tests run, and the
   # BBS sample must exit 0 via its graceful-degradation path.

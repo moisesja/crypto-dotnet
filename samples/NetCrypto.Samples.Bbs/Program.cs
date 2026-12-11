@@ -330,6 +330,33 @@ if (interopOutput is not null)
     Console.WriteLine();
 }
 
+// Issuance secrets stay behind the holder's handles and the issuer's key-store reference.
+Console.WriteLine("=== 11. Blind BBS draft-05 holder binding ===");
+IBbsHolderBindingProvider binding = bbs;
+if (binding.IsHolderBindingAvailable)
+{
+    using var issuerStore = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider(), bbs);
+    var issuer = (await issuerStore.GenerateAsync(new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")),
+        "blind-issuer", KeyType.Bls12381G2))).Info;
+    using IBbsHolderBindingSecret holder = binding.CreateHolderBindingSecret();
+    using IBbsHolderBindingCommitment commitment = binding.CreateHolderBindingCommitment(holder);
+    var blindRequest = new KeyBbsBlindSignRequest(issuer.Alias, issuer.InstanceId, KeyStoreAlgorithms.BbsBlindBls12381Sha256,
+        messages.Select(message => (ReadOnlyMemory<byte>)message).ToArray(), header, commitment.CommitmentWithProof);
+    var blindSignature = await issuerStore.SignBbsBlindAsync(blindRequest);
+    Check(binding.VerifyHolderBindingSignature(issuer.PublicKey, blindSignature, commitment, messages, header),
+        "the holder verifies the blind signature on receipt");
+    var holderProof = binding.DeriveHolderBindingProof(issuer.PublicKey, blindSignature, commitment, messages,
+        revealedIndices, nonce, header);
+    Check(binding.VerifyHolderBindingProof(issuer.PublicKey, holderProof, revealedMessages, revealedIndices, nonce, header),
+        "the verifier checks issuer disclosures and holder binding");
+    // SignHolderBinding is the issuer primitive for callers that already own raw signing key bytes.
+}
+else
+{
+    Console.WriteLine("  This native library does not provide the holder-binding profile.");
+}
+Console.WriteLine();
+
 Console.WriteLine("Done! All BBS examples completed successfully.");
 return 0;
 
