@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
@@ -95,25 +96,40 @@ public class RecoverableDigestSignerTests
     }
 
     [Fact]
-    public void KeyPairSigner_DigestRecoveryRunsAfterTheKeyPairBorrow()
+    public void KeyPairSigner_DigestSigningAndRecoveryRunAfterTheSnapshot()
     {
-        // The recovery backend has no test callback. Check the borrow boundary directly
-        // instead of inferring it from how the OS schedules a waiting Dispose.
-        var signerType = typeof(KeyPairSigner);
-        var sign = signerType.GetMethod(nameof(KeyPairSigner.SignDigestAsync))!;
-        var instructions = RandomSourceWiringTests.Instructions(sign).ToList();
-        var borrow = instructions.Single(i =>
-            i.Member?.DeclaringType == typeof(KeyPair) && i.Member.Name == nameof(KeyPair.WithKeyMaterial));
-        var recovery = instructions.Single(i =>
-            i.Member?.DeclaringType == typeof(RecoverableSignatureCheck) &&
-            i.Member.Name == nameof(RecoverableSignatureCheck.CopyAndCheck));
+        // The secp256k1 backend is synchronous and has no test callback. Pin the lock scope and
+        // private scratch cleanup directly, independent of how the OS schedules a disposer.
+        var method = typeof(KeyPairSigner).GetMethod(nameof(KeyPairSigner.SignDigestAsync))!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var snapshot = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(KeyPair) && i.Member.Name == nameof(KeyPair.CopyRecoverableSigningKey),
+            "digest signing must use a bounded snapshot instead of holding a borrow").Subject;
+        var signing = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(Secp256k1Recoverable)
+            && i.Member.Name == nameof(Secp256k1Recoverable.Sign)).Subject;
+        var recovery = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(RecoverableSignatureCheck)
+            && i.Member.Name == nameof(RecoverableSignatureCheck.CopyAndCheck)).Subject;
+        var wipe = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(CryptographicOperations)
+            && i.Member.Name == nameof(CryptographicOperations.ZeroMemory)).Subject;
+        var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(clause =>
+            clause.Flags == ExceptionHandlingClauseOptions.Finally && wipe.Offset >= clause.HandlerOffset
+            && wipe.Offset < clause.HandlerOffset + clause.HandlerLength,
+            "the private snapshot must be wiped even when signing throws").Subject;
 
-        recovery.Offset.Should().BeGreaterThan(borrow.Offset);
-        var otherRecoveryCalls = RandomSourceWiringTests.Calls.Where(call =>
-            call.Caller != sign &&
-            (call.Caller.DeclaringType == signerType || call.Caller.DeclaringType?.DeclaringType == signerType) &&
-            call.Callee.DeclaringType == typeof(RecoverableSignatureCheck));
-        otherRecoveryCalls.Should().BeEmpty();
+        var privateKey = instructions[instructions.IndexOf(snapshot) - 2].LocalIndex;
+        privateKey.Should().NotBeNull("the snapshot's first argument is the private scratch span");
+        instructions[instructions.IndexOf(wipe) - 1].LocalIndex.Should().Be(privateKey,
+            "cleanup must wipe the same private span that the snapshot populated");
+
+        snapshot.Offset.Should().BeGreaterThanOrEqualTo(cleanup.TryOffset);
+        signing.Offset.Should().BeGreaterThan(snapshot.Offset,
+            "signing must start only after the snapshot has released the lock");
+        signing.Offset.Should().BeLessThan(cleanup.TryOffset + cleanup.TryLength);
+        recovery.Offset.Should().BeGreaterThanOrEqualTo(cleanup.HandlerOffset + cleanup.HandlerLength,
+            "recovery must start after the private snapshot has been wiped");
     }
 
     [Fact]

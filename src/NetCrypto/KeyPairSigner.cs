@@ -7,12 +7,12 @@ namespace NetCrypto;
 /// </summary>
 /// <remarks>
 /// By default the signer <b>owns</b> the wrapped key pair: <see cref="Dispose"/> disposes it,
-/// zeroizing the private key material. Pass <c>ownsKeyPair: false</c> to the three-argument
-/// constructor when the key pair's lifecycle is managed elsewhere. Callers that never dispose
-/// keep the pre-1.2.0 behavior unchanged. For ordinary signing the injected provider receives
-/// a temporary private-key copy taken under the pair's lock. The lock is released before the
-/// provider runs, and the copy is wiped when the call finishes. Concurrent signing calls that
-/// share a key pair can invoke the provider concurrently. Signing requires
+/// zeroizing its backing arrays. Pass <c>ownsKeyPair: false</c> to the three-argument
+/// constructor when the key pair's lifecycle is managed elsewhere. Both signing methods take a
+/// temporary private-key snapshot under the pair's lock and release that acquisition before signing.
+/// A signing call can finish after the pair is disposed. Each path wipes its private snapshot
+/// after signing returns or throws. Ordinary calls that share a key pair can invoke the injected
+/// provider concurrently. Signing requires
 /// the raw key length (48 bytes for P-384, 66 for P-521, 32 for the other supported types).
 /// For a signing algorithm, a different length raises <see cref="ArgumentException"/> naming <c>privateKey</c> before
 /// the provider is invoked, even if a custom provider accepts that representation. For a key type with
@@ -24,12 +24,11 @@ namespace NetCrypto;
 /// after its own disposal and digest-length checks, refuses any key that is not secp256k1 with
 /// <see cref="NotSupportedException"/>.)
 /// Both signing methods check their cancellation token once, after the signer's own checks and
-/// before the private key is borrowed or signing begins. For <see cref="SignDigestAsync"/> those
+/// before the private-key snapshot or signing begins. For <see cref="SignDigestAsync"/> those
 /// checks include the key type, which the key pair's public metadata answers. A key that is not
 /// secp256k1 is therefore reported before the cancellation. A token cancelled by then throws
-/// <see cref="OperationCanceledException"/>, and nothing is signed. A fault that only borrowing
-/// the private key can reveal is not reached with a cancelled token. One example is a key pair
-/// its owner disposed elsewhere. A signing call that has started is not interrupted.
+/// <see cref="OperationCanceledException"/>, and nothing is signed. Cancellation takes
+/// precedence over faults during the snapshot, such as a key pair disposed by its owner. A signing call that has started is not interrupted.
 /// </remarks>
 public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposable
 {
@@ -93,14 +92,15 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// would cost either a verification per signature or a public-key derivation per signer. A
     /// pair from <see cref="DefaultKeyGenerator"/> always matches.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The signer is disposed at entry or the key pair
-    /// is disposed when the snapshot takes its lock. An in-flight provider call can finish after
+    /// <exception cref="ObjectDisposedException">The signer is disposed at entry, which is
+    /// reported before any check on the key itself, or the key pair is disposed when the snapshot
+    /// acquires its lock. An in-flight provider call can finish after
     /// the pair is disposed because it has its own temporary key copy.</exception>
     /// <exception cref="ThreadInterruptedException">The calling thread was interrupted while
     /// waiting to take the key pair's lock.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
-    /// signing began. A disposed signer reports that first; a fault that only borrowing the
-    /// private key can reveal is not reached.</exception>
+    /// signing began. A disposed signer is reported first. Cancellation takes precedence over
+    /// faults during the private-key snapshot.</exception>
     public Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -115,16 +115,12 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <remarks>
     /// Deterministic: this signer signs through <see cref="Secp256k1Recoverable.Sign"/>, with
     /// RFC 6979 nonces, so the same key and digest always give the same signature and recovery id.
-    /// It reads both halves of the key pair in one borrow, under the pair's lock, and keeps that
-    /// borrow short: it checks the public half's length, signs, and copies the public half (at
-    /// most 65 bytes, after the length check), then releases the lock before checking the result,
-    /// so a <see cref="KeyPair.Dispose"/> waiting for the lock is not held back by the check. This
-    /// signer makes no copy of the private key (the backend's own internal copies are a separate,
-    /// documented matter), and never copies a public half of any other length. A public half that
-    /// is neither 33 nor 65 bytes can never be what a secp256k1 signature recovers to, so it is
-    /// refused before anything is signed. Otherwise, before returning, it checks that the
-    /// signature recovers, over its own copy of the digest, to <see cref="PublicKey"/> byte for
-    /// byte, as <see cref="IRecoverableDigestSigner"/> promises: as compressed SEC1 when the key
+    /// It validates the lengths and copies both key halves under the pair's lock, then releases
+    /// the lock before signing. The 32-byte private snapshot is wiped when signing returns or
+    /// throws. A public half whose length is neither 33 nor 65 bytes is refused before signing.
+    /// Before returning, it checks that the signature recovers over its own copy of the digest
+    /// to the public snapshot byte for byte, as <see cref="IRecoverableDigestSigner"/> promises.
+    /// It uses compressed SEC1 when the key
     /// pair's public half is 33 bytes, and as uncompressed SEC1 when it is 65. A
     /// <see cref="KeyPair"/> whose public half belongs to another
     /// key, or holds the right key in another encoding (hybrid <c>0x06</c>/<c>0x07</c>, raw
@@ -133,8 +129,8 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <see cref="PublicKey"/>.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The signer is disposed at entry or the key pair
-    /// is disposed when the borrow takes its lock. After the borrow, recovery verification can
-    /// finish and return the signature after the pair is disposed.</exception>
+    /// is disposed when the snapshot acquires its lock. Once the snapshot is taken, signing and
+    /// recovery verification can finish after the pair is disposed.</exception>
     /// <exception cref="ThreadInterruptedException">The calling thread was interrupted while
     /// waiting to take the key pair's lock.</exception>
     /// <exception cref="CryptographicException">The key pair's public half is neither 33 nor 65
@@ -147,9 +143,9 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// neither 33 nor 65 bytes is reported first, as <see cref="CryptographicException"/>.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not
-    /// secp256k1 are reported first; a fault that only the borrow of the key pair's material can
-    /// reveal (a pair disposed elsewhere, a public half of an impossible length, an invalid
-    /// private scalar) is not reached.</exception>
+    /// secp256k1 are reported first. Cancellation takes precedence over faults during the
+    /// snapshot or signing, such as a disposed pair or an invalid public length or private
+    /// scalar.</exception>
     public Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -163,13 +159,20 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
         // One snapshot of the digest, so the check below covers exactly the bytes that were signed.
         var digest = digest32.ToArray();
 
-        // One short borrow of both halves. Reading KeyPair.PrivateKey would leave an unzeroed
-        // private-key copy on the heap per signature, and reading KeyPair.PublicKey would copy a
-        // public half of whatever length the pair's creator supplied, on every call. The borrow
-        // holds the pair's lock, which KeyPair.Dispose waits for, so only the length check, the
-        // signature and a copy of the (now bounded) public half happen inside it.
-        var (signature, recoveryId, publicKey) = _keyPair.WithKeyMaterial(
-            (_, publicHalf, privateKey) => SignUnderBorrow(publicHalf, privateKey, digest));
+        Span<byte> privateKey = stackalloc byte[Secp256k1Recoverable.PrivateKeySizeBytes];
+        Span<byte> publicKey = stackalloc byte[Secp256k1Recoverable.UncompressedPublicKeySizeBytes];
+        int publicKeyLength;
+        byte[] signature;
+        int recoveryId;
+        try
+        {
+            publicKeyLength = _keyPair.CopyRecoverableSigningKey(privateKey, publicKey);
+            (signature, recoveryId) = Secp256k1Recoverable.Sign(privateKey, digest);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privateKey);
+        }
 
         // The interface promises a signature that recovers to PublicKey, and a KeyPair's public
         // half is whatever its creator supplied, so it is checked rather than assumed, with the
@@ -177,7 +180,7 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
         try
         {
             return Task.FromResult(RecoverableSignatureCheck.CopyAndCheck(
-                digest, publicKey, new RecoverableSignature(signature, recoveryId)));
+                digest, publicKey[..publicKeyLength], new RecoverableSignature(signature, recoveryId)));
         }
         catch (CryptographicException ex)
         {
@@ -188,28 +191,9 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     }
 
     /// <summary>
-    /// The part of <see cref="SignDigestAsync"/> that needs the key pair's material, run under its
-    /// lock: refuses a public half of a length no secp256k1 signature can recover to before
-    /// signing, signs, and returns a copy of the public half, which is then at most 65 bytes.
-    /// </summary>
-    private static (byte[] Signature64, int RecoveryId, byte[] PublicKey) SignUnderBorrow(
-        ReadOnlySpan<byte> publicHalf, ReadOnlySpan<byte> privateKey, byte[] digest)
-    {
-        // A secp256k1 signature recovers to a compressed (33-byte) or uncompressed (65-byte) SEC1
-        // point. A public half of any other length can never match, so it is refused before
-        // anything is signed for it, and before anything sized by it is allocated.
-        if (publicHalf.Length is not (33 or 65))
-            throw new CryptographicException(
-                $"This signer's key pair holds a {publicHalf.Length}-byte public half; a secp256k1 signature recovers " +
-                "to a 33-byte compressed or 65-byte uncompressed SEC1 point, so it cannot recover to PublicKey.");
-
-        var (signature, recoveryId) = Secp256k1Recoverable.Sign(privateKey, digest);
-        return (signature, recoveryId, publicHalf.ToArray());
-    }
-
-    /// <summary>
     /// Disposes the signer; when it owns the wrapped key pair (the default), the key pair is
-    /// disposed too, zeroizing its private key material. Idempotent.
+    /// disposed too, zeroizing its backing arrays. In-flight signing can finish with a snapshot.
+    /// Repeated calls are harmless.
     /// </summary>
     public void Dispose()
     {

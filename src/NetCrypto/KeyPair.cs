@@ -8,12 +8,13 @@ namespace NetCrypto;
 /// <summary>A cryptographic key pair holding both public and private key material.</summary>
 /// <remarks>
 /// <para>
-/// Disposing a key pair deterministically zeroizes its key material (via
+/// Disposing a key pair deterministically zeroizes its backing arrays (via
 /// <see cref="System.Security.Cryptography.CryptographicOperations.ZeroMemory"/>) instead of leaving it on the managed heap
 /// until garbage collection. The canonical private-key copy is held in a pinned allocation so the
 /// GC cannot duplicate the secret while compacting the heap before the wipe runs. After
 /// <see cref="Dispose"/>, any access to key material throws <see cref="ObjectDisposedException"/>.
-/// Callers that never dispose keep the pre-1.2.0 behavior unchanged.
+/// A signing call that has already taken a temporary key snapshot can finish after disposal.
+/// The signing path wipes its snapshot when it finishes using it.
 /// </para>
 /// <para>
 /// <b>Best-effort caveat.</b> Deterministic zeroization in managed memory shrinks the exposure
@@ -194,6 +195,29 @@ public sealed class KeyPair : IDisposable
         }
     }
 
+    // Both halves are captured together before signing and recovery run outside the lock.
+    // The caller supplies fixed-size buffers and owns wiping the private scratch span.
+    internal int CopyRecoverableSigningKey(Span<byte> privateKey, Span<byte> publicKey)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            int publicKeyLength = _publicKey.Length;
+            if (publicKeyLength is not (Secp256k1Recoverable.CompressedPublicKeySizeBytes
+                or Secp256k1Recoverable.UncompressedPublicKeySizeBytes))
+            {
+                throw new CryptographicException(
+                    $"This signer's key pair holds a {publicKeyLength}-byte public half; a secp256k1 signature recovers " +
+                    "to a 33-byte compressed or 65-byte uncompressed SEC1 point, so it cannot recover to PublicKey.");
+            }
+
+            Secp256k1Recoverable.RequirePrivateKeyLength(_privateKey.Length);
+            _privateKey.AsSpan().CopyTo(privateKey);
+            _publicKey.AsSpan().CopyTo(publicKey);
+            return publicKeyLength;
+        }
+    }
+
     /// <summary>
     /// The multicodec-prefixed, multibase-encoded public key (e.g., "z6Mkf...")
     /// </summary>
@@ -233,15 +257,18 @@ public sealed class KeyPair : IDisposable
     public JsonWebKey ToPrivateJwk() => JwkConverter.ToPrivateJwk(this);
 
     /// <summary>
-    /// Deterministically zeroizes the key material (public and private) and marks the instance
-    /// disposed. Idempotent; subsequent key-material access throws
+    /// Deterministically zeroizes this pair's public and private backing arrays and marks the
+    /// instance disposed. Subsequent calls to Dispose are harmless. New key-material access throws
     /// <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <remarks>
-    /// Waits until no call on another thread holds this pair's per-instance lock (for example a
-    /// <see cref="WithPrivateKey{T}"/> borrow or a signing key snapshot) and
-    /// then wipes. Called from inside this pair's own <see cref="WithPrivateKey{T}"/> callback, it
-    /// does not wait: it wipes the span that borrow is reading, so do not dispose a pair there.
+    /// Waits to acquire this pair's lock before wiping the backing arrays. This waits for
+    /// an active <see cref="WithPrivateKey{T}"/> borrow or for a signing call to finish taking
+    /// its snapshot. Once captured, the snapshot can outlive disposal. Ordinary signing wipes
+    /// the private snapshot when the provider returns or throws. Recoverable digest signing
+    /// wipes the private snapshot when signing returns or throws, before checking the signature.
+    /// Disposing this pair from inside its own <see cref="WithPrivateKey{T}"/> callback wipes
+    /// the span the callback is reading immediately. Avoid disposing the pair there.
     /// <see cref="Thread.Interrupt"/> does not end that wait or skip the wipe: if the thread is
     /// interrupted while it waits, this call still wipes the material and returns, and the
     /// interrupt stays pending on the thread, as if it had arrived just after the call returned.

@@ -411,29 +411,31 @@ private scalar never leaves the store.
 **Cancellation (issue #48, 2.0.0):** `KeyPairSigner` honors its token on both signing methods. It
 checks the token after the signer's disposal check, and for `SignDigestAsync` after the
 digest-length and key-type checks too. The key type comes from the key pair's public metadata.
-The check comes before the private key is borrowed or signing begins. A token cancelled by then
-throws `OperationCanceledException`, and nothing is signed. A fault that only borrowing the
-private key can reveal is not reached with a cancelled token. One example is a key pair its owner
+The check comes before the key snapshot or signing begins. A token cancelled by then throws
+`OperationCanceledException`, and nothing is signed. A cancelled token takes precedence over a
+fault revealed while taking the snapshot. One example is a key pair its owner
 disposed elsewhere. `KeyInstanceSigner` adds no check of its own. It passes its token to the store
 on both signing paths, so the store's order applies, including the store's disposal reported
 before the cancellation (FR-7b).
 
-**Disposal during signing (issue #127, 2.0.0):** `KeyPairSigner.SignAsync` validates and
-snapshots the private key into a fixed-size stack buffer under the pair's lock, then releases
-the lock before invoking the provider. It wipes the scratch buffer on every exit. The pair's
-`Dispose` can complete during the provider call, and an already accepted signing call may still
-return its signature. Concurrent ordinary signing calls using the same pair can invoke the
-provider concurrently. Either signing method can throw `ThreadInterruptedException` while
-waiting to take the pair's lock. FR-12b describes the digest path's separate lock scope.
+**Disposal during signing (issue #127, 2.0.0).** Both `KeyPairSigner` signing methods validate
+and snapshot the private key into fixed-size stack storage under the pair's lock, then release
+the lock before signing. `KeyPair.Dispose` can complete once the snapshot is taken, while
+signing or digest recovery is still in progress. An in-flight call may still return a valid
+signature. Each method wipes its private scratch buffer on every exit from signing. An injected
+`ICryptoProvider` can see overlapping calls from ordinary signers sharing one pair. Either
+signing method can throw `ThreadInterruptedException` while waiting to take the pair's lock.
+FR-12b covers the digest path's public-half snapshot and result verification. The in-memory
+key-store backend gate continues to serialize operations on its stored pairs.
 
 **Acceptance criteria:**
 - [ ] Migrated tests (incl. `tests/NetDid.Core.Tests/KeyStore/`) pass unmodified, except those
   for the members 2.0.0 removed, which are deleted or ported to their request-based replacements
   (issue #118).
 - [ ] `KeyPairSigner.SignAsync` output verifies via `ICryptoProvider.Verify` for Ed25519 and P-256.
-- [ ] Four signing calls enter the provider concurrently. `KeyPair.Dispose` completes while the
-  provider calls are still pending. Their signatures verify against the original public key,
-  and a later signing attempt throws `ObjectDisposedException` (issue #127).
+- [ ] `KeyPair.Dispose` completes while an ordinary signing call is blocked inside its provider.
+  On release, the signature verifies against the original public key. A later signing attempt
+  throws `ObjectDisposedException` (issue #127).
 - [ ] A recording `ICapableKeyStore` double proves `KeyInstanceSigner` never reads private key
   material: reading its metadata calls nothing, and one signature is exactly one request naming the
   signer's alias, instance id and algorithm, on both signing paths.
@@ -1352,10 +1354,11 @@ that may never leave its store.
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   Both implementations check the recovery before returning: `KeyInstanceSigner` against its
   snapshot of the public key, and `KeyPairSigner` (PR #125 re-review) against its `KeyPair`'s public half byte for byte (compressed SEC1 at 33 bytes,
-  uncompressed at 65). The pair's lock protects the length check, signing, and copying of the
-  bounded public half. Recovery verification runs after unlocking and can return the signature
-  after `KeyPair.Dispose` completes. A public half with a different length is refused before
-  signing and copying. A pair assembled from mismatched halves or holding the right key in
+  uncompressed at 65). The pair's lock protects the length checks and copying of both
+  halves into fixed-size stack buffers. Signing and recovery verification run after unlocking
+  and can return the signature after `KeyPair.Dispose` completes. The signer wipes the 32-byte
+  private snapshot when signing returns or throws, before recovery verification. A public half
+  with a different length is refused before signing and copying. A pair assembled from mismatched halves or holding the right key in
   another encoding gets
   `CryptographicException` instead of a signature that does not recover to `PublicKey`. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller checks the shape (64 bytes, recovery id 0–3) and
@@ -1370,8 +1373,8 @@ that may never leave its store.
   produced, so it is deterministic exactly when the store is, as `CapableInMemoryKeyStore` is.
   secp256k1-only in this library
   (Ed25519/BLS have no recovery-id concept).
-- Implementations: `KeyPairSigner` (via the `KeyPair.WithKeyMaterial` borrow — no private-key
-  heap copy, per FR-18) and `KeyInstanceSigner` (the `ISigner` that
+- Implementations: `KeyPairSigner` (via a bounded stack snapshot, per FR-18) and
+  `KeyInstanceSigner` (the `ISigner` that
   `ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)` returns pattern-matches to
   `IRecoverableDigestSigner`; it signs through `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`,
   FR-7b). 1.4.0 shipped this through the alias-only `IKeyStore.SignDigestAsync` (a default
@@ -1430,7 +1433,8 @@ that may never leave its store.
   no signature; a public half that is neither 33 nor 65 bytes is refused before signing, so with
   a zero private scalar the caller gets that `CryptographicException`, not the scalar's
   `ArgumentException`, and a 16 MiB public half costs no copy of it (under 64 KiB allocated per
-  call). The recovery check executes after the material borrow returns (issue #127). Through
+  call). Both signing and the recovery check run after the snapshot releases the pair's lock.
+  The private stack span is wiped before recovery (issue #127). Through
   `KeyInstanceSigner` over `CapableInMemoryKeyStore`, a recoverable signature the store's own
   check refuses reaches the caller as `KeyStoreException(Unavailable)` with the
   `CryptographicException` inside, and an ordinary one as `KeyStoreException(Unavailable)`;
@@ -1570,7 +1574,9 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    (`PrivateKey`, `PublicKey`, `MultibasePublicKey`, `ToPublicJwk`, `ToPrivateJwk`,
    `WithPrivateKey`) throws `ObjectDisposedException` (`KeyType` stays readable). The canonical
    private-key copy lives in a **pinned** allocation (`GC.AllocateArray(pinned: true)`) so a
-   compacting GC cannot duplicate the secret before the wipe.
+   compacting GC cannot duplicate the secret before the wipe. Disposal waits for a borrow or
+   for a signing snapshot to finish reading the backing arrays. Once captured, private signing
+   snapshots may outlive disposal and are wiped by the signing method as specified below.
 2. **Borrow API.** `T KeyPair.WithPrivateKey<T>(Func<ReadOnlySpan<byte>, T> use)` lends the
    canonical copy as a span — no heap copy escapes, so repeated use does not multiply unzeroed
    clones. The `PrivateKey` clone getter remains for compatibility; its XML docs point at the
@@ -1582,8 +1588,11 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    store keeps only pairs it copied itself (FR-7b, issue #39), so a caller's pair is never the one
    it wipes. (1.2.0 specified this for `InMemoryKeyStore`, removed in 2.0.0.)
 4. **`KeyPairSigner : IDisposable`.** Owns-and-disposes the wrapped pair by default; a
-   three-argument constructor overload (`ownsKeyPair: false`) makes it non-owning. `SignAsync`
-   gives the provider a temporary key copy under NFR-6.3.
+   three-argument constructor overload (`ownsKeyPair: false`) makes it non-owning. Both signing
+   methods snapshot the private key in bounded stack storage and release the pair's lock before
+   signing. `SignAsync` gives the provider the snapshot under NFR-6.3 and wipes it when the
+   provider returns or throws. `SignDigestAsync` wipes its private snapshot when secp256k1
+   signing returns or throws, before checking recovery against the captured public half.
 5. **Generator/provider intermediates wiped in `finally`:** the Ed25519 expanded scalar and
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`

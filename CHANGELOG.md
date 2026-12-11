@@ -244,10 +244,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public half that belongs to another key, and also one of the right key in any other encoding
   (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
   the first one that recovered to another key, the second one whose recovered key did not equal
-  the `PublicKey` bytes the signer advertised. The signer makes no copy of the private key; it
-  copies the public half only once its length is known to be 33 or 65 bytes. A waiting
-  `KeyPair.Dispose` can acquire the pair's lock after signing and the public-key copy.
-  The recovery check runs after unlocking and can finish after disposal. (#117, #127)
+  the `PublicKey` bytes the signer advertised. (#117)
+- **Breaking change.** `KeyPairSigner.SignAsync` and `SignDigestAsync` sign outside the key
+  pair's lock using bounded stack snapshots. `KeyPair.Dispose` wipes the pair's backing arrays
+  and can return while signing is in flight. An existing signing snapshot can outlive disposal
+  and is wiped when signing returns or throws. Recoverable digest signing wipes the private
+  snapshot before recovery verification. Custom `ICryptoProvider` implementations can now receive
+  overlapping ordinary signing calls for one key pair. The in-memory store still serializes
+  provider calls under its backend gate. (#127)
 
 ### Security
 
@@ -344,11 +348,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching key was already removed and wiped when the clock ran, and a clock that returned got a
   result from the disposed store. A disposed backend has still wiped every key it held, as any backend
   disposal does. (#114)
-
-- `KeyPairSigner.SignAsync` releases the key pair's lock after taking a bounded private-key
-  snapshot. `KeyPair.Dispose` can then complete during the provider call. In-flight signing can
-  finish with the snapshot, which is wiped afterward. Calls sharing the same key pair can
-  now invoke the provider concurrently. (#127)
 
 - `CapableInMemoryKeyStore.SignAsync(KeySignRequest)` checks a DER signature from its crypto
   provider against an upper bound (72, 104 and 141 bytes for `es256-der`, `es384-der` and

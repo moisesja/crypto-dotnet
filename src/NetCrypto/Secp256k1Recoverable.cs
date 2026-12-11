@@ -23,11 +23,11 @@ namespace NetCrypto;
 /// </remarks>
 public static class Secp256k1Recoverable
 {
-    private const int PrivateKeySizeBytes = 32;
+    internal const int PrivateKeySizeBytes = 32;
     private const int DigestSizeBytes = 32;
     private const int SignatureSizeBytes = 64;
-    private const int CompressedPublicKeySizeBytes = 33;
-    private const int UncompressedPublicKeySizeBytes = 65;
+    internal const int CompressedPublicKeySizeBytes = 33;
+    internal const int UncompressedPublicKeySizeBytes = 65;
 
     /// <summary>
     /// Signs a 32-byte digest with a secp256k1 private key, producing a recoverable
@@ -45,8 +45,7 @@ public static class Secp256k1Recoverable
     /// <exception cref="CryptographicException">If signing fails internally (not expected for valid inputs).</exception>
     public static (byte[] Signature64, int RecoveryId) Sign(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> digest32)
     {
-        if (privateKey.Length != PrivateKeySizeBytes)
-            throw new ArgumentException($"secp256k1 private key must be {PrivateKeySizeBytes} bytes, got {privateKey.Length}.", nameof(privateKey));
+        RequirePrivateKeyLength(privateKey.Length);
         if (digest32.Length != DigestSizeBytes)
             throw new ArgumentException($"Digest must be {DigestSizeBytes} bytes, got {digest32.Length}.", nameof(digest32));
 
@@ -62,6 +61,12 @@ public static class Secp256k1Recoverable
             signature.WriteToSpanCompact(compact, out var recoveryId);
             return (compact.ToArray(), recoveryId);
         }
+    }
+
+    internal static void RequirePrivateKeyLength(int length)
+    {
+        if (length != PrivateKeySizeBytes)
+            throw new ArgumentException($"secp256k1 private key must be {PrivateKeySizeBytes} bytes, got {length}.", "privateKey");
     }
 
     /// <summary>
