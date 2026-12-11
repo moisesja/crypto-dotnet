@@ -268,7 +268,7 @@ public class CapabilityHonestyTests
 
         capabilities.Capabilities.Select(c => c.Operation).Distinct().Should().BeEquivalentTo(
             Enum.GetValues<KeyStoreOperation>().Where(operation =>
-                operation is not (KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign)),
+                operation is not (KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign or KeyStoreOperation.BbsPseudonymSign)),
             "without a BBS provider, the store advertises every other operation");
     }
 
@@ -289,7 +289,8 @@ public class CapabilityHonestyTests
             .Should().OnlyContain(c => c.Algorithm == null);
 
         capabilities.Capabilities
-            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign)
+            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or
+                KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign or KeyStoreOperation.BbsPseudonymSign)
             .Should().OnlyContain(c => c.Algorithm != null);
     }
 }

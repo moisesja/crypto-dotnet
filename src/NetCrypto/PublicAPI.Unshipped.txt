@@ -107,3 +107,58 @@ NetCrypto.KeyBbsBlindSignRequest.Messages.get -> System.Collections.Generic.IRea
 NetCrypto.KeyBbsBlindSignRequest.Messages.init -> void
 NetCrypto.KeyStoreOperation.BbsBlindSign = 6 -> NetCrypto.KeyStoreOperation
 static NetCrypto.KeyStoreAlgorithms.BbsBlindBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId
+
+NetCrypto.BbsPseudonymPresentation
+NetCrypto.BbsPseudonymPresentation.BbsPseudonymPresentation(byte[]! Proof, byte[]! Pseudonym) -> void
+NetCrypto.BbsPseudonymPresentation.Proof.get -> byte[]!
+NetCrypto.BbsPseudonymPresentation.Proof.init -> void
+NetCrypto.BbsPseudonymPresentation.Pseudonym.get -> byte[]!
+NetCrypto.BbsPseudonymPresentation.Pseudonym.init -> void
+NetCrypto.BbsPseudonymProfile
+NetCrypto.BbsPseudonymProfile.HolderBindingPseudonym = 1 -> NetCrypto.BbsPseudonymProfile
+NetCrypto.BbsPseudonymProfile.Pseudonym = 0 -> NetCrypto.BbsPseudonymProfile
+NetCrypto.CapableInMemoryKeyStore.SignBbsPseudonymAsync(NetCrypto.KeyBbsPseudonymSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymCommitment(NetCrypto.IBbsPseudonymSecret! secret, NetCrypto.IBbsHolderBindingSecret? holderBinding = null) -> NetCrypto.IBbsPseudonymCommitment!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymIssuerEntropy() -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymSecret() -> NetCrypto.IBbsPseudonymSecret!
+NetCrypto.DefaultBbsCryptoProvider.DerivePseudonymProof(NetCrypto.IBbsPseudonymCredential! credential, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>)) -> NetCrypto.BbsPseudonymPresentation!
+NetCrypto.DefaultBbsCryptoProvider.IsPseudonymAvailable.get -> bool
+NetCrypto.DefaultBbsCryptoProvider.SignPseudonym(System.ReadOnlySpan<byte> privateKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> commitmentWithProof, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.VerifyAndFinalizePseudonym(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsPseudonymCommitment! commitment, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> NetCrypto.IBbsPseudonymCredential?
+NetCrypto.DefaultBbsCryptoProvider.VerifyPseudonymProof(System.ReadOnlySpan<byte> publicKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> proof, System.ReadOnlySpan<byte> pseudonym, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]?
+NetCrypto.IBbsPseudonymCommitment
+NetCrypto.IBbsPseudonymCommitment.CommitmentWithProof.get -> byte[]!
+NetCrypto.IBbsPseudonymCommitment.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.IBbsPseudonymCredential
+NetCrypto.IBbsPseudonymCredential.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.IBbsPseudonymProvider
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymCommitment(NetCrypto.IBbsPseudonymSecret! secret, NetCrypto.IBbsHolderBindingSecret? holderBinding = null) -> NetCrypto.IBbsPseudonymCommitment!
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymIssuerEntropy() -> byte[]!
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymSecret() -> NetCrypto.IBbsPseudonymSecret!
+NetCrypto.IBbsPseudonymProvider.DerivePseudonymProof(NetCrypto.IBbsPseudonymCredential! credential, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>)) -> NetCrypto.BbsPseudonymPresentation!
+NetCrypto.IBbsPseudonymProvider.IsPseudonymAvailable.get -> bool
+NetCrypto.IBbsPseudonymProvider.SignPseudonym(System.ReadOnlySpan<byte> privateKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> commitmentWithProof, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsPseudonymProvider.VerifyAndFinalizePseudonym(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsPseudonymCommitment! commitment, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> NetCrypto.IBbsPseudonymCredential?
+NetCrypto.IBbsPseudonymProvider.VerifyPseudonymProof(System.ReadOnlySpan<byte> publicKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> proof, System.ReadOnlySpan<byte> pseudonym, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]?
+NetCrypto.IBbsPseudonymSecret
+NetCrypto.ICapableKeyStore.SignBbsPseudonymAsync(NetCrypto.KeyBbsPseudonymSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.KeyBbsPseudonymSignRequest
+NetCrypto.KeyBbsPseudonymSignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
+NetCrypto.KeyBbsPseudonymSignRequest.Algorithm.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Alias.get -> string!
+NetCrypto.KeyBbsPseudonymSignRequest.Alias.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.CommitmentWithProof.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.CommitmentWithProof.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Header.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.Header.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.InstanceId.get -> NetCrypto.KeyInstanceId
+NetCrypto.KeyBbsPseudonymSignRequest.InstanceId.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.IssuerEntropy.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.IssuerEntropy.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.KeyBbsPseudonymSignRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, NetCrypto.KeyStoreAlgorithmId Algorithm, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>! Messages, System.ReadOnlyMemory<byte> Header, NetCrypto.BbsPseudonymProfile Profile, System.ReadOnlyMemory<byte> CommitmentWithProof, System.ReadOnlyMemory<byte> IssuerEntropy) -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Messages.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>!
+NetCrypto.KeyBbsPseudonymSignRequest.Messages.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.KeyBbsPseudonymSignRequest.Profile.init -> void
+NetCrypto.KeyStoreOperation.BbsPseudonymSign = 7 -> NetCrypto.KeyStoreOperation
+static NetCrypto.KeyStoreAlgorithms.BbsPseudonymBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId

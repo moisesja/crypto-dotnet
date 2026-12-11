@@ -13,7 +13,7 @@ namespace NetCrypto;
 /// <see cref="KeyType.Bls12381G1"/>. Raw FFI keygen is intentionally internal: there is no public
 /// raw secret/public-key minting helper, keeping the surface minimal and backend-agnostic.
 /// </remarks>
-public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
+public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider, IBbsPseudonymProvider
 {
     private const int SecretKeySize = 32;
     private const int PublicKeySize = 96;
@@ -36,6 +36,7 @@ public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
     // Default for MaxProofMessageCount: the cap CapableInMemoryKeyStore puts on BBS signing
     // (MaxBbsMessageCount), so a proof derived from any signature the store can make verifies.
     internal const int DefaultMaxProofMessageCount = 4096;
+    internal const int DefaultMaxBbsInputBytes = 1024 * 1024;
 
     // First allocation of a list snapshot; it doubles from here as elements arrive.
     private const int InitialSnapshotCapacity = 16;

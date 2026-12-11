@@ -441,6 +441,18 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
         throw new KeyStoreException(KeyStoreError.Unsupported, "This store does not support blind BBS signing.");
     }
 
+    /// <summary>Validate a pseudonym commitment and issue a signature using an advertised issuer key.</summary>
+    /// <param name="request">The key reference, profile, issuer inputs and holder commitment.</param>
+    /// <param name="ct">A token to cancel before the signing key is read.</param>
+    /// <returns>The 80-byte signature. Send the supplied issuer entropy with it to the holder.</returns>
+    /// <exception cref="ArgumentException">The request, commitment or issuer entropy is invalid.</exception>
+    /// <exception cref="KeyStoreException">The operation is unsupported or the backend failed.</exception>
+    Task<byte[]> SignBbsPseudonymAsync(KeyBbsPseudonymSignRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        throw new KeyStoreException(KeyStoreError.Unsupported, "This store does not support BBS pseudonym signing.");
+    }
+
     /// <summary>
     /// Performs ECDH against a stored key-agreement key under an explicitly named advertised
     /// algorithm, returning the raw shared secret Z.
