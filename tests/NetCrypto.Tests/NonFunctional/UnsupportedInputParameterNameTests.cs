@@ -232,10 +232,13 @@ public class UnsupportedInputParameterNameTests
     {
         // The documented boundary of the ArgumentException above: the other off-curve shapes keep
         // their CryptographicException (unchanged by #113).
+        // A fixed vector, not a search through IsValidEcPoint (which shares DecompressEcPoint with
+        // the converter under test): x = 1 on P-256, where x³ − 3x + b is a quadratic non-residue,
+        // so no point has this x. The same vector as ReviewRegressionTests'
+        // FromPublicKey_OffCurveCompressedPoint_ThrowsArgumentException.
         var compressedP256 = new byte[33];
         compressedP256[0] = 0x02;
-        for (byte x = 1; KeyType.P256.IsValidEcPoint(compressedP256) || compressedP256[32] == 0; x++)
-            compressedP256[32] = x;
+        compressedP256[32] = 0x01;
         var uncompressed = new byte[65];
         uncompressed[0] = 0x04;
         uncompressed[32] = 5;
