@@ -978,3 +978,17 @@ when a PR merges with a gate still running, the orchestrator owns that gate's re
 → Rule: when a PR merges while its adversarial round or sweep is still running, wait for the
 result. Verify any `src/` defect or false claim against `main`, and file it the same day. Do not
 let it die with the sub-orchestrator.
+
+## L50 — Affine validation and pass-through need distinct checks
+
+The #131 external review found that a test grouped field-range, zero-coordinate and
+affine-equation failures under one assertion. Each reaches a different validator branch, and
+the first failure hid the remaining cases. The review also found that the normalizer treated the
+one-byte SEC1 infinity encoding differently from other pass-through inputs.
+
+The follow-up split the cases into named theory rows and checked exact supported SEC1
+conversions against published points. The pass-through cases now pin whether the caller's
+array is returned and check the stricter import behavior separately.
+
+→ Rule: [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md), step 4.
+The normalizer and strict import contracts live in FR-19 and NFR-3.

@@ -1,24 +1,34 @@
 # Issue #129 · NIST public-key normalization
 
-- [x] Branch before the first edit. Base is #130 at `7628ecb`.
-- [x] Use the approved 2.0.0 milestone plan.
-- [x] Apply FR-19 and NFR-3 to NIST compression. Check the entire affine point before reducing it to X and Y parity. Validate and serialize the same snapshots of the input. Reject the SEC1 infinity encoding with `ArgumentException(publicKey)`.
+- [x] Branch before the first edit. Started on #130 at `7628ecb`. The FFI changes landed in `main` in merge `1e7a840` at head `12486d6`. #131 was retargeted to `main` and received that base in `b200369`.
+- [x] Use the approved plan for the [2.0.0 milestone](https://github.com/moisesja/crypto-dotnet/milestone/12).
+- [x] Apply FR-19 and NFR-3 to NIST compression. Check the entire affine point before compressing it. Validate and serialize the same snapshots of the input. Preserve by-reference pass-through of other encodings and confirm strict import rejects SEC1 infinity.
 - [x] Trace the existing independent boundaries. Check raw public-key import, JWK import/export, NetCid byte decoding followed by public-key import, and transfer factories followed by store import. Record the failure contract of each path.
 - [x] Add deterministic tests for NIST validation and identity rejection on all three curves, and run existing BCL and generated-key round trips. Use a harmless parameter-name mutation to check the assertion independently. Run the relevant NFR-3 suite and the full native-enabled managed suite.
 - [x] Update the PRD, XML comments and CHANGELOG, and obtain independent defensive review.
-- [ ] Open a stacked PR.
+- [x] Open [PR #131](https://github.com/moisesja/crypto-dotnet/pull/131).
 - [ ] Record external review and successful checks for the final revision.
 
 ## Review
 
 The production fix validates the same bounded snapshot it encodes or returns. The
-independent defensive review confirmed the snapshot and failure contracts. Its test
-finding was addressed by adding a separate out-of-range Y check for JWK import.
+independent Codex reviewer `defensive_review` checked the initial snapshot, argument types and
+names, and independent import boundaries. The reviewer requested out-of-range Y coverage for
+JWK import, which the revised tests include. The check-copy ordering is verified by source review.
+The methods expose no deterministic synchronization point for a test that races input mutation.
+
+The [owner's external review at `b200369`](https://github.com/moisesja/crypto-dotnet/pull/131#pullrequestreview-6300457125)
+confirmed the production validation and requested separate tests for each failure mode, a consistent
+pass-through policy, clearer API and security documentation, and additional verification.
+The independent Codex reviewer `defensive_review` checked the revised source and tests and
+found the pass-through, strict import, conformance and exception contracts consistent.
+
+### Defensive input-validation sweep
 
 | Entry point | Absent or wrong shape | Invalid point | Valid control |
 | --- | --- | --- | --- |
-| `NormalizeToCompressed` | Null names `publicKey`. Unrecognized length/prefix passes through under the normalizer contract. | Fixed-width invalid affine points and SEC1 infinity name `publicKey`. | Generated and BCL-exported points round-trip. |
-| `ToUncompressed` | Existing tests pin null, length and prefix errors. | Uses the same validator for uncompressed NIST input. | Returns an independent validated copy. |
+| `NormalizeToCompressed` | Null names `publicKey`. Empty, unrecognized length/prefix and one-byte SEC1 infinity pass through by reference. | Separate cases for the affine equation, X range, Y range and zero coordinates name `publicKey` on all three curves. | Generated and BCL-exported points round-trip. Published base points match their compressed SEC1 bytes. |
+| `ToUncompressed` | Existing tests pin null, length and prefix errors. SEC1 infinity names `publicKey` on all four EC curves. | Separate cases reach the same affine and coordinate checks for uncompressed NIST input. | Returns an independent validated copy. Published compressed base points decode to the published coordinates. |
 | `FromPublicKey` | Requires compressed SEC1 and names `publicKey` for a length fault. | Checks the compressed point before constructing a reference and names `publicKey`. | Accepts canonical output from the normalizer. |
 | NetCid Multibase and Multicodec | Decode the transport and codec. | Public-key validation occurs at `FromPublicKey`. | The decoded input enters through the same public-key import. |
 | JWK import and export | Existing tests pin required coordinates and shape errors. | Both paths check affine coordinates. Their public contract uses `CryptographicException` for an off-curve point. | Importing the exported JWK returns the canonical point. |
@@ -26,13 +36,28 @@ finding was addressed by adding a separate out-of-range Y check for JWK import.
 | `IsValidEcPoint`, verify, and agreement | Use the existing shape gates and EC import. | EC import validates both coordinates. `IsValidEcPoint` reports `false`. | Existing provider, predicate and boundary tests pass. |
 | `KeyInstanceSigner` | Validates the supplied key when constructing the signer. | Uses `ToUncompressed` for SEC1 validation. | Existing constructor tests cover both SEC1 forms. |
 
-The locked Rust library built on macOS arm64. The Release solution build passed
-with zero warnings and errors. The focused NFR-3 and companion suite passed 570
-tests. The full native-enabled managed suite passed 2,808 core tests and 49
-external-store tests. The Keys sample completed successfully.
+The sweep covers the public entry points and three input families above. Its evidence comes from
+ordinary public contract tests and tracing the shape checks, bounded copies, validation call sites
+and exception mapping. JWK's documented off-curve exception predates this change. The tests pin
+that boundary separately from the normalizer's parameter-named exception.
 
-An isolated build with the validation exception deliberately naming `keyType`
-failed all three curve cases at the parameter-name assertion. Validation stayed
-enabled throughout. Verification uses the corrected boundary and an independent
-defensive source review. Exploit-oriented steps from the adversarial skill and
-full validation removal were outside this verification.
+The initial native-enabled suite passed 2,808 core and 49 external-store tests on macOS arm64.
+An isolated initial build with the validation exception naming `keyType` failed three
+curve cases at the parameter-name assertion.
+
+The revision after external review separates field-range, zero-coordinate and affine-equation
+cases. The valid controls use the published base points from
+[NIST SP 800-186 §§3.2.1.3–3.2.1.5](https://doi.org/10.6028/NIST.SP.800-186).
+An isolated fail-closed probe makes the validator deliberately reject a valid base point only
+when it receives both exact published coordinate byte sequences for that curve. This checks
+validator wiring and failure propagation while the validation remains active. All three
+published-point tests failed with the probe's diagnostic and passed in the unmodified build.
+
+The locked Rust build and warning-free Release solution build passed on macOS arm64.
+The focused suite passed 698 tests across normalization, strict SEC1 import, JWK conversion,
+key input validation and key-instance signer boundaries. The Keys sample passed. The
+cross-platform checks are pending for this revision.
+
+The full validation revert, exploit-oriented adversarial pass and the requested substitution
+vectors remain outside this verification. The defensive results are limited to the corrected
+boundary and the ordinary contract cases above.
