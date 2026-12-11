@@ -7,8 +7,9 @@ namespace NetCrypto;
 /// <summary>
 /// The return-path check for a recoverable secp256k1 signature that some other component
 /// produced (FR-7b rule 11, NFR-6.2): shape, low-S, and recovery to an expected public key.
-/// Shared by <see cref="CapableInMemoryKeyStore"/>, which checks its producer's output, and
-/// <see cref="KeyInstanceSigner"/>, which checks its store's.
+/// Shared by <see cref="CapableInMemoryKeyStore"/>, which checks its producer's output,
+/// <see cref="KeyInstanceSigner"/>, which checks its store's, and <see cref="KeyPairSigner"/>,
+/// which checks its own against its key pair's public half.
 /// </summary>
 internal static class RecoverableSignatureCheck
 {

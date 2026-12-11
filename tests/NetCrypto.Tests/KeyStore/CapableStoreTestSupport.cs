@@ -51,6 +51,21 @@ internal static class LongestDerSignature
         throw new InvalidOperationException("No signature with both top bits set in 256 attempts.");
     }
 
+    /// <summary>
+    /// A well-formed DER <c>SEQUENCE { INTEGER r, INTEGER s }</c> with <c>r = s = 2^520</c>, built
+    /// by hand: the shape and length, 139 bytes, of the longest real P-521 signature. Each value is
+    /// 66 bytes with top byte <c>0x01</c>, below the order and with its top bit clear, so it takes
+    /// no leading zero; the 136-byte content needs the long-form length <c>0x81 0x88</c>. It is not
+    /// a signature by any key a test generates, so it reaches verification and fails there.
+    /// </summary>
+    internal static byte[] ShapedLikeTheLongestP521()
+    {
+        var value = new byte[66];
+        value[0] = 0x01;
+        byte[] integer = [0x02, (byte)value.Length, .. value];
+        return [0x30, 0x81, (byte)(2 * integer.Length), .. integer, .. integer];
+    }
+
     private static void WriteInteger(Span<byte> target, BigInteger value, int coordinateLength)
     {
         target[0] = 0x02;

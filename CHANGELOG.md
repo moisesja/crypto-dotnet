@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   third-party store can return it; the signer refuses data over the capability's `MaxInputBytes`
   before copying it or calling the store. An EC public key in the info may be compressed or
   uncompressed SEC1, and must be a point on the curve; the signer keeps the form it is given.
+  Its `MultibasePublicKey` encodes those bytes as given, as `StoredKeyInfo.MultibasePublicKey`
+  does for the same info, so for an uncompressed key it is not the compressed-key multikey the
+  multicodec table defines, and not an interoperable Multikey or did:key value.
   What the store throws is classified by origin: `KeyNotFoundException` and `KeyStoreException`
   pass through as the same instance, `OperationCanceledException` only when the caller's token is
   cancelled, and `ObjectDisposedException` only from a `CapableInMemoryKeyStore` that is
@@ -181,12 +184,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking change.** `IRecoverableDigestSigner.SignDigestAsync` no longer promises RFC 6979
   determinism, that is, identical bytes when the same digest is signed again. It promises a
   valid signature: a 64-byte low-S `R‖S` and a raw recovery id 0–3 that recover to `PublicKey`
-  over the digest. An implementation backed by an HSM or KMS may choose a random nonce on every
-  call. The library's own implementations are unchanged: `KeyPairSigner` is deterministic, and
-  `KeyInstanceSigner` over `CapableInMemoryKeyStore` returns that store's deterministic
-  signatures. Callers that
-  compared signature bytes across retries must recover the public key from the signature and
-  compare that instead. (#117)
+  over the digest. `KeyInstanceSigner` and `KeyPairSigner` check that recovery before returning (for `KeyPairSigner` see the next entry). An implementation backed
+  by an HSM or KMS may choose a random nonce on every call. The library's own implementations keep their determinism:
+  `KeyPairSigner` is deterministic, and `KeyInstanceSigner` over `CapableInMemoryKeyStore` returns
+  that store's deterministic signatures. To validate a
+  result, check that it is 64 bytes with a recovery id of 0–3 and `S ≤ n/2` (recovery alone also
+  accepts the high-S twin), then recover the public key from it over the digest you asked to have
+  signed and compare it with the key you expect. That cannot tell a retry from a second signing of the same digest, since
+  both recover to the same key: code that compared signature bytes to recognize or deduplicate an
+  operation must use its own application request id instead. (#117)
+- **Breaking change.** `KeyPairSigner.SignDigestAsync` checks that its signature recovers to the
+  key pair's public half byte for byte, as compressed SEC1 when that half is 33 bytes and as
+  uncompressed SEC1 otherwise, and throws `CryptographicException` when it does not. That refuses a
+  public half that belongs to another key, and also one of the right key in any other encoding
+  (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
+  the first one that recovered to another key, the second one whose recovered key did not equal
+  the `PublicKey` bytes the signer advertised.
+  `KeyPairSigner.SignAsync` is unchanged and does not check the halves. (#117)
 
 ### Security
 

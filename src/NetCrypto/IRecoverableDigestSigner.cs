@@ -16,12 +16,21 @@ namespace NetCrypto;
 /// wallet layer's responsibility and are deliberately absent from this library.
 /// </para>
 /// <para>
-/// <b>Validity, not identical bytes.</b> An implementation returns a <em>valid</em> recoverable
+/// <b>Validity, not identical bytes.</b> The contract is a <em>valid</em> recoverable
 /// signature: a 64-byte <c>R‖S</c> with <c>S ≤ n/2</c> and a raw recovery id 0–3 that recovers,
-/// over the given digest, to <see cref="PublicKey"/>. It does not promise the same bytes when
-/// the same digest is signed again: an implementation backed by an HSM or KMS may choose a
-/// random nonce on every call. A caller that needs to recognize a retry's result recovers the
-/// public key from it rather than comparing bytes. In this library <see cref="KeyPairSigner"/>
+/// over the given digest, to <see cref="PublicKey"/>. Both implementations in this library
+/// check that recovery before they return a signature: <see cref="KeyInstanceSigner"/> against
+/// its snapshot of the public key, and
+/// <see cref="KeyPairSigner"/> against its <see cref="KeyPair"/>'s public half, so a pair
+/// assembled from mismatched halves gets a <see cref="System.Security.Cryptography.CryptographicException"/>.
+/// The contract does not promise the same bytes when the same digest is signed again: an
+/// implementation backed by an HSM or KMS may choose a random nonce on every call.
+/// To validate a result, check that the signature is 64 bytes, its recovery id is 0–3 and its
+/// <c>S</c> is at most <c>n/2</c> (recovery alone also accepts the high-S twin, see
+/// <see cref="Secp256k1Recoverable.RecoverPublicKey"/>), then recover the public key from it over
+/// the digest you asked to have signed and compare that with the key you expect. Recovery cannot tell a retry from a second signing of
+/// the same digest, since both recover to the same key, so to recognize or deduplicate an operation
+/// use your application's own request id, never the signature bytes or the recovered key. In this library <see cref="KeyPairSigner"/>
 /// is deterministic (RFC 6979 nonces, through <see cref="Secp256k1Recoverable.Sign"/>).
 /// <see cref="KeyInstanceSigner"/> returns what its store produced, so it is deterministic
 /// exactly when the store is, as <see cref="CapableInMemoryKeyStore"/> is.
@@ -47,10 +56,15 @@ public interface IRecoverableDigestSigner
     /// <returns>
     /// A valid recoverable signature: the 64-byte compact <c>R‖S</c>, low-S normalized
     /// (<c>S ≤ n/2</c>), and the raw recovery id 0–3, which together recover to
-    /// <see cref="PublicKey"/> over <paramref name="digest32"/>. Signing the same digest again may
-    /// give different bytes; see the remarks on <see cref="IRecoverableDigestSigner"/>.
+    /// <see cref="PublicKey"/> over <paramref name="digest32"/>; the library's implementations
+    /// check that recovery before returning. Signing the same digest again may give different
+    /// bytes; see the remarks on <see cref="IRecoverableDigestSigner"/> for how to validate a
+    /// result and how to recognize a repeated operation.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="digest32"/> is not 32 bytes.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">The implementation
+    /// produced, or was handed, a signature that is not a valid result as defined above; the
+    /// library's two implementations throw it rather than return such a signature.</exception>
     /// <exception cref="NotSupportedException">The backing key's type does not support
     /// recoverable ECDSA (non-secp256k1 in this library).</exception>
     Task<RecoverableSignature> SignDigestAsync(ReadOnlyMemory<byte> digest32, CancellationToken ct = default);

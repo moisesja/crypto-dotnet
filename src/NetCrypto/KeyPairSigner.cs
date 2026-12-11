@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace NetCrypto;
 
 /// <summary>
@@ -76,6 +78,12 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Unlike <see cref="SignDigestAsync"/>, this method does not check that the key pair's public
+    /// half belongs to its private half. <see cref="ISigner"/> makes no such promise, and the check
+    /// would cost either a verification per signature or a public-key derivation per signer. A
+    /// pair from <see cref="DefaultKeyGenerator"/> always matches.
+    /// </remarks>
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer reports that first; a fault that only borrowing the
@@ -94,11 +102,22 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <remarks>
     /// Deterministic: this signer signs through <see cref="Secp256k1Recoverable.Sign"/>, with
     /// RFC 6979 nonces, so the same key and digest always give the same signature and recovery id.
-    /// The signature recovers to <see cref="PublicKey"/> when the key pair's public half belongs
-    /// to its private half. This signer does not check that, so a <see cref="KeyPair"/> assembled
-    /// from mismatched halves gives a signature that recovers to the private key's own public key.
+    /// Before returning, it checks that the signature recovers, over its own copy of the digest,
+    /// to <see cref="PublicKey"/> byte for byte, as <see cref="IRecoverableDigestSigner"/>
+    /// promises: as compressed SEC1 when the key pair's public half is 33 bytes, and as
+    /// uncompressed SEC1 otherwise. A <see cref="KeyPair"/> whose public half belongs to another
+    /// key, or holds the right key in another encoding (hybrid <c>0x06</c>/<c>0x07</c>, raw
+    /// <c>x‖y</c>, a stray prefix or trailing byte), therefore gets a
+    /// <see cref="CryptographicException"/>, never a signature that does not recover to
+    /// <see cref="PublicKey"/>.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The signer has been disposed.</exception>
+    /// <exception cref="CryptographicException">The signature does not recover to
+    /// <see cref="PublicKey"/>: the key pair's public half belongs to another key, or is not a
+    /// compressed (33-byte) or uncompressed (65-byte) SEC1 encoding.</exception>
+    /// <exception cref="ArgumentException">The key pair's private key is not a valid secp256k1
+    /// scalar (not 32 bytes, zero, or not below the curve order); the exception names
+    /// <c>privateKey</c>, the key pair's, not a parameter of this method.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before
     /// signing began. A disposed signer, a digest that is not 32 bytes, and a key that is not
     /// secp256k1 are reported first; a fault that only borrowing the private key can reveal is
@@ -113,11 +132,27 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
                 $"Recoverable digest signing requires a secp256k1 key; this signer holds {_keyPair.KeyType}.");
         ct.ThrowIfCancellationRequested();
 
+        // One snapshot of the digest, so the check below covers exactly the bytes that were signed.
+        var digest = digest32.ToArray();
+
         // Borrow instead of reading KeyPair.PrivateKey: the clone-per-read getter would leave one
         // unzeroed private-key copy on the heap per signature.
         var (signature, recoveryId) = _keyPair.WithPrivateKey(
-            privateKey => Secp256k1Recoverable.Sign(privateKey, digest32.Span));
-        return Task.FromResult(new RecoverableSignature(signature, recoveryId));
+            privateKey => Secp256k1Recoverable.Sign(privateKey, digest));
+
+        // The interface promises a signature that recovers to PublicKey. KeyPair's public half is
+        // whatever its creator supplied, so check it rather than assume it.
+        try
+        {
+            return Task.FromResult(RecoverableSignatureCheck.CopyAndCheck(
+                digest, _keyPair.PublicKey, new RecoverableSignature(signature, recoveryId)));
+        }
+        catch (CryptographicException ex)
+        {
+            throw new CryptographicException(
+                "The signature does not recover to this signer's PublicKey: the key pair's public half belongs " +
+                "to another key, or is not a compressed or uncompressed SEC1 encoding.", ex);
+        }
     }
 
     /// <summary>

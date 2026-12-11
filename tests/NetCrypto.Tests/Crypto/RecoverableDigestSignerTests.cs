@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
 
@@ -29,6 +30,157 @@ public class RecoverableDigestSignerTests
 
     private readonly DefaultKeyGenerator _keyGen = new();
     private readonly DefaultCryptoProvider _crypto = new();
+
+    // --- PR #125 re-review: KeyPairSigner must not break the interface's recovery guarantee ---
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_MismatchedKeyPairHalves_AreRejected_NotSignedForAnotherKey()
+    {
+        // A KeyPair is caller-assembled: its public half can belong to another key. The interface
+        // promises a signature that recovers to PublicKey, so the signer refuses rather than
+        // return one that recovers to the private key's own public key.
+        using var a = _keyGen.Generate(KeyType.Secp256k1);
+        using var b = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = b.PublicKey, PrivateKey = a.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("mismatched halves"u8);
+
+        var act = () => signer.SignDigestAsync(digest);
+
+        await act.Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not recover to this signer's PublicKey*");
+    }
+
+    public static TheoryData<string> PublicHalvesThatAreNotTheKeyAsCompressedOrUncompressedSec1() => new()
+    {
+        "negated point, compressed (other parity prefix)",
+        "negated point, uncompressed (y replaced by p - y)",
+        "the right key in hybrid encoding (0x06/0x07)",
+        "the right key as raw x||y (64 bytes)",
+        "the right key, compressed, with a trailing byte",
+    };
+
+    [Theory]
+    [MemberData(nameof(PublicHalvesThatAreNotTheKeyAsCompressedOrUncompressedSec1))]
+    public async Task KeyPairSigner_ThroughTheInterface_APublicHalfThatIsNotTheKeyInCompressedOrUncompressedSec1_IsRejected(string variant)
+    {
+        // PR #125 adversarial round 4: the check is byte-for-byte against the advertised public
+        // half, read as compressed SEC1 when it is 33 bytes and uncompressed otherwise. The negated
+        // point is another key; the other encodings of the right key are not PublicKey's bytes.
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        var compressed = key.PublicKey;
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(compressed);
+        var p = BigInteger.Parse("0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", NumberStyles.HexNumber);
+        var negatedY = new byte[32];
+        var rawNegatedY = (p - new BigInteger(uncompressed.AsSpan(33), isUnsigned: true, isBigEndian: true))
+            .ToByteArray(isUnsigned: true, isBigEndian: true);
+        rawNegatedY.CopyTo(negatedY, 32 - rawNegatedY.Length);
+        byte[] halfFor = variant switch
+        {
+            "negated point, compressed (other parity prefix)" =>
+                [(byte)(compressed[0] ^ 0x01), .. compressed.AsSpan(1)],
+            "negated point, uncompressed (y replaced by p - y)" =>
+                [0x04, .. uncompressed.AsSpan(1, 32), .. negatedY],
+            "the right key in hybrid encoding (0x06/0x07)" =>
+                [(byte)((uncompressed[64] & 1) == 0 ? 0x06 : 0x07), .. uncompressed.AsSpan(1)],
+            "the right key as raw x||y (64 bytes)" => uncompressed.AsSpan(1).ToArray(),
+            _ => [.. compressed, 0x00],
+        };
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = halfFor, PrivateKey = key.PrivateKey }, _crypto);
+
+        var act = () => signer.SignDigestAsync(SHA256.HashData("not PublicKey's bytes"u8));
+
+        await act.Should().ThrowExactlyAsync<CryptographicException>(variant);
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_MismatchedHalves_WithACancelledToken_ReportsTheCancellation_AndSignsNothing()
+    {
+        // The recovery check comes after signing, so it changes nothing about the order: a
+        // cancelled token still stops the call before the private key is borrowed.
+        using var a = _keyGen.Generate(KeyType.Secp256k1);
+        using var b = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = b.PublicKey, PrivateKey = a.PrivateKey }, _crypto);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => signer.SignDigestAsync(new byte[32], cts.Token))
+            .Should().ThrowExactlyAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_ADigestTheCallerRewritesDuringTheCall_IsSignedAndCheckedAsOneSnapshot()
+    {
+        // The check covers exactly the bytes that were signed: both use one snapshot of the
+        // caller's digest. A signer that signed the caller's live buffer and checked a separate
+        // copy would reject (or mis-sign) whenever the caller rewrote the buffer in between.
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        using var signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = key.PrivateKey }, _crypto);
+        var buffer = new byte[32];
+        var stop = 0;
+        var mutator = new Thread(() =>
+        {
+            var rnd = new Random(1);
+            while (Volatile.Read(ref stop) == 0)
+                buffer[rnd.Next(32)] ^= (byte)rnd.Next(1, 256);
+        }) { IsBackground = true };
+        mutator.Start();
+
+        var failures = new List<Exception>();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (sw.ElapsedMilliseconds < 1500 && failures.Count == 0)
+            {
+                try
+                {
+                    await ((IRecoverableDigestSigner)signer).SignDigestAsync(buffer);
+                }
+                catch (CryptographicException ex)
+                {
+                    failures.Add(ex);
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref stop, 1);
+            mutator.Join(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        }
+
+        failures.Should().BeEmpty("the digest is snapshotted once, and that snapshot is what is signed and checked");
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_UncompressedPublicHalfOfTheSameKey_IsAccepted_AndRecoversInThatForm()
+    {
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(key.PublicKey);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = uncompressed, PrivateKey = key.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("uncompressed public half"u8);
+
+        var (signature64, recoveryId) = await signer.SignDigestAsync(digest);
+
+        Secp256k1Recoverable.RecoverPublicKey(digest, signature64, recoveryId, compressed: false)
+            .Should().Equal(uncompressed).And.Equal(signer.PublicKey.ToArray());
+    }
+
+    [Fact]
+    public async Task KeyPairSigner_ThroughTheInterface_ConsistentKeyPair_IsAccepted_AndRecoversToPublicKey()
+    {
+        using var key = _keyGen.Generate(KeyType.Secp256k1);
+        IRecoverableDigestSigner signer = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = key.PrivateKey }, _crypto);
+        var digest = SHA256.HashData("consistent halves"u8);
+
+        var (signature64, recoveryId) = await signer.SignDigestAsync(digest);
+
+        Secp256k1Recoverable.RecoverPublicKey(digest, signature64, recoveryId, compressed: true)
+            .Should().Equal(signer.PublicKey.ToArray());
+    }
 
     // --- Round-trip through the in-repo oracle: recovered key == signer's public key ---
 

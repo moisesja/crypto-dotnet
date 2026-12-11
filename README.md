@@ -121,12 +121,19 @@ other request names. The three new members replace alias-only `IKeyStore` member
   `MaxInputBytes` before calling you, signs through your request-based members (so a stale
   instance gets `KeyNotFoundException` from you), and checks every signature you return against
   its own snapshot of the public key, after checking its length and before copying it. An EC
-  public key may be compressed or uncompressed SEC1; the signer keeps the form you give it.
+  public key may be compressed or uncompressed SEC1; the signer keeps the form you give it, and
+  its `MultibasePublicKey` encodes those bytes as given, as `StoredKeyInfo.MultibasePublicKey`
+  does, so for an uncompressed key it is not the compressed-key multikey the multicodec table
+  defines (not an interoperable Multikey or did:key value).
   Report failures through the taxonomy: the signer passes your `KeyNotFoundException` and
   `KeyStoreException` through unchanged, an `OperationCanceledException` only when the caller's
   token is cancelled, and an `ObjectDisposedException` only from a disposed
   `CapableInMemoryKeyStore`. Anything else you throw, an `ArgumentException` included, reaches
-  the caller as `KeyStoreException(Unavailable)` with your exception inside.
+  the caller as `KeyStoreException(Unavailable)` with your exception inside. Throw an
+  `OperationCanceledException` itself, never wrapped in an `AggregateException` (as `.Wait()` and
+  `.Result` wrap it): the signer passes a cancellation only when it is an
+  `OperationCanceledException` and the caller's token is cancelled, so a wrapped one reaches the
+  caller as `Unavailable`.
 - `ListKeysAsync()` lists every key in the namespace with its alias, key type, public key and a
   `KeyInstanceId` (never `default`). It is how a caller learns the instance an alias holds.
 
