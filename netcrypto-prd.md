@@ -2040,15 +2040,31 @@ if one is needed, has a reachability note in the crate's `.cargo/audit.toml`.
 
 ### FR-21 — `release.yml` (on tag `v*`)
 
-Before any build, the release workflow checks that the tag matches `NetCryptoVersion`, the changelog has an empty `[Unreleased]` section followed by dated release notes for the version, and `PublicAPI.Unshipped.txt` contains no API entries. Change lists and category headings belong inside release sections. HTML comments and link references do not count as notes.
+Before any native build, the release workflow checks that the tagged commit is reachable
+from `origin/main` and has a successful `build.yml` push run on `main` for its exact SHA. The
+metadata check then requires that the tag matches `NetCryptoVersion`, the changelog has an
+empty `[Unreleased]` section followed by dated release notes for the version, and
+`PublicAPI.Unshipped.txt` contains no API entries. Change lists and category headings belong
+inside release sections. HTML comments and link references do not count as notes.
 
 The release workflow calls the FR-20 Rust audit before building native artifacts.
 The package step runs `dotnet pack -warnaserror` so that NuGet audit warnings
 during the release restore fail the package step.
 
+The publish job runs in the protected `nuget-release` environment. The environment admits
+`v*` tags and requires approval from `moisesja`, the GitHub release and NuGet account owner.
+That account can approve a deployment it starts. The GitHub tag ruleset restricts creation,
+update and deletion of `v*` tags to maintainers. On NuGet, the Trusted Publishing policy is
+scoped to `NetCrypto` and matches the environment and `release.yml` workflow in
+`moisesja/crypto-dotnet`. The workflow exchanges OIDC for a short-lived NuGet API key.
+
 Builds all five RIDs: `linux-x64` and `linux-arm64` on ubuntu (arm64 via `cross` or an arm64 runner); `osx-arm64` and `osx-x64` on a macOS runner (`x86_64-apple-darwin` target added); `win-x64` natively on windows. Artifacts are assembled into `src/NetCrypto/runtimes/{rid}/native/` with the exact filenames .NET probes for (`libzkryptium_ffi.dylib` / `libzkryptium_ffi.so` / `zkryptium_ffi.dll`); then `dotnet pack`; SHA-256 checksums of all five binaries and the `.nupkg` are published as release assets; push to NuGet gated on all prior jobs.
 
 **Acceptance criteria:**
+- [ ] A tagged commit outside `main` or without a successful main push run of `build.yml` is
+  rejected before any native build.
+- [ ] GitHub shows an active `v*` tag ruleset and the `nuget-release` environment's tag and
+  reviewer rules. NuGet shows the matching Trusted Publishing policy scoped to `NetCrypto`.
 - [ ] A dry-run tag produces a `.nupkg`; `unzip -l` shows all five `runtimes/{rid}/native/` entries with correct filenames.
 - [ ] Checksum file lists six entries (5 binaries + nupkg).
 - [ ] Repo after release contains no new binaries (`git status` clean; `.gitignore` rule verified).

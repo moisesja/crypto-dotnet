@@ -486,6 +486,22 @@ The repository itself is source-only — every shipped binary is cross-compiled 
 tag-triggered release workflow from pinned sources, with SHA-256 checksums published
 as release assets.
 
+### Releasing NetCrypto
+
+Wait for the `build.yml` push run on `main` to succeed for the commit you intend to release, then
+tag that commit. Before building native artifacts, `release.yml` checks the tagged commit is on
+`origin/main` and has a successful main push run of `build.yml` for that exact commit. The
+release metadata checks also run before the native build.
+
+`moisesja` owns the publishing process and the NuGet account for `NetCrypto`. Before using the
+release workflow, configure GitHub's `nuget-release` environment to require approval from
+`moisesja`, who can approve a
+deployment they start. Keep its deployment rule limited to `v*` tags and the repository's
+`v*` tag ruleset limited to maintainers for creation, update and deletion. The NuGet Trusted
+Publishing policy for `NetCrypto` must match owner `moisesja`, repository `crypto-dotnet`,
+workflow `release.yml` and environment `nuget-release`. Scope updates to the existing package
+with the exact pattern `NetCrypto`. [GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) · [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+
 ## Architecture notes
 
 - **Single provider, swappable via DI (Posture 1).** `DefaultCryptoProvider` implements

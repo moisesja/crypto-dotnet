@@ -24,17 +24,27 @@ on:
   push:
     tags: ['v*']
 
-# Least privilege at the workflow level: natives/pack/smoke only build, test, and
-# upload artifacts, so they get read-only. The publish job alone is granted
-# contents: write (below), since only it creates the GitHub release.
+# Least privilege at the workflow level: build, test and upload jobs have
+# read-only contents access. Admission also reads workflow runs. Only publish
+# can create the GitHub release or request a NuGet OIDC token.
 permissions:
   contents: read
 
 jobs:
   release-metadata:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a main commit with successful build CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/check-release-commit.py
       - name: Check tag, version, public API and changelog
         run: python3 .github/check-release.py "$GITHUB_REF_NAME"
 
@@ -236,6 +246,7 @@ jobs:
   publish:
     name: publish (NuGet + release assets)
     needs: [pack, smoke]
+    environment: nuget-release
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the GitHub release
@@ -262,7 +273,8 @@ jobs:
 
       # NuGet Trusted Publishing (OIDC): exchange the GitHub OIDC token for a short-lived
       # (1-hour) NuGet API key — no long-lived secret stored in the repo. Requires a Trusted
-      # Publishing policy on nuget.org for owner=moisesja, repo=crypto-dotnet, workflow=release.yml.
+      # Publishing policy scoped to NetCrypto on nuget.org for owner=moisesja,
+      # repo=crypto-dotnet, workflow=release.yml, environment=nuget-release.
       # Run this immediately before the push so the temporary key does not expire.
       - name: NuGet login (OIDC → short-lived API key)
         id: nuget-login
