@@ -68,6 +68,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     info of whatever instance the alias holds, always with that instance's id, or `null`. It is how
     a caller first learns the `KeyInstanceId` every other request names; `ListKeysAsync()` and the
     `Info.InstanceId` of a generate or import result are the others.
+  - **Source that recompiles can change behavior:** through `ICapableKeyStore`,
+    `store.GetInfoAsync(alias, default)` now binds to the alias-only overload and returns whatever
+    the alias holds. In 1.x that interface declared only the instance-checked overload, so the same
+    call bound to it and threw `ArgumentException` naming `instanceId`. (Through
+    `CapableInMemoryKeyStore`, which declared both, it already bound to the alias-only one.) Write
+    `GetInfoAsync(alias)` for discovery, and `GetInfoAsync(alias, instanceId: id)` when you rely on
+    the identity check.
   - `KeyMutationResult.InstanceId`, `KeyGeneratedOutcome.InstanceId` and
     `KeyImportedOutcome.InstanceId` are removed: each duplicated `Info.InstanceId`, and nothing
     checked that the two agreed. Read `Info.InstanceId`. `KeyMutationResult`'s constructor is now
@@ -77,12 +84,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `InstanceId` is `default` (possible only for an info built without its initializer, for example
     by a serializer that ignores `required` members). Each is an `ArgumentException` naming the
     parameter; a third-party store that built a result or receipt from an unchecked id now gets it.
-  - The receipt family is now closed, as `KeyMutationOutcome`'s remarks always said: no type
-    outside NetCrypto can be a receipt. Before, another assembly could derive one through the
-    record's protected copy constructor and build a receipt whose `Kind` was `Generate` without
-    being a `KeyGeneratedOutcome`. A concrete record deriving from `KeyMutationOutcome` outside
-    NetCrypto no longer compiles (CS0534); an abstract one still does, but nothing can complete it.
-    The three receipts still copy with `with`, compare, and serialize as before.
+  - **Wire format:** with System.Text.Json's defaults, `KeyMutationResult`, `KeyGeneratedOutcome`
+    and `KeyImportedOutcome` no longer write a top-level `"InstanceId"`; the id is written once, as
+    `"Info"."InstanceId"`. A 1.x reader of a 2.0 payload does not fail: it silently gets
+    `default(KeyInstanceId)` for the top-level property, so update readers to `Info.InstanceId`
+    before mixing versions. `KeyDeletionOutcome`'s shape is unchanged.
+  - The receipt family is now closed, as `KeyMutationOutcome`'s remarks always said: no type in
+    another assembly can be a receipt, except in a friend assembly named in NetCrypto's
+    `InternalsVisibleTo` (today only the test assembly, `NetCrypto.Tests`; the grant is keyed on
+    the assembly name alone, because NetCrypto is not strong-named). Before, any assembly could
+    derive one through the record's protected copy constructor and build a receipt whose `Kind` was
+    `Generate` without being a `KeyGeneratedOutcome`. A concrete record deriving from
+    `KeyMutationOutcome` elsewhere no longer compiles (CS0534); an abstract one still does, but
+    nothing can complete it. The three receipts still copy with `with` and compare as before; their
+    JSON shape is described above.
   - `StoredKeyInfo.InstanceId` is now a `required`, non-nullable `KeyInstanceId`, and its `init`
     accessor refuses `default` with `ArgumentException` naming `InstanceId`. Drop `!`, `.Value` and
     `null` checks on it, and set it in any `StoredKeyInfo` initializer.
@@ -102,8 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `new InMemoryKeyStore(generator, provider)` | `new CapableInMemoryKeyStore(generator, provider)` (optionally with an `IBbsCryptoProvider`). It accepts fewer aliases: besides null and empty, it refuses control characters, unpaired surrogates and more than 512 UTF-8 bytes, as `ArgumentException` naming `alias` or, inside a request, `request`. |
   | `IKeyStore` (implementing it) | `ICapableKeyStore`: the contract in the README's "Implementing a capable key store" |
   | `GenerateAsync(alias, keyType)` → `StoredKeyInfo` | `GenerateAsync(new KeyGenerateRequest(opId, alias, keyType))` → `KeyMutationResult` (`.Info`, whose `.InstanceId` is the new key's id, and `.Replayed`) |
-  | `ImportAsync(alias, keyPair)` | `ImportAsync(new KeyImportRequest(opId, alias, TransferableKeyMaterial.FromKeyPair(keyPair)))`. The store keeps its own copy: `keyPair` stays yours to dispose, and the material is spent at acceptance. `FromKeyPair` refuses a public key that does not have the canonical length for its type (for the EC types, that of compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed key), and the store refuses any pair whose public key is not the one it derives from the private key, which covers every other non-canonical encoding. The removed member stored the pair as given. |
-  | `GetInfoAsync(alias)` | same signature, now on `ICapableKeyStore` (with `InMemoryKeyStore`'s callers getting the alias rules above); `GetInfoAsync(alias, id)` also confirms the alias still holds `id` |
+  | `ImportAsync(alias, keyPair)` | `using var material = TransferableKeyMaterial.FromKeyPair(keyPair);` then `await store.ImportAsync(new KeyImportRequest(opId, alias, material));`. Keep the `using`: the material is the only handle to its copy of the secret and has no finalizer, so one the store never accepts (a duplicate alias, a call cancelled before acceptance) is wiped only by `Dispose`. The store keeps its own copy, so `keyPair` stays yours to dispose too. `FromKeyPair` refuses a public key that does not have the canonical length for its type (for the EC types, that of compressed SEC1; `KeyTypeExtensions.NormalizeToCompressed` converts an uncompressed key), and the store refuses any pair whose public key is not the one it derives from the private key, which covers every other non-canonical encoding. The removed member stored the pair as given. |
+  | `GetInfoAsync(alias)` | `GetInfoAsync(alias)`, now declared on `ICapableKeyStore` (with `InMemoryKeyStore`'s callers getting the alias rules above). Through the interface, `GetInfoAsync(alias, default)` now binds here and returns the current key; in 1.x it bound to the instance-checked overload and threw `ArgumentException(instanceId)`. Use `GetInfoAsync(alias, instanceId: id)` to confirm the alias still holds `id`. |
   | `SignAsync(alias, data)` | `SignAsync(new KeySignRequest(alias, id, algorithm, data))`, where the algorithm that gives the removed member's encoding is `KeyStoreAlgorithms.Ed25519` (`ed25519`) for Ed25519, `Es256Der` (`es256-der`) for P-256, `Es384Der` (`es384-der`) for P-384, `Es512Der` (`es512-der`) for P-521, `Es256K` (`es256k`) for secp256k1, `Bls12381G1Basic` / `Bls12381G2Basic` (`bls12381g1-basic` / `bls12381g2-basic`) for BLS12-381 G1 / G2. The `-p1363` ids give JOSE's fixed-width ECDSA instead. |
   | `CreateSignerAsync(alias)` → `KeyStoreSigner` | `CreateSignerAsync(alias, id, algorithm)` → `KeyInstanceSigner`, with the algorithm as for `SignAsync`; a secp256k1 signer is still an `IRecoverableDigestSigner` |
   | `new KeyStoreSigner(store, alias, keyType, publicKey)` | `CreateSignerAsync(alias, id, algorithm)`, or, inside a third-party store, `new KeyInstanceSigner(store, info, capability)` with the `Sign` capability it advertises |

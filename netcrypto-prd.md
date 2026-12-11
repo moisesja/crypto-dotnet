@@ -461,7 +461,9 @@ implements this interface's, and its other alias-only members belong to no inter
   itself; the store validates every field at entry and names `request`.
 - Results and receipts: `KeyMutationResult(Info, Replayed)`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
-  `KeyDeletionOutcome`. Closed means closed to other assemblies (2.0.0, issue #118): the base has a
+  `KeyDeletionOutcome`. Closed means closed to other assemblies except a friend assembly named in
+  `InternalsVisibleTo` (today only `NetCrypto.Tests`, keyed on the name alone because NetCrypto is
+  not strong-named) (2.0.0, issue #118): the base has a
   `private protected abstract` member that only NetCrypto can implement, because an unsealed
   record's synthesized copy constructor must stay `protected` (CS8878) and would otherwise let
   another assembly derive. A generate or import result, and its receipt, carry the instance id once:
@@ -471,7 +473,9 @@ implements this interface's, and its other alias-only members belong to no inter
   `OperationId`, and the delete receipt's a `default` `InstanceId`, as an `ArgumentException`
   naming the parameter; the result and the generate and import receipts refuse an info whose
   instance id is `default`; their id properties have no setter, so a `with` expression only copies
-  the checked values.
+  the checked values. With System.Text.Json's defaults the result and the generate and import
+  receipts therefore no longer write a top-level `InstanceId` (a wire-format change from 1.x; a
+  1.x reader gets `default(KeyInstanceId)` for it); the delete receipt's shape is unchanged.
 - `TransferableKeyMaterial` — one-way, single-use import owner with **no** private-key getter,
   format, or export surface. Its one sanctioned read is the store-side `Consume<T>` accessor
   (with the `KeyMaterialReader<T>` delegate and `Discard()`), **public since 1.7.0** — while it
@@ -493,6 +497,10 @@ implements this interface's, and its other alias-only members belong to no inter
     default their token, so RS0026 is suppressed on the interface: `GetInfoAsync(alias, default)`
     binds to the alias-only overload (with `default` as the token no default argument is filled
     in), while any expression typed as `KeyInstanceId` binds to the checked one and is validated.
+    Through `ICapableKeyStore` this changes recompiled 1.x source: there the interface declared only
+    the checked overload, so `GetInfoAsync(alias, default)` bound to it and threw
+    `ArgumentException(instanceId)`. The CHANGELOG documents it; callers write `GetInfoAsync(alias)`
+    for discovery and `GetInfoAsync(alias, instanceId: id)` for the check.
 - `KeyInstanceSigner : ISigner, IRecoverableDigestSigner` (2.0.0, issue #117) — the signer
   `CreateSignerAsync(alias, instanceId, algorithm)` returns, bound to one key instance and one
   `Sign` algorithm. Its constructor `(ICapableKeyStore store, StoredKeyInfo info,
@@ -1169,7 +1177,9 @@ composition. A paged `ListKeysAsync` is out of scope and tracked separately.
     closing member, does not compile (CS0534), and neither does one deriving from any of the three
     receipts (CS0509, they are sealed); checked by compiling against `NetCrypto.dll` from the non-IVT
     ExternalStore test project, which also pins the closing member as `private protected abstract`.
-    An ordinary use of the receipts and an ordinary record derivation compile there.
+    An ordinary use of the receipts and an ordinary record derivation compile there. The default
+    System.Text.Json shape has no top-level `InstanceId` on the result or the generate and import
+    receipts, `Info.InstanceId` present, and the delete receipt's own `InstanceId`.
   - Defenses only the removed import could reach (a wrong-length or out-of-range stored key, a
     mismatched or zero-scalar pair, a malformed stored public key) keep their tests by planting
     the entry in the backend.
