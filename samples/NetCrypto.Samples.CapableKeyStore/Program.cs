@@ -13,16 +13,17 @@ using NetCrypto;
 // KeyInstanceSigner, KeyStoreException, KeyStoreError
 // ============================================================
 //
-// IKeyStore says "sign with the key behind this alias". That is enough for an
-// in-memory store and not enough for a custody backend — a cloud KMS, an HSM
-// partition, an encrypted software keystore — where you additionally need to
-// know what the backend can do before you use it, which tenant you are allowed
-// to touch, which *key instance* an alias currently holds, how to retry a
-// mutation that may or may not have been applied, and which encoding a
-// signature comes back in.
+// A key store keeps private keys behind a wall: you name a key and ask the
+// store to use it, and the key never comes out. A custody backend — a cloud
+// KMS, an HSM partition, an encrypted software keystore — needs more than that
+// from its interface: you must know what the backend can do before you use it,
+// which tenant you are allowed to touch, which *key instance* an alias
+// currently holds, how to retry a mutation that may or may not have been
+// applied, and which encoding a signature comes back in.
 //
-// ICapableKeyStore adds exactly that, additively: IKeyStore itself gains no
-// member, so every existing store and caller is untouched.
+// ICapableKeyStore is that interface, and NetCrypto's only key-store contract.
+// CapableInMemoryKeyStore is its reference implementation: for tests,
+// development, and as the worked example for store authors — NOT production.
 
 var keyGenerator = new DefaultKeyGenerator();
 var cryptoProvider = new DefaultCryptoProvider();
@@ -101,7 +102,7 @@ Console.WriteLine($"  Created  instance={created.InstanceId} replayed={created.R
 // The acknowledgement was lost; the caller retries the exact same request.
 KeyMutationResult retried = await store.GenerateAsync(generate);
 Console.WriteLine($"  Retried  instance={retried.InstanceId} replayed={retried.Replayed}");
-Console.WriteLine($"  Keys in namespace: {(await store.ListAsync()).Count}");
+Console.WriteLine($"  Keys in namespace: {(await store.ListKeysAsync()).Count}");
 
 // Reusing the id for a DIFFERENT request is a conflict, not a silent overwrite.
 try
@@ -128,12 +129,20 @@ if (outcome is KeyGeneratedOutcome generated)
 Console.WriteLine("\n=== 3. Algorithm- and encoding-bearing signing ===");
 
 var payload = "the payload to sign"u8.ToArray();
-StoredKeyInfo? info = await store.GetInfoAsync("signing-key", created.InstanceId);
+
+// A caller that knows only the alias — from configuration, say — first learns
+// which instance it holds through the alias-only GetInfoAsync. Every request
+// after that names the instance; the instance-checked overload re-confirms it
+// (null if the alias has since been rebound to a different key).
+KeyInstanceId signingInstance = (await store.GetInfoAsync("signing-key"))!.InstanceId;
+StoredKeyInfo? info = await store.GetInfoAsync("signing-key", signingInstance);
+Console.WriteLine($"  GetInfoAsync(alias) → instance={signingInstance} " +
+    $"(the one GenerateAsync minted: {signingInstance == created.InstanceId})");
 
 byte[] joseSignature = await store.SignAsync(
-    new KeySignRequest("signing-key", created.InstanceId, KeyStoreAlgorithms.Es256P1363, payload));
+    new KeySignRequest("signing-key", signingInstance, KeyStoreAlgorithms.Es256P1363, payload));
 byte[] x509Signature = await store.SignAsync(
-    new KeySignRequest("signing-key", created.InstanceId, KeyStoreAlgorithms.Es256Der, payload));
+    new KeySignRequest("signing-key", signingInstance, KeyStoreAlgorithms.Es256Der, payload));
 
 Console.WriteLine($"  es256-p1363 → {joseSignature.Length} bytes (JOSE / COSE / WebAuthn)");
 Console.WriteLine($"  es256-der   → {x509Signature.Length} bytes (X.509 / CMS)");
@@ -290,8 +299,8 @@ else
 // -------------------------------------------------------
 Console.WriteLine("\n=== 7. Namespace isolation ===");
 
-Console.WriteLine($"  issuer sees:    {string.Join(", ", await issuer.ListAsync())}");
-Console.WriteLine($"  neighbour sees: [{string.Join(", ", await neighbour.ListAsync())}]");
+Console.WriteLine($"  issuer sees:    {string.Join(", ", (await issuer.ListKeysAsync()).Select(k => k.Alias))}");
+Console.WriteLine($"  neighbour sees: [{string.Join(", ", (await neighbour.ListKeysAsync()).Select(k => k.Alias))}]");
 
 try
 {
@@ -333,15 +342,14 @@ catch (KeyNotFoundException)
 }
 
 // -------------------------------------------------------
-// 8b. Request-based replacements: discovery, digest signing, bound signers
+// 8b. Discovery, digest signing and bound signers
 // -------------------------------------------------------
-// The legacy ListAsync, SignDigestAsync(alias, …) and CreateSignerAsync(alias) all address a key
-// by alias alone, so none of them can notice that the alias was rebound. Their request-based
-// replacements name the key instance too.
-Console.WriteLine("\n=== 8b. Request-based discovery, digest signing and signers ===");
+// Listing, recoverable digest signing and store-backed signers follow the same rule as everything
+// above: a key is named by alias AND instance, so a rebound alias is always noticed.
+Console.WriteLine("\n=== 8b. Discovery, digest signing and signers ===");
 
-// ListKeysAsync is how a caller learns which instance an alias holds right now: every key in
-// the namespace, each with its alias, key type, public key and KeyInstanceId.
+// ListKeysAsync is the namespace-wide counterpart of GetInfoAsync(alias): every key in the
+// namespace right now, each with its alias, key type, public key and KeyInstanceId.
 foreach (StoredKeyInfo listed in await store.ListKeysAsync())
     Console.WriteLine($"  {listed.Alias,-14} {listed.KeyType,-11} instance={listed.InstanceId}");
 
@@ -404,25 +412,5 @@ var authored = new KeyInstanceSigner(store, evmKeyAgain.Info, es256kSigning);
 RecoverableSignature authoredSignature = await authored.SignDigestAsync(digestRequest.Digest32);
 Console.WriteLine($"  new KeyInstanceSigner(store, info, capability) → recid={authoredSignature.RecoveryId}, " +
     $"key={authored.MultibasePublicKey[..12]}…");
-
-// -------------------------------------------------------
-// 9. The inherited IKeyStore surface still works, unchanged
-// -------------------------------------------------------
-Console.WriteLine("\n=== 9. The legacy IKeyStore surface ===");
-
-IKeyStore legacy = store;
-await legacy.GenerateAsync("legacy-key", KeyType.Secp256k1);
-ISigner signer = await legacy.CreateSignerAsync("legacy-key");
-byte[] legacySignature = await signer.SignAsync(payload);
-RecoverableSignature recoverable = await legacy.SignDigestAsync("legacy-key", new byte[32]);
-StoredKeyInfo? legacyInfo = await legacy.GetInfoAsync("legacy-key");
-byte[] legacyZ = await legacy.DeriveSharedSecretAsync("agreement-key", peer.PublicKey);
-_ = await legacy.ImportAsync("adopted-key", keyGenerator.Generate(KeyType.Ed25519));
-
-Console.WriteLine($"  Signer:          {signer.KeyType}, {legacySignature.Length}-byte signature");
-Console.WriteLine($"  Recoverable:     recid={recoverable.RecoveryId}");
-Console.WriteLine($"  Info carries an instance id: {legacyInfo!.InstanceId is not null}");
-Console.WriteLine($"  Same Z as the capable path:  {legacyZ.AsSpan().SequenceEqual(z)}");
-Console.WriteLine($"  Deleted legacy-key: {await legacy.DeleteAsync("legacy-key")}");
 
 Console.WriteLine("\nCapable key store sample complete.");

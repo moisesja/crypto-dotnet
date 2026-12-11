@@ -171,18 +171,20 @@ Check(metered.BytesDrawn == 12, "key generation did not draw from the registered
 Console.WriteLine();
 
 // -------------------------------------------------------
-// 5. IKeyStore is intentionally NOT registered
+// 5. ICapableKeyStore is intentionally NOT registered
 // -------------------------------------------------------
-Console.WriteLine("=== 5. IKeyStore — bring your own ===");
+Console.WriteLine("=== 5. ICapableKeyStore — bring your own ===");
 
-// NetCrypto ships no default key store: where private keys live
-// (HSM, cloud KMS, database, memory) is an application decision,
-// and a silently-registered in-memory default would be a security
-// trap. GetService<IKeyStore>() therefore returns null — register
+// AddNetCrypto registers no key store: where private keys live
+// (HSM, cloud KMS, database, memory) is an application decision.
+// The in-memory CapableInMemoryKeyStore is for tests and development;
+// silently registered, it would lose every key at process exit, and
+// an app that forgot its own registration would run on it unnoticed.
+// GetService<ICapableKeyStore>() therefore returns null — register
 // your own implementation next to AddNetCrypto when you need one.
-var keyStore = provider.GetService<IKeyStore>();
-Console.WriteLine($"  GetService<IKeyStore>() -> {(keyStore is null ? "null" : keyStore.GetType().Name)}");
-Check(keyStore is null, "IKeyStore is not registered by AddNetCrypto");
+var keyStore = provider.GetService<ICapableKeyStore>();
+Console.WriteLine($"  GetService<ICapableKeyStore>() -> {(keyStore is null ? "null" : keyStore.GetType().Name)}");
+Check(keyStore is null, "ICapableKeyStore is not registered by AddNetCrypto");
 Console.WriteLine();
 
 Console.WriteLine(ok

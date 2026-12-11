@@ -73,20 +73,26 @@ Check(aliceZp.AsSpan().SequenceEqual(bobZp), "P-256 raw Z matches on both sides"
 Console.WriteLine();
 
 // -------------------------------------------------------
-// 3c. Key-store-bound ECDH — IKeyStore.DeriveSharedSecretAsync
+// 3c. Key-store-bound ECDH — ICapableKeyStore.DeriveSharedSecretAsync
 // -------------------------------------------------------
-Console.WriteLine("=== Key-store-bound ECDH (IKeyStore.DeriveSharedSecretAsync) ===");
+Console.WriteLine("=== Key-store-bound ECDH (ICapableKeyStore.DeriveSharedSecretAsync) ===");
 
 // When the recipient's key-agreement private key lives in a key store
-// (an HSM, an OS keychain), it must never be extracted to run ECDH.
+// (an HSM, a cloud KMS), it must never be extracted to run ECDH.
 // DeriveSharedSecretAsync performs the agreement INSIDE the store and
 // returns only the raw Z — byte-for-byte identical to what the extractable
 // DeriveSharedSecret computes above, but the private scalar stays put.
-// This is the encryption-side counterpart to IKeyStore.SignAsync.
-var keyStore = new InMemoryKeyStore(keyGen, crypto);
-await keyStore.ImportAsync("bob-p256", bobP); // Bob's P-256 pair now lives in the store
+// This is the encryption-side counterpart to the store's SignAsync.
+using var keyStore = new CapableInMemoryKeyStore(keyGen, crypto);
+var bobInStore = await keyStore.ImportAsync(new KeyImportRequest(
+    new KeyOperationId(Guid.NewGuid().ToString("N")), "bob-p256", TransferableKeyMaterial.FromKeyPair(bobP)));
+bobP.Dispose(); // Bob's P-256 key now lives only in the store
 
-var bobZstore = await keyStore.DeriveSharedSecretAsync("bob-p256", aliceP.PublicKey);
+// The request names the key instance the import minted and the ECDH
+// algorithm id for its curve (EcdhX25519, EcdhP256, EcdhP384, EcdhP521);
+// an id that does not match the key is refused before any work is done.
+var bobZstore = await keyStore.DeriveSharedSecretAsync(new KeyAgreementRequest(
+    "bob-p256", bobInStore.InstanceId, KeyStoreAlgorithms.EcdhP256, aliceP.PublicKey));
 Console.WriteLine($"  Bob Z via store ({bobZstore.Length} bytes): {Convert.ToHexString(bobZstore)}");
 Check(bobZstore.AsSpan().SequenceEqual(bobZp), "store-bound Z equals the raw DeriveSharedSecret Z (scalar never left the store)");
 Console.WriteLine();
