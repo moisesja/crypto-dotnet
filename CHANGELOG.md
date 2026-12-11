@@ -254,6 +254,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Release builds require a successful main-branch CI run for the exact tagged commit.
+  NuGet publishing uses the protected `nuget-release` environment. (#66)
+
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and
   `InMemoryKeyStore.GenerateAsync`, which could leave a generated private key unwiped in memory
   when they failed after generating it, are removed (see Changed). The request-based generate runs

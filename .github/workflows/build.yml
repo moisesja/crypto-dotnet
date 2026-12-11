@@ -76,8 +76,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test release metadata guard
-        run: python3 .github/test_check_release.py
+      - name: Test release admission and metadata
+        run: python3 -m unittest discover -s .github -p 'test_check_release*.py'
 
       - uses: actions/setup-dotnet@v4
         with:
