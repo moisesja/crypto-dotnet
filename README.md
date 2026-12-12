@@ -325,11 +325,16 @@ proof for **that `presentationHeader`**. That is all:
   to refuse one; it no longer does, so a caller that must reject it has to check for it.
 
 **Verify the BBS signature on receipt.** The holder must call `Verify` with the issuer's
-public key, the full ordered signed messages and the signature header. Reject the signature
-if the check fails. The draft recommends reverifying before every presentation when the holder
-does not trust credential storage. `DeriveProof` generates a proof without verifying the
-signature, so a signature that decodes but fails verification can yield a proof that fails
-`VerifyProof`. [BBS Signature Scheme draft-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3)
+independently trusted public key, the full ordered signed messages and the signature header.
+Reject the signature before storing or using it if the check fails. The recommendation to
+reverify before every presentation when the holder does not trust credential storage comes
+from [BBS Signature Scheme draft-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3).
+
+`DeriveProof` generates a proof without verifying the signature. Given a decodable signature
+and otherwise valid derivation inputs, a mismatch with the supplied key, messages or header
+still produces a proof. `VerifyProof` rejects it for those inputs. With nothing revealed, no
+disclosed message exposes the mismatch. A signature with a zero scalar is rejected by both
+`Verify` and `DeriveProof` as an invalid encoding.
 
 **How the empty shapes are checked.** draft-10 publishes no fixture for them: every signature
 fixture has at least one message and every proof fixture discloses at least one. They are

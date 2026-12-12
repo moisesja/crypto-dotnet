@@ -204,7 +204,15 @@ public interface IBbsCryptoProvider
     /// <summary>
     /// Verify a BBS signature against the full set of messages.
     /// </summary>
-    /// <param name="publicKey">96-byte BLS12-381 G2 public key.</param>
+    /// <remarks>
+    /// On receipt, the holder must call this method with the independently trusted issuer key,
+    /// the full ordered signed messages and the signature header. Reject a signature that fails
+    /// verification before storing or using it. The
+    /// <see href="https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3">BBS Signature Scheme draft-15 (§3.6.3)</see>
+    /// requires receipt verification for unlinkability and recommends reverifying before every
+    /// presentation when the holder does not trust credential storage.
+    /// </remarks>
+    /// <param name="publicKey">96-byte BLS12-381 G2 public key of the signer.</param>
     /// <param name="signature">The 80-byte BBS signature to verify.</param>
     /// <param name="messages">
     /// The full ordered set of messages that was signed; empty for a signature made over no
@@ -215,7 +223,10 @@ public interface IBbsCryptoProvider
     /// fails (returns <c>false</c>) if it differs from the header bound at sign time. Defaults to
     /// empty.
     /// </param>
-    /// <returns><c>true</c> for a valid signature, otherwise <c>false</c>, including a signature of the wrong length.</returns>
+    /// <returns>
+    /// <c>true</c> for a valid signature, otherwise <c>false</c>, including a signature of the
+    /// wrong length or with a zero scalar.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="messages"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="publicKey"/> has the wrong length, or <paramref name="messages"/>
@@ -233,21 +244,23 @@ public interface IBbsCryptoProvider
     /// <remarks>
     /// <para>
     /// The holder must call <see cref="Verify"/> on receipt of the issuer's signature, using
-    /// <paramref name="publicKey"/>, the full ordered <paramref name="messages"/> and the signed
-    /// <paramref name="header"/>. Reject a signature that fails verification. The
-    /// <see href="https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3">BBS Signature Scheme draft-15 (§3.6.3)</see>
-    /// requires receipt verification for unlinkability and recommends reverifying before every
-    /// presentation when the holder does not trust credential storage.
+    /// the independently trusted issuer <paramref name="publicKey"/>, the full ordered
+    /// <paramref name="messages"/> and the signed <paramref name="header"/>. Reject a signature
+    /// that fails verification before storing or using it. Reverify before presenting when the
+    /// holder does not trust credential storage, as recommended by the BBS draft.
     /// </para>
     /// <para>
-    /// This method generates a proof without verifying <paramref name="signature"/>. A signature
-    /// that decodes but fails verification can yield a proof that fails <see cref="VerifyProof"/>.
+    /// This method generates a proof without verifying <paramref name="signature"/>. Given a
+    /// decodable signature and otherwise valid derivation inputs, a mismatch with the supplied
+    /// key, messages or header still produces a proof. <see cref="VerifyProof"/> rejects it
+    /// for those inputs.
+    /// With nothing revealed, no disclosed message exposes the mismatch.
     /// </para>
     /// <para>
-    /// A signature whose <c>A</c> is the identity point of G1, and the identity public key, are
-    /// not valid input (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.3 and §4.2.4.6):
-    /// <see cref="DefaultBbsCryptoProvider"/> rejects them as it rejects any other signature or
-    /// public key that does not decode, and returns no proof.
+    /// <see cref="DefaultBbsCryptoProvider"/> rejects signatures whose <c>A</c> is the identity
+    /// point of G1 or whose scalar <c>e</c> is zero, and rejects the identity public key
+    /// (draft-irtf-cfrg-bbs-signatures-10 §4.2.4.3 and §4.2.4.6). These are decode failures
+    /// and no proof is returned.
     /// </para>
     /// <para>
     /// For <see cref="BbsCiphersuite.Bls12381Sha256"/> the proof is 272 bytes plus 32 bytes for
