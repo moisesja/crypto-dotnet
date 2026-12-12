@@ -36,7 +36,7 @@ Continue on `docs/bbs-verify-on-receipt-issue-52` in its existing worktree. PR #
 - [x] Remove the manual closing link. Confirm that GitHub reports no closing reference and
       issue #52 is open.
 - [x] Check the final diff and prepare the verification record for PR #134.
-- [ ] Record external approval and CI before landing or closing issue #52.
+- [x] Record external approval and CI before landing or closing issue #52.
 
 ## Review
 
@@ -112,7 +112,7 @@ The native guard is unchanged, so this follow-up adds tests and documentation on
 - [x] State both caller outcomes in the changelog Security entry.
 - [x] File the net-wallet-sdk receipt-verification issue and cite it in FR-5.
 - [x] Run the locked native build and tests, the Release build and the full managed suite.
-- [ ] Commit, push to the PR branch, retitle PR #134 and record the results on the PR.
+- [x] Commit, push to the PR branch, retitle PR #134 and record the results on the PR.
 
 #### What changed
 
@@ -160,3 +160,15 @@ The native guard is unchanged, so this follow-up adds tests and documentation on
   `read_signature_bytes` when they rebase onto this branch.
 - The commit `9ad4481` keeps its message. Rewriting it would force-push a branch that
   #135 and #136 are stacked on.
+
+### Landing, 2026-12-12
+
+- `20c3308` was pushed, PR #134 was retitled, and the results were posted in the
+  [follow-up comment](https://github.com/moisesja/crypto-dotnet/pull/134#issuecomment-7655386363).
+- The owner merged PR #134 as `7deb315` and decided that the merge is the external review of
+  `20c3308`. The re-review covers `9ad4481`.
+- CI: all six checks passed on `20c3308`. On `main` at `7deb315`, build (ubuntu, macOS,
+  Windows, no-native) and the Rust dependency audit passed. The merge landed before the macOS
+  and Windows jobs on the PR finished. Both passed.
+- Issue #52 was closed as completed with this record in the
+  [closing comment](https://github.com/moisesja/crypto-dotnet/issues/52).
