@@ -15,6 +15,12 @@ public class JwkConverterTests
     [InlineData(KeyType.X25519, 0)]
     [InlineData(KeyType.X25519, 31)]
     [InlineData(KeyType.X25519, 33)]
+    [InlineData(KeyType.Bls12381G1, 0)]
+    [InlineData(KeyType.Bls12381G1, 47)]
+    [InlineData(KeyType.Bls12381G1, 49)]
+    [InlineData(KeyType.Bls12381G2, 0)]
+    [InlineData(KeyType.Bls12381G2, 95)]
+    [InlineData(KeyType.Bls12381G2, 97)]
     public void ToPublicJwk_OkpWrongLength_NamesPublicKey(KeyType keyType, int length)
     {
         using var pair = new KeyPair
@@ -33,8 +39,10 @@ public class JwkConverterTests
     }
 
     [Theory]
+    [InlineData("Ed25519", 0)]
     [InlineData("Ed25519", 31)]
     [InlineData("Ed25519", 33)]
+    [InlineData("X25519", 0)]
     [InlineData("X25519", 31)]
     [InlineData("X25519", 33)]
     public void ExtractPublicKey_OkpWrongLength_NamesJwk(string curve, int length)
@@ -47,13 +55,11 @@ public class JwkConverterTests
     }
 
     [Theory]
-    [InlineData("Ed25519", null)]
-    [InlineData("Ed25519", "")]
-    [InlineData("X25519", null)]
-    [InlineData("X25519", "")]
-    public void ExtractPublicKey_OkpAbsentCoordinate_NamesJwk(string curve, string? coordinate)
+    [InlineData("Ed25519")]
+    [InlineData("X25519")]
+    public void ExtractPublicKey_OkpMissingCoordinate_NamesJwk(string curve)
     {
-        var jwk = new JsonWebKey { Kty = "OKP", Crv = curve, X = coordinate };
+        var jwk = new JsonWebKey { Kty = "OKP", Crv = curve };
 
         FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk");

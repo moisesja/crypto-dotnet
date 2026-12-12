@@ -64,14 +64,16 @@ public static class KeyTypeExtensions
     };
 
     /// <summary>
-    /// Normalizes an EC public key to compressed SEC1 format for key types that require it.
-    /// Uncompressed keys (0x04 prefix, 65/97/133 bytes) are checked on-curve and compressed to
-    /// 33/49/67 bytes. Already-compressed keys, non-EC keys, and unrecognized encodings other
-    /// than the NIST infinity encoding are returned as-is.
+    /// Converts a recognized uncompressed EC public key to compressed SEC1 format.
     /// </summary>
+    /// <remarks>
+    /// A recognized uncompressed input has prefix <c>0x04</c> and the curve's required length
+    /// (65, 97, or 133 bytes). The method validates the point and returns a new compressed
+    /// array. For any other input, including compressed input and the SEC1 infinity encoding,
+    /// the method returns the caller's original array without validating it.
+    /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="publicKey"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentException">A recognized uncompressed point is invalid, or a
-    /// P-256, P-384 or P-521 key is encoded as the SEC1 point at infinity (<c>0x00</c>).
+    /// <exception cref="ArgumentException">A recognized uncompressed point is invalid.
     /// Names <paramref name="publicKey"/>.</exception>
     public static byte[] NormalizeToCompressed(this KeyType keyType, byte[] publicKey)
     {
@@ -79,9 +81,6 @@ public static class KeyTypeExtensions
 
         switch (keyType)
         {
-            case KeyType.P256 or KeyType.P384 or KeyType.P521 when publicKey is [0x00]:
-                throw new ArgumentException("The SEC1 point at infinity is not a public key.", nameof(publicKey));
-
             case KeyType.P256 when publicKey.Length == 65:
                 return NormalizeNistPoint(keyType, publicKey, 32);
 
@@ -134,7 +133,7 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Validates that a public key represents a valid point for its key type.
+    /// Checks a public key's point or encoding length, depending on the key type.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -145,8 +144,8 @@ public static class KeyTypeExtensions
     /// the prime-order subgroup other than the identity, as draft-irtf-cfrg-bbs-signatures-10
     /// §4.2.4.6 (<c>octets_to_pubkey</c>) and <c>KeyValidate</c> in draft-irtf-cfrg-bls-signature
     /// require. Any other length returns <c>false</c>.</description></item>
-    /// <item><description>Ed25519 and X25519: returns <c>true</c> for a non-null input.
-    /// This predicate skips the encoding length and point checks for these key types.</description></item>
+    /// <item><description>Ed25519 and X25519: returns <c>true</c> for a 32-byte encoding and
+    /// <c>false</c> for other lengths. This is a length check.</description></item>
     /// </list>
     /// A <c>null</c> key returns <c>false</c> for the EC and BLS12-381 types. For the BLS12-381
     /// types the check runs in the native blst library that Nethermind.Crypto.Bls ships. If that
@@ -161,7 +160,7 @@ public static class KeyTypeExtensions
         if (keyType is KeyType.Ed25519 or KeyType.X25519)
         {
             ArgumentNullException.ThrowIfNull(rawKey);
-            return true;
+            return keyType.IsValidKeyLength(rawKey.Length);
         }
 
         // Outside the catch-all below: the BLS check answers for every input. It throws only when
@@ -218,7 +217,7 @@ public static class KeyTypeExtensions
         catch (CryptographicException ex)
         {
             throw new ArgumentException(
-                $"Invalid uncompressed {keyType} public key: not a point on the curve.",
+                $"Invalid uncompressed {keyType} public key.",
                 nameof(publicKey), ex);
         }
     }

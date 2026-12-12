@@ -13,8 +13,9 @@ namespace NetCrypto.Tests.Crypto;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The check is zkryptium 0.9.0's (<c>BBSplusPoKSignature::from_bytes</c>); NetCrypto adds no
-/// managed copy of it (FR-5). zkryptium 0.6.1, which NetCrypto built against through 1.7.1, read the
+/// The native wrapper rejects inputs shorter than the 272-byte fixed part. For longer proofs,
+/// zkryptium 0.9.0's <c>BBSplusPoKSignature::from_bytes</c> checks for whole scalars after that
+/// fixed part (FR-5). zkryptium 0.6.1, which NetCrypto built against through 1.7.1, read the
 /// variable part with <c>chunks_exact(32)</c> and dropped a remainder under 32 bytes, so a valid
 /// proof with 1 to 31 bytes appended still verified. These tests are the regression net for that
 /// rule: they were shown to fail at their <c>false</c> assertion with the native library built
@@ -25,9 +26,8 @@ namespace NetCrypto.Tests.Crypto;
 /// messages, and on the 272-byte proof over no message, each with a non-zero tail and with an
 /// all-zero one: a decoder that dropped only a zero remainder would pass the first alone. A whole
 /// extra 32-byte scalar gives a valid length again; <c>BbsEmptyShapesTests</c> covers that case by
-/// appending the proof's own challenge, which then fails at the challenge check. Lengths below 272
-/// are <c>false</c> on both zkryptium versions, and what they wrote to stderr under 0.6.1 is
-/// issue #42's.
+/// appending the proof's own challenge, which then fails at the challenge check. The native
+/// FFI tests for issue #42 cover quiet rejection of an absent or undersized proof.
 /// </para>
 /// </remarks>
 [Trait("Category", "NativeFFI")]

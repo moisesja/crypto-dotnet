@@ -46,11 +46,41 @@ public class JwkAcceptanceTests
     [MemberData(nameof(SupportedKeyTypes))]
     public void ToPrivateJwk_EverySupportedKeyType_IncludesD(KeyType keyType)
     {
-        var keyPair = GoldenKeyPair(keyType);
+        using var keyPair = GoldenKeyPair(keyType);
 
         var jwk = JwkConverter.ToPrivateJwk(keyPair);
 
-        jwk.D.Should().NotBeNullOrEmpty();
+        jwk.D.Should().Be(keyPair.WithPrivateKey(Base64Url.Encode));
+    }
+
+    [Theory]
+    [InlineData(KeyType.Ed25519, 32)]
+    [InlineData(KeyType.X25519, 32)]
+    [InlineData(KeyType.P256, 32)]
+    [InlineData(KeyType.P384, 48)]
+    [InlineData(KeyType.P521, 66)]
+    [InlineData(KeyType.Secp256k1, 32)]
+    [InlineData(KeyType.Bls12381G1, 32)]
+    [InlineData(KeyType.Bls12381G2, 32)]
+    public void ToPrivateJwk_WrongLengthPrivateKey_NamesPrivateKey(KeyType keyType, int width)
+    {
+        using var golden = GoldenKeyPair(keyType);
+        foreach (var length in new[] { 0, width - 1, width + 1 })
+        {
+            using var pair = new KeyPair
+            {
+                KeyType = keyType,
+                PublicKey = golden.PublicKey,
+                PrivateKey = new byte[length],
+            };
+
+            FluentActions.Invoking(() => JwkConverter.ToPrivateJwk(pair))
+                .Should().ThrowExactly<ArgumentException>($"{keyType} d has {length} bytes")
+                .WithParameterName("privateKey");
+            FluentActions.Invoking(() => pair.ToPrivateJwk())
+                .Should().ThrowExactly<ArgumentException>($"{keyType} d has {length} bytes")
+                .WithParameterName("privateKey");
+        }
     }
 
     // FR-8 AC: ToPublicJwk output contains no private material (assert D == null) for every

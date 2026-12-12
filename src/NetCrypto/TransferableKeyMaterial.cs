@@ -117,9 +117,9 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// effect — so dispose it yourself once the transfer object exists, to avoid leaving a
     /// second live copy of the secret behind.
     /// Both key lengths are validated before a transfer owner is created, matching the length
-    /// checks and public metadata contract of <see cref="FromRawKey"/>. A malformed private key is rejected while it is
-    /// only borrowed from <paramref name="keyPair"/>, before it can cross the single-read custody
-    /// boundary.
+    /// checks and public metadata contract of <see cref="FromRawKey"/>. A malformed private key is
+    /// rejected while it is only borrowed from <paramref name="keyPair"/>, before it can cross the
+    /// single-read custody boundary.
     /// </remarks>
     /// <param name="keyPair">The key pair to transfer. Must not be disposed.</param>
     /// <returns>A fresh, unconsumed transfer object owning its own copy of the material.</returns>
@@ -151,10 +151,18 @@ public sealed class TransferableKeyMaterial : IDisposable
     /// Copies raw key material into a transferable owner.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The caller owns wiping the original <paramref name="privateKey"/> buffer.
-    /// This factory checks both lengths against <paramref name="keyType"/>. The public bytes
-    /// are caller-supplied metadata. <see cref="CapableInMemoryKeyStore.ImportAsync"/> derives
-    /// and checks the public key against that metadata before committing a fresh import.
+    /// </para>
+    /// <para>
+    /// This factory checks both lengths against <paramref name="keyType"/> before the material
+    /// crosses the custody boundary. Without that check, a consumer could keep an unusable key,
+    /// publish it as key metadata, and make the first operation discover the bad length (NFR-3).
+    /// </para>
+    /// <para>
+    /// The public bytes are caller-supplied metadata. <see cref="CapableInMemoryKeyStore.ImportAsync"/>
+    /// derives and checks the public key against that metadata before committing a fresh import.
+    /// </para>
     /// </remarks>
     /// <param name="keyType">The type of the key being transferred.</param>
     /// <param name="publicKey">

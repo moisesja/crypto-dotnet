@@ -195,13 +195,39 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      presentation header), and it does not hide `L` (draft-10 §5.2). Whether a disclosure that
      reveals nothing is acceptable is the caller's policy; the provider no longer refuses one.
    - **Holder verification on receipt** (issue #52). Before storing or using a signature
-     received from the issuer, the holder must call `Verify` with the issuer's public key, the
-     full ordered signed messages and the signature header. A failed check means the holder
-     must reject the signature. [draft-irtf-cfrg-bbs-signatures-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3)
-     requires this check for unlinkability and recommends reverifying before every presentation
-     when the holder does not trust credential storage. `DeriveProof` performs proof generation
-     without verifying the issuer's signature. A signature that decodes but fails verification
-     can yield a proof that fails `VerifyProof`.
+     received from the issuer, the holder must call `Verify` with the independently trusted
+     issuer public key, the full ordered signed messages and the signature header. A failed
+     check means the holder must reject the signature. The draft requires receipt verification
+     for unlinkability and recommends reverifying before every presentation when the holder
+     does not trust credential storage. [BBS Signature Scheme draft-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3)
+   - **Derivation decision for #52.** Adopt option (a) for full signature verification. Callers
+     verify on receipt, and `DeriveProof` performs decode checks and generates a proof without
+     verifying the issuer's signature. Given a decodable signature and otherwise valid derivation
+     inputs, a mismatch with the supplied key, messages or header still produces a proof.
+     `VerifyProof` rejects that proof for those inputs. With nothing revealed, no disclosed
+     message exposes the mismatch.
+     The zero signature scalar is rejected at decode as described in change 8.
+     - Option (b), always verifying in `DeriveProof`, would change the documented behavior and
+       add a pairing check to every derivation. The macOS arm64 Release review of `e152fae`
+       measured `Verify` at 3.4, 15.1 and 44.0 ms and `DeriveProof` at 4.0, 20.2 and 63.1 ms
+       for 3, 30 and 100 messages, respectively, over 200 iterations after warm-up. Adding
+       the measured verification time would increase raw derivation time by about 70–85%.
+       [PR #134 review and timings](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022)
+     - Option (c), adding an opt-in verification parameter or options type, would expand the
+       public API. It would still require the holder to resolve a trusted issuer key and call
+       verification separately on receipt. The existing `Verify` API already supports either
+       receipt-time verification or an explicit recheck before presentation.
+   - **Downstream at dataproofs-dotnet `51316072`.** `VerifyBaseProof` accepts an independently
+     trusted verification-method key and is the entry point a holder can call on receipt.
+     The current derivation path verifies against the public key extracted from the base
+     `proofValue` during each derivation. A holder that also verifies on receipt through
+     `VerifyBaseProof` pays both verification costs along that path. The stack's missing
+     receipt integration is tracked in credentials-dotnet #64. The wallet's receipt check is
+     tracked in net-wallet-sdk #24.
+     [Trusted-key API](https://github.com/moisesja/dataproofs-dotnet/blob/51316072a9823271d2c2349bff6d439a37313bba/src/DataProofsDotnet.Rdfc/DataIntegrity/Bbs2023Cryptosuite.cs#L517-L538)
+     [Derivation path](https://github.com/moisesja/dataproofs-dotnet/blob/51316072a9823271d2c2349bff6d439a37313bba/src/DataProofsDotnet.Rdfc/DataIntegrity/Bbs2023Cryptosuite.cs#L1353-L1377)
+     [credentials-dotnet #64](https://github.com/moisesja/credentials-dotnet/issues/64)
+     [net-wallet-sdk #24](https://github.com/moisesja/net-wallet-sdk/issues/24)
 8. **Reject the identity point, and take revealed indices in ascending order** (issue #51,
    1.8.0). The native crate depends on **zkryptium ≥ 0.9.0** (`zkryptium = "0.9"`, pinned by
    `Cargo.lock`). zkryptium up to 0.8.2 decodes the identity point where draft-10 requires
@@ -237,22 +263,35 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
      (draft-10 §4.2.4.5 steps 1–2 and 17), and `VerifyProof` returns `false` for any other length,
      including a valid proof with 1 to 31 bytes appended, which zkryptium 0.6.1 dropped
-     (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's — the first thing
-     `from_bytes` does, so an invalid length costs no more than a short one; NetCrypto adds no
-     managed duplicate, for the reasons given for the identity check. How long a valid-length proof
+     (`chunks_exact(32)`) and accepted. The FFI rejects proofs shorter than the
+     272-byte fixed part before calling zkryptium. On admitted inputs, zkryptium
+     0.9.0 checks the full length formula at the start of `from_bytes`. How long a valid-length proof
      a verifier accepts is change 9 (issue #56). The other parsers of caller bytes
      behind the FFI were audited for the same leniency: signature, public key and secret key have
      exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
-     size by its encoder, so nothing a caller passes can reach that leniency.
-     zkryptium 0.9.0 decodes the zero scalar that draft-10 §4.2.4.3 step 11 and §4.2.4.5 step 14
-     exclude. In the signature case recorded for #52, the receipt check with `Verify` rejects
-     the input. `DeriveProof` can accept it and yield a proof that fails `VerifyProof`. The zero
-     secret key is issue #47.
-   - The six native BBS exports return `-1` without writing to stderr on ordinary
-     validation failures (#42). The release wrapper catches unwinding Rust panics.
-     The active panic hook runs first and can emit diagnostics for an unexpected panic.
+     size by the managed encoder. Direct callers of the native ABI supply their
+     own buffers and can observe that trailing bytes are ignored.
+   - **Reject a zero signature scalar** (issue #52). `bbs_verify` and `bbs_proof_gen` reject
+     `e = 0` when reading a signature, as required by draft-10 §4.2.4.3 step 11 and draft-15
+     §4.2.5.3 step 11. This applies even to an issuer-generated signature that satisfies the
+     verification equation. `Verify` returns `false` and `DeriveProof` fails with the existing
+     `CryptographicException` for an undecodable signature. The check compares the scalar
+     bytes with zero, so it depends on zkryptium refusing a scalar field of `r` or more. A
+     test pins that refusal for `r`. These two exports are the only ones that read a
+     signature. Any export added later that reads one must use the same reader,
+     `read_signature_bytes`. The zero secret key is issue #47.
+   - **Proof-scalar parser observation** (issue #41). zkryptium 0.9.0 still decodes zero proof
+     scalars excluded by draft-10 §4.2.4.5 step 14. The audit zeroed each scalar position in
+     an otherwise valid proof and `VerifyProof` returned `false` each time. The proof parser
+     is unchanged by #52. [Issue #41 audit](tasks/todo20261128-issue41-bbs-proof-trailing-bytes.md)
+   - With ABI-valid buffers, the six native BBS exports report input-validation
+     errors through `-1` without writing to stderr (#42). The wrapper checks
+     that the input buffer can hold the declared item prefixes before reserving
+     storage. The crate requires the unwind panic strategy and retains its own
+     panic diagnostics so unexpected internal faults can be investigated. The
+     default hook may write to stderr before the wrapper catches such an unwind.
 9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
    number of messages the proof covers, `L = R + U` (draft-10 §3.5.4): `R`, the revealed indices,
    and `U`, the hidden messages the proof's length implies (`272 + 32·U` bytes). zkryptium creates
@@ -352,6 +391,14 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   unsorted derivation that fails verification in either order. The comparison between the two
   implementations is recorded from those separate runs.
 - [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
+- [ ] **Receipt and derivation checks (issue #52).** A decodable signature used with a changed
+  hidden message returns `false` from `Verify` and still derives a proof revealing two
+  messages. That proof fails `VerifyProof`. A normally issued signature whose scalar is set to
+  zero returns `false` from `Verify` and `DeriveProof` refuses to return a proof. So does a
+  signature the issuer makes with `e = 0`, which satisfies the verification equation, and so
+  does that signature's point with the scalar field set to `r`. The same construction with
+  `e = 1` verifies and derives a proof. With the check removed from `bbs_verify` alone, the
+  issuer-made case fails at its `Verify` assertion.
 - [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.
 - [ ] **Forged proofs are rejected (issue #51).** A test-only forger (`BbsProofForger`) builds, from the public key alone, proofs with `Abar = Bbar = Identity_G1` over (L, revealed) ∈ {(3, {0,2}), (1, {0}), (0, ∅), (5, ∅), (10, {3,7}), (4, {1})}, with and without header and presentation header, under a freshly generated key, the draft-10 §8.4.1 key and the identity key; `VerifyProof` returns `false` for each. The forger is pinned to draft-10 published bytes — `create_generators` = §8.4.3, `map_to_scalar` = §8.4.2, `calculate_domain` and `ProofChallengeCalculate` = §8.4.5.3 (recomputed from the published proof and trace) — and each forgery is shown, in the same run, to satisfy the draft-10 verification equations with the identity check left out, so a rejection is the identity check and not a broken forger. These pins run without the native library, on all four CI legs.
@@ -412,29 +459,31 @@ private scalar never leaves the store.
 **Cancellation (issue #48, 2.0.0):** `KeyPairSigner` honors its token on both signing methods. It
 checks the token after the signer's disposal check, and for `SignDigestAsync` after the
 digest-length and key-type checks too. The key type comes from the key pair's public metadata.
-The check comes before the private key is borrowed or signing begins. A token cancelled by then
-throws `OperationCanceledException`, and nothing is signed. A fault that only borrowing the
-private key can reveal is not reached with a cancelled token. One example is a key pair its owner
+The check comes before the key snapshot or signing begins. A token cancelled by then throws
+`OperationCanceledException`, and nothing is signed. A cancelled token takes precedence over a
+fault revealed while taking the snapshot. One example is a key pair its owner
 disposed elsewhere. `KeyInstanceSigner` adds no check of its own. It passes its token to the store
 on both signing paths, so the store's order applies, including the store's disposal reported
 before the cancellation (FR-7b).
 
-**Disposal during signing (issue #127, 2.0.0):** `KeyPairSigner.SignAsync` validates and
-snapshots the private key into a fixed-size stack buffer under the pair's lock, then releases
-the lock before invoking the provider. It wipes the scratch buffer on every exit. The pair's
-`Dispose` can complete during the provider call, and an already accepted signing call may still
-return its signature. Concurrent ordinary signing calls using the same pair can invoke the
-provider concurrently. Either signing method can throw `ThreadInterruptedException` while
-waiting to take the pair's lock. FR-12b describes the digest path's separate lock scope.
+**Disposal during signing (issue #127, 2.0.0).** Both `KeyPairSigner` signing methods validate
+and snapshot the private key into fixed-size stack storage under the pair's lock, then release
+the lock before signing. `KeyPair.Dispose` can complete once the snapshot is taken, while
+signing or digest recovery is still in progress. An in-flight call may still return a valid
+signature. Each method wipes its private scratch buffer on every exit from signing. An injected
+`ICryptoProvider` can see overlapping calls from ordinary signers sharing one pair. Either
+signing method can throw `ThreadInterruptedException` while waiting to take the pair's lock.
+FR-12b covers the digest path's public-half snapshot and result verification. The in-memory
+key-store backend gate continues to serialize operations on its stored pairs.
 
 **Acceptance criteria:**
 - [ ] Migrated tests (incl. `tests/NetDid.Core.Tests/KeyStore/`) pass unmodified, except those
   for the members 2.0.0 removed, which are deleted or ported to their request-based replacements
   (issue #118).
 - [ ] `KeyPairSigner.SignAsync` output verifies via `ICryptoProvider.Verify` for Ed25519 and P-256.
-- [ ] Four signing calls enter the provider concurrently. `KeyPair.Dispose` completes while the
-  provider calls are still pending. Their signatures verify against the original public key,
-  and a later signing attempt throws `ObjectDisposedException` (issue #127).
+- [ ] `KeyPair.Dispose` completes while an ordinary signing call is blocked inside its provider.
+  On release, the signature verifies against the original public key. A later signing attempt
+  throws `ObjectDisposedException` (issue #127).
 - [ ] A recording `ICapableKeyStore` double proves `KeyInstanceSigner` never reads private key
   material: reading its metadata calls nothing, and one signature is exactly one request naming the
   signer's alias, instance id and algorithm, on both signing paths.
@@ -1256,10 +1305,18 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] Migrated tests under `tests/NetDid.Core.Tests/Jwk/` pass unmodified.
 - [ ] Round-trip per supported key type: raw key → JWK → `ExtractPublicKey` → identical bytes + `KeyType`.
 - [ ] `ToPrivateJwk` includes `d`; `ToPublicJwk` output contains no private material (assert `D == null`).
-- [ ] **Ed25519 and X25519 JWKs (#59).** An OKP JWK for either curve must have an `x` coordinate
-  that decodes to exactly 32 bytes. `ExtractPublicKey` throws `ArgumentException(jwk)` for the
-  wrong length. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` when
-  supplied the wrong length. These checks validate the encoding length.
+- [ ] **OKP encoding lengths (#59).** Ed25519 and X25519 require exactly 32 public-key bytes,
+  BLS12-381 G1 requires 48, and G2 requires 96. `ExtractPublicKey` throws
+  `ArgumentException(jwk)` for an `x` coordinate that decodes to the wrong length, including
+  zero bytes. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` for a
+  wrong length. OKP conversion to JWK checks the length. BLS extraction also applies the point
+  checks below.
+- [ ] **Private encoding lengths (#59).** `ToPrivateJwk` and its `KeyPair` convenience method
+  require the raw private-key width for the pair's type. P-384 requires 48 bytes, P-521 requires
+  66, and each other supported type requires 32. A wrong length throws
+  `ArgumentException(privateKey)` after public conversion succeeds. The transient private
+  copy is wiped even when the length check fails. Source review verifies this by construction.
+  The length check and encoding share the `try` whose `finally` wipes the copy.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
@@ -1353,10 +1410,11 @@ that may never leave its store.
   (PR #125 review; a breaking change to the 1.x wording, which promised RFC 6979 determinism).
   Both implementations check the recovery before returning: `KeyInstanceSigner` against its
   snapshot of the public key, and `KeyPairSigner` (PR #125 re-review) against its `KeyPair`'s public half byte for byte (compressed SEC1 at 33 bytes,
-  uncompressed at 65). The pair's lock protects the length check, signing, and copying of the
-  bounded public half. Recovery verification runs after unlocking and can return the signature
-  after `KeyPair.Dispose` completes. A public half with a different length is refused before
-  signing and copying. A pair assembled from mismatched halves or holding the right key in
+  uncompressed at 65). The pair's lock protects the length checks and copying of both
+  halves into fixed-size stack buffers. Signing and recovery verification run after unlocking
+  and can return the signature after `KeyPair.Dispose` completes. The signer wipes the 32-byte
+  private snapshot when signing returns or throws, before recovery verification. A public half
+  with a different length is refused before signing and copying. A pair assembled from mismatched halves or holding the right key in
   another encoding gets
   `CryptographicException` instead of a signature that does not recover to `PublicKey`. `KeyPairSigner.SignAsync` does not check the halves: `ISigner` promises no such
   check. To validate a result, a caller checks the shape (64 bytes, recovery id 0–3) and
@@ -1371,8 +1429,8 @@ that may never leave its store.
   produced, so it is deterministic exactly when the store is, as `CapableInMemoryKeyStore` is.
   secp256k1-only in this library
   (Ed25519/BLS have no recovery-id concept).
-- Implementations: `KeyPairSigner` (via the `KeyPair.WithKeyMaterial` borrow — no private-key
-  heap copy, per FR-18) and `KeyInstanceSigner` (the `ISigner` that
+- Implementations: `KeyPairSigner` (via a bounded stack snapshot, per FR-18) and
+  `KeyInstanceSigner` (the `ISigner` that
   `ICapableKeyStore.CreateSignerAsync(alias, instanceId, algorithm)` returns pattern-matches to
   `IRecoverableDigestSigner`; it signs through `ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`,
   FR-7b). 1.4.0 shipped this through the alias-only `IKeyStore.SignDigestAsync` (a default
@@ -1431,7 +1489,8 @@ that may never leave its store.
   no signature; a public half that is neither 33 nor 65 bytes is refused before signing, so with
   a zero private scalar the caller gets that `CryptographicException`, not the scalar's
   `ArgumentException`, and a 16 MiB public half costs no copy of it (under 64 KiB allocated per
-  call). The recovery check executes after the material borrow returns (issue #127). Through
+  call). Both signing and the recovery check run after the snapshot releases the pair's lock.
+  The private stack span is wiped before recovery (issue #127). Through
   `KeyInstanceSigner` over `CapableInMemoryKeyStore`, a recoverable signature the store's own
   check refuses reaches the caller as `KeyStoreException(Unavailable)` with the
   `CryptographicException` inside, and an ordinary one as `KeyStoreException(Unavailable)`;
@@ -1571,7 +1630,9 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    (`PrivateKey`, `PublicKey`, `MultibasePublicKey`, `ToPublicJwk`, `ToPrivateJwk`,
    `WithPrivateKey`) throws `ObjectDisposedException` (`KeyType` stays readable). The canonical
    private-key copy lives in a **pinned** allocation (`GC.AllocateArray(pinned: true)`) so a
-   compacting GC cannot duplicate the secret before the wipe.
+   compacting GC cannot duplicate the secret before the wipe. Disposal waits for a borrow or
+   for a signing snapshot to finish reading the backing arrays. Once captured, private signing
+   snapshots may outlive disposal and are wiped by the signing method as specified below.
 2. **Borrow API.** `T KeyPair.WithPrivateKey<T>(Func<ReadOnlySpan<byte>, T> use)` lends the
    canonical copy as a span — no heap copy escapes, so repeated use does not multiply unzeroed
    clones. The `PrivateKey` clone getter remains for compatibility; its XML docs point at the
@@ -1583,8 +1644,11 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    store keeps only pairs it copied itself (FR-7b, issue #39), so a caller's pair is never the one
    it wipes. (1.2.0 specified this for `InMemoryKeyStore`, removed in 2.0.0.)
 4. **`KeyPairSigner : IDisposable`.** Owns-and-disposes the wrapped pair by default; a
-   three-argument constructor overload (`ownsKeyPair: false`) makes it non-owning. `SignAsync`
-   gives the provider a temporary key copy under NFR-6.3.
+   three-argument constructor overload (`ownsKeyPair: false`) makes it non-owning. Both signing
+   methods snapshot the private key in bounded stack storage and release the pair's lock before
+   signing. `SignAsync` gives the provider the snapshot under NFR-6.3 and wipes it when the
+   provider returns or throws. `SignDigestAsync` wipes its private snapshot when secp256k1
+   signing returns or throws, before checking recovery against the captured public half.
 5. **Generator/provider intermediates wiped in `finally`:** the Ed25519 expanded scalar and
    clamped X25519 scalar in `DeriveX25519FromEd25519` (stack-allocated and cleared), exported
    NSec private blobs, `ECParameters.D` after every platform import (`DefaultCryptoProvider`
@@ -1682,7 +1746,8 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
 - Compressed SEC1 input (0x02/0x03 prefix; 33/49/67 bytes) → uncompressed `0x04 ‖ X ‖ Y`
   (65/97/133 bytes) for secp256k1, P-256, P-384, and P-521.
 - Uncompressed input of the correct length is a **validated** pass-through returned as a
-  defensive copy. The NIST paths validate the copy they return.
+  defensive copy. Validate the returned point at the SEC1 boundary to prevent downstream
+  operations from using invalid curve points.
 - Key types without a SEC1 point encoding throw `ArgumentException(nameof(keyType))`.
 
 **Acceptance criteria:**
@@ -1699,9 +1764,11 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   `NormalizeToCompressed(Secp256k1, …)` throws `ArgumentException(publicKey)` for a 65-byte `0x04`
   point that is not on the curve (issue #113).
 - [ ] For P-256, P-384 and P-521, `NormalizeToCompressed` checks both coordinates of a
-  fixed-width uncompressed point before encoding X and Y parity. Invalid coordinates and the
-  one-byte SEC1 point-at-infinity encoding fail with `ArgumentException(publicKey)`. The
-  method passes through compressed inputs and other unrecognized encodings (issue #129).
+  fixed-width uncompressed point before compressing it, so an invalid point cannot change
+  the identity of a public key. Invalid coordinates fail with `ArgumentException(publicKey)`.
+  Other encodings, including compressed input and the one-byte SEC1 infinity encoding, pass
+  through as the caller's original array. Strict import and decompression reject the infinity
+  encoding (issue #129).
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
@@ -1936,13 +2003,14 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
-or P-521 key, validate its complete affine point. An invalid point or the SEC1 infinity
-encoding fails with `ArgumentException(publicKey)` (FR-19, issue #129).
+or P-521 key, validate its complete affine point against the stated curve. An invalid
+uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129).
 
 **Ed25519 and X25519 point predicate.** `IsValidEcPoint` throws
-`ArgumentNullException(rawKey)` for these key types and returns `true` for non-null inputs
-because no SEC1 point check applies. Public-key import and JWK conversion check the required
-key length at their respective boundaries (FR-6, FR-8, issue #59).
+`ArgumentNullException(rawKey)` for these key types and tests the encoding length of non-null
+inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
+branches treat null as a failed point check, preserving their existing predicate contract
+(FR-6, FR-19 and issues #54 and #59).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and

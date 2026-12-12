@@ -978,3 +978,96 @@ when a PR merges with a gate still running, the orchestrator owns that gate's re
 → Rule: when a PR merges while its adversarial round or sweep is still running, wait for the
 result. Verify any `src/` defect or false claim against `main`, and file it the same day. Do not
 let it die with the sub-orchestrator.
+
+## L50 — Affine validation and pass-through need distinct checks
+
+The #131 external review found that a test grouped field-range, zero-coordinate and
+affine-equation failures under one assertion. Each reaches a different validator branch, and
+the first failure hid the remaining cases. The review also found that the normalizer treated the
+one-byte SEC1 infinity encoding differently from other pass-through inputs.
+
+The follow-up split the cases into named theory rows and checked exact supported SEC1
+conversions against published points. The pass-through cases now pin whether the caller's
+array is returned and check the stricter import behavior separately.
+
+The re-review identified a gap in the affine-equation evidence. A test can reject an X
+coordinate with no curve solution without showing that the caller checks Y against X.
+An in-range X with a curve solution establishes only that some Y is valid for it. Field range,
+the existence of a solution for X and the supplied affine relation are separate assertions.
+Unit coverage of the underlying validator also leaves its caller's wiring
+unverified. The follow-up pins that call chain separately and records the remaining
+behavioral coverage in the issue plan.
+
+→ Rule: [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md), step 4.
+The normalizer and strict import contracts live in FR-19 and NFR-3.
+
+## L51 — Evidence has the scope and revision of the check that produced it
+
+The #132 review found that a parameter-name mutation had been recorded where the issue
+requested evidence from reverting the guard. The mutation measured only whether the
+assertions checked `ParamName`. The external reviewer found two additional regressions,
+both for empty JWK coordinates. The same PR carried a local test count from before
+retargeting to `main`, when the test suite was smaller.
+
+The follow-up attributes the independent baseline result to its reviewer, records which
+cases preserve established behavior, and reruns the build and the available conformance
+suite against the reviewed base. The task record identifies the limits of the defensive
+review and the scope of the test filter.
+
+The next review found that the new guards' revert evidence had been left out again and
+that the task plan still described the old automatic closing link. It also found that
+the phrase "cannot run in this environment" obscured a safety boundary behind wording
+that sounded like a tool failure. The updated record cites each review separately,
+checks GitHub's current closing references, and identifies the reason for the local
+filter. It records the JWK cleanup guarantee as source-reviewed control flow.
+
+→ Rule: AGENTS.md §4 and [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md),
+step 4. See [the external review](https://github.com/moisesja/crypto-dotnet/pull/132#pullrequestreview-6302096529).
+
+## L52 — Test a width guard with inputs that pass later value checks
+
+After #127 moved digest signing to a fixed-size snapshot, its short private-key
+tests still used all-zero inputs. The external reviewer showed that weakening the
+length guard left those tests green because the later zero-scalar check throws
+the same parameter-named exception. The earlier precedence test also combined
+an invalid public length with a correctly sized scalar, so it missed a change
+in the relative order of the two length checks.
+
+The follow-up uses non-zero short inputs and a row where both key lengths
+are invalid. The review also showed that calling a verification step
+"unavailable" left readers guessing whether the scratch environment was broken.
+The record now names the session constraint, distinguishes the local contract
+checks from the external pass, and cites the revision the reviewer exercised.
+
+See the [verification gate](../AGENTS.md), the
+[adversarial-pass procedure](../.claude/skills/adversarial-pass/SKILL.md), and the
+[external re-review](https://github.com/moisesja/crypto-dotnet/pull/133#pullrequestreview-6309701208).
+
+## L53 — Verify the trust source and timing before citing downstream code
+
+In the #134 review, a derivation-time verification through a public key embedded in the
+base proof was initially cited as evidence for a trusted-key receipt gate. The two checks
+use different sources of trust and run at different points in the credential lifecycle.
+The same review found that an altered signature failing the verification equation had
+been used to characterize all inputs with the same invalid scalar encoding.
+
+When changing a security contract, record the trust source, call site and check timing
+for every downstream example. Distinguish decode validation from the cryptographic
+equation and verify the acceptance criteria at the boundary where each check belongs.
+See [the PR review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022).
+
+## L54 — To test a decode rule in a verifier, the input must satisfy the equation
+
+The first zero-scalar test for #52 took a valid signature and overwrote `e` with zero. That
+input also fails the verification equation, so `Verify` returned `false` with or without the
+new guard in `bbs_verify`. The Rust test called the helper and could not see whether
+`bbs_verify` used it ([[L41]]). The re-review removed the guard from `bbs_verify` alone and
+every test still passed. This is [[L52]] again, in a verifier: the input failed a later
+check with the same result.
+
+The follow-up test has the issuer make the signature for a chosen scalar from the secret
+key, so the equation holds for `e = 0` and only the decode rule can return `false`. A
+control with `e = 1`, built the same way, verifies. When a rule rejects an encoding, build
+the input so that every other check passes, show a control that is accepted, and remove the
+rule at each call site in turn to confirm the test fails there.
+See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313534660).
