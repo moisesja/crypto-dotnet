@@ -164,29 +164,29 @@ public class RecoverableDigestSignerTests
         allocated.Should().BeLessThan(64 * 1024, "the public half is read in place, never copied");
     }
 
-    [Fact]
-    public async Task KeyPairSigner_APublicHalfOfAnImpossibleLength_IsRefusedBeforeSigning()
+    [Theory]
+    [InlineData(64, 32)]
+    [InlineData(34, 31)]
+    public async Task KeyPairSigner_AnInvalidPublicLength_IsReportedBeforePrivateKeyErrors(
+        int publicLength, int privateLength)
     {
-        // With a private scalar that signing would refuse (zero), the order is visible: a public
-        // half that is neither 33 nor 65 bytes is refused first, so nothing is signed for it.
+        // Exercise precedence over both an invalid scalar and an invalid private-key length.
         using var key = _keyGen.Generate(KeyType.Secp256k1);
-        IRecoverableDigestSigner signer = new KeyPairSigner(
-            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = new byte[64], PrivateKey = new byte[32] }, _crypto);
+        var privateKey = new byte[privateLength];
+        using var invalidPublicHalf = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = new byte[publicLength], PrivateKey = privateKey }, _crypto);
+        await FluentActions.Awaiting(() => invalidPublicHalf.SignDigestAsync(new byte[32]))
+            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage($"*{publicLength}*");
 
-        await FluentActions.Awaiting(() => signer.SignDigestAsync(new byte[32]))
-            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*64*");
-
-        // A public half of a possible length with the same zero scalar reaches signing, which
-        // refuses the scalar.
-        IRecoverableDigestSigner reachesSigning = new KeyPairSigner(
-            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = new byte[32] }, _crypto);
-        await FluentActions.Awaiting(() => reachesSigning.SignDigestAsync(new byte[32]))
+        using var validPublicHalf = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = privateKey }, _crypto);
+        await FluentActions.Awaiting(() => validPublicHalf.SignDigestAsync(new byte[32]))
             .Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
     }
 
     public static TheoryData<string> InvalidSecp256k1PrivateScalars() => new()
     {
-        "zero", "n", "n+1", "all 0xFF", "31 bytes", "33 bytes", "empty",
+        "zero", "n", "n+1", "all 0xFF", "31 bytes", "33 bytes", "1 byte", "empty",
     };
 
     [Theory]
@@ -203,8 +203,10 @@ public class RecoverableDigestSignerTests
             "n" => n,
             "n+1" => nPlusOne,
             "all 0xFF" => Enumerable.Repeat((byte)0xFF, 32).ToArray(),
-            "31 bytes" => new byte[31],
+            // A downstream zero-scalar rejection could mask a missing short-key length check.
+            "31 bytes" => Enumerable.Repeat((byte)1, 31).ToArray(),
             "33 bytes" => new byte[33],
+            "1 byte" => [1],
             _ => [],
         };
         IRecoverableDigestSigner signer = new KeyPairSigner(
@@ -218,7 +220,7 @@ public class RecoverableDigestSignerTests
     public async Task KeyPairSigner_MismatchedHalves_WithACancelledToken_ReportsTheCancellation_AndSignsNothing()
     {
         // The recovery check comes after signing, so it changes nothing about the order: a
-        // cancelled token still stops the call before the private key is borrowed.
+        // cancelled token still stops the call before the private key is snapshotted.
         using var a = _keyGen.Generate(KeyType.Secp256k1);
         using var b = _keyGen.Generate(KeyType.Secp256k1);
         IRecoverableDigestSigner signer = new KeyPairSigner(

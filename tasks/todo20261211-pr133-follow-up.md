@@ -48,6 +48,7 @@ Use the existing worktree on that branch. This plan covers the follow-up to issu
   defensive review of lock order, snapshot and cleanup lifetime, validation
   precedence, and store call sites. Record results and the limitation on the
   exploit-execution portion of the adversarial-pass skill here.
+
 Delivery and CI are tracked on [PR #133](https://github.com/moisesja/crypto-dotnet/pull/133).
 
 ## Review
@@ -59,9 +60,12 @@ that the lock uses the pair's `_gate`, and the digest cleanup assertion checks
 that `ZeroMemory` receives the private snapshot span. The store retains its
 backend gate across provider calls for ordinary signing, BBS signing, and key
 agreement. The store also holds the gate across its separate digest-signing
-path. The adversarial-pass skill's exploit-development and execution step was
-unavailable. Verification used independent defensive review and local
-contract tests.
+path. The session's cyber-safety boundary prohibited writing or running
+exploit code against the signing implementation. Scratch builds were available
+and were used for defensive contract tests and source-revert checks. The
+[external re-review at `61f8d04`](https://github.com/moisesja/crypto-dotnet/pull/133#pullrequestreview-6309701208)
+ran the adversarial probes independently and reported no production defect.
+It also found two digest-validation test gaps, tracked below.
 
 In the scratch copy, these regressions failed at the intended assertions:
 
@@ -95,3 +99,29 @@ observations. The regression assertions do not depend on these latencies.
 | Recoverable digest | 4 | 1.341 / 11.743 ms | 0.002 / 0.003 ms |
 | Recoverable digest | 16 | 4.906 / 14.029 ms | 0.002 / 0.005 ms |
 | Recoverable digest | 32 | 10.712 / 150.059 ms | 0.003 / 0.004 ms |
+
+## Re-review at 61f8d04
+
+The [external re-review](https://github.com/moisesja/crypto-dotnet/pull/133#pullrequestreview-6309701208)
+reported that the implementation was correct and requested tighter test
+coverage, a clearer review record, and small documentation restorations.
+
+- [x] Use non-zero short private inputs in the digest-signing tests and
+  add a case where both key halves have the wrong length.
+- [x] Restore the non-disposing caller and idempotence wording in both
+  XML doc comments.
+- [x] Record the external pass and the specific constraint on the in-session
+  pass. Add the review correction to the lessons log.
+- [x] Run the focused regressions and native-enabled Release suite. Verify
+  the new assertions with isolated guard and precedence checks.
+- [x] Prepare a follow-up commit with a body documenting the digest snapshot,
+  disposal semantics, and provider concurrency.
+
+The Release build passed with zero warnings or errors. All 2,837 core tests
+and 49 external-store tests passed with the native library present. In a
+scratch build, the non-zero 1-byte and 31-byte cases failed their expected
+`ArgumentException` assertions when the probe let short keys advance past
+the width guard and stopped them before copying or signing. Moving the
+private-width check first failed the 34-byte public and 31-byte private
+case with the wrong exception type. All 33 focused tests passed with the
+original guards restored. The follow-up changes tests and documentation.

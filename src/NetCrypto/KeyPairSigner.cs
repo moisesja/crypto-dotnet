@@ -8,8 +8,9 @@ namespace NetCrypto;
 /// <remarks>
 /// By default the signer <b>owns</b> the wrapped key pair: <see cref="Dispose"/> disposes it,
 /// zeroizing its backing arrays. Pass <c>ownsKeyPair: false</c> to the three-argument
-/// constructor when the key pair's lifecycle is managed elsewhere. Both signing methods take a
-/// temporary private-key snapshot under the pair's lock and release that acquisition before signing.
+/// constructor when the key pair's lifecycle is managed elsewhere. Callers that never dispose
+/// keep the pre-1.2.0 behavior unchanged. Both signing methods take a temporary private-key
+/// snapshot under the pair's lock and release that acquisition before signing.
 /// A signing call can finish after the pair is disposed. Each path wipes its private snapshot
 /// after signing returns or throws. Ordinary calls that share a key pair can invoke the injected
 /// provider concurrently. Signing requires
@@ -193,7 +194,7 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     /// <summary>
     /// Disposes the signer; when it owns the wrapped key pair (the default), the key pair is
     /// disposed too, zeroizing its backing arrays. In-flight signing can finish with a snapshot.
-    /// Repeated calls are harmless.
+    /// Idempotent.
     /// </summary>
     public void Dispose()
     {

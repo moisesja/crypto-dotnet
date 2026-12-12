@@ -15,6 +15,7 @@ namespace NetCrypto;
 /// <see cref="Dispose"/>, any access to key material throws <see cref="ObjectDisposedException"/>.
 /// A signing call that has already taken a temporary key snapshot can finish after disposal.
 /// The signing path wipes its snapshot when it finishes using it.
+/// Callers that never dispose keep the pre-1.2.0 behavior unchanged.
 /// </para>
 /// <para>
 /// <b>Best-effort caveat.</b> Deterministic zeroization in managed memory shrinks the exposure
@@ -258,7 +259,7 @@ public sealed class KeyPair : IDisposable
 
     /// <summary>
     /// Deterministically zeroizes this pair's public and private backing arrays and marks the
-    /// instance disposed. Subsequent calls to Dispose are harmless. New key-material access throws
+    /// instance disposed. Idempotent. New key-material access throws
     /// <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <remarks>
