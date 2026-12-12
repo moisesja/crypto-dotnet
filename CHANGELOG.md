@@ -9,10 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- CI checks that all six native BBS exports return their documented error code
-  quietly on representative invalid inputs. The release profile explicitly uses
-  Rust's unwind strategy and preserves the active panic hook. (#42)
-
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key
@@ -244,16 +240,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public half that belongs to another key, and also one of the right key in any other encoding
   (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
   the first one that recovered to another key, the second one whose recovered key did not equal
-  the `PublicKey` bytes the signer advertised. The signer makes no copy of the private key; it
-  copies the public half only once its length is known to be 33 or 65 bytes. A waiting
-  `KeyPair.Dispose` can acquire the pair's lock after signing and the public-key copy.
-  The recovery check runs after unlocking and can finish after disposal. (#117, #127)
+  the `PublicKey` bytes the signer advertised. (#117)
+- **Breaking change.** `KeyPairSigner.SignAsync` and `SignDigestAsync` sign outside the key
+  pair's lock using bounded stack snapshots. `KeyPair.Dispose` wipes the pair's backing arrays
+  and can return while signing is in flight. An existing signing snapshot can outlive disposal
+  and is wiped when signing returns or throws. Recoverable digest signing wipes the private
+  snapshot before recovery verification. Custom `ICryptoProvider` implementations can now receive
+  overlapping ordinary signing calls for one key pair. The in-memory store still serializes
+  provider calls under its backend gate. (#127)
 
 - The BBS holder documentation now specifies verification on receipt and explains when to
   reverify before presentation. (#52)
 
 ### Security
 
+- NIST point compression could turn an invalid P-256, P-384 or P-521 encoding into a
+  different public key. `NormalizeToCompressed` now checks the complete affine point before
+  compression and reports invalid uncompressed input as `ArgumentException(publicKey)`.
+  `ToUncompressed` validates the same NIST point bytes it returns. (#129)
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and
   `InMemoryKeyStore.GenerateAsync`, which could leave a generated private key unwiped in memory
   when they failed after generating it, are removed (see Changed). The request-based generate runs
@@ -303,14 +307,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Ed25519 and X25519 JWK conversion requires exactly 32 public-key bytes on
-  input and output. Invalid lengths name `jwk` during extraction and
-  `publicKey` during conversion to JWK. `IsValidEcPoint` rejects a null input
-  for either type with `ArgumentNullException(rawKey)`. (#59)
+- The BBS native library checks the available message framing before reserving
+  storage and rejects undersized proofs before decoding them. (#42)
 
-- `NormalizeToCompressed` validates both coordinates of uncompressed P-256, P-384 and P-521
-  keys before compression. Invalid points and the SEC1 infinity encoding throw
-  `ArgumentException` naming `publicKey`. (#129)
+- JWK conversion rejects wrong-length OKP public keys with
+  `ArgumentException(publicKey)` and wrong-length private keys of any supported
+  type with `ArgumentException(privateKey)`. Previously it serialized those bytes.
+  Extraction rejects wrong-length Ed25519 and X25519 `x` coordinates, including
+  an empty string, with `ArgumentException(jwk)`. Previously it returned the
+  decoded bytes at any length. For these two key types, `IsValidEcPoint` used to
+  return `true` for null or wrong-length inputs. It now throws
+  `ArgumentNullException(rawKey)` for null and returns `false` for the wrong
+  length. (#59)
 
 - `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
   requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
@@ -347,11 +355,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching key was already removed and wiped when the clock ran, and a clock that returned got a
   result from the disposed store. A disposed backend has still wiped every key it held, as any backend
   disposal does. (#114)
-
-- `KeyPairSigner.SignAsync` releases the key pair's lock after taking a bounded private-key
-  snapshot. `KeyPair.Dispose` can then complete during the provider call. In-flight signing can
-  finish with the snapshot, which is wiped afterward. Calls sharing the same key pair can
-  now invoke the provider concurrently. (#127)
 
 - `CapableInMemoryKeyStore.SignAsync(KeySignRequest)` checks a DER signature from its crypto
   provider against an upper bound (72, 104 and 141 bytes for `es256-der`, `es384-der` and

@@ -8,7 +8,9 @@ namespace NetCrypto;
 /// <remarks>
 /// The in-memory stores and <see cref="KeyPairSigner"/> give an injected provider a call-scoped
 /// private-key copy for signing or key agreement. They wipe that copy when the call exits.
-/// Providers are trusted with the contents of the key during the operation.
+/// Providers are trusted with the contents of the key during the operation. Provider instances
+/// used by concurrent callers must support overlapping calls. In particular, ordinary signing
+/// calls through <see cref="KeyPairSigner"/> can overlap even when they share one key pair.
 /// </remarks>
 public interface ICryptoProvider
 {

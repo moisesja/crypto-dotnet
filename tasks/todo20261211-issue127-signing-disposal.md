@@ -7,7 +7,8 @@
 - [x] Replace the digest timing threshold with a deterministic check of the recovery call's position relative to the borrow. Preserve digest signing and recovery semantics.
 - [x] Align the PRD, XML and changelog with both lock scopes and document interruption while awaiting either borrow.
 - [x] Obtain independent defensive source review and record build and test results.
-- [ ] Commit and open a stacked PR. External review and checks are tracked by the milestone orchestrator.
+- [x] Commit the initial fix and open PR #133. The [review follow-up](todo20261211-pr133-follow-up.md)
+  supersedes the initial digest lock scope and verification below.
 
 ## Review
 

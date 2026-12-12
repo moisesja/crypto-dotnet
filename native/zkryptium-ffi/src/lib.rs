@@ -4,6 +4,9 @@
 //! Variable-length outputs (proofs) are written to caller-allocated buffers;
 //! the actual length is written to an `*out_len` parameter.
 
+#[cfg(not(panic = "unwind"))]
+compile_error!("zkryptium-ffi requires panic=unwind to catch panics at the C ABI boundary");
+
 use std::slice;
 
 use zkryptium::{
@@ -31,29 +34,37 @@ unsafe fn as_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     }
 }
 
+/// Admit only buffers that contain the fixed part before handing bytes to the
+/// proof decoder. BLS12-381-SHA-256 uses three G1 points and four fixed scalars.
+unsafe fn as_proof_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    const FIXED_PROOF_BYTES: usize = 3 * 48 + 4 * 32;
+    if len < FIXED_PROOF_BYTES {
+        return None;
+    }
+    unsafe { as_slice(ptr, len) }
+}
+
+/// Each encoded item needs at least one u32 (a length or an index). Check
+/// that the declared count fits the buffer before allocating the result.
+fn counted_items(buf: &[u8]) -> Option<(usize, &[u8])> {
+    let (prefix, items) = buf.split_first_chunk::<4>()?;
+    let count = u32::from_le_bytes(*prefix) as usize;
+    (count <= items.len() / 4).then_some((count, items))
+}
+
 /// Decode a flat buffer of concatenated messages into `Vec<Vec<u8>>`.
 ///
 /// Layout: `[u32 count][u32 len_0][bytes_0][u32 len_1][bytes_1]...`
 /// All u32 values are little-endian.
 unsafe fn decode_messages(ptr: *const u8, total_len: usize) -> Option<Vec<Vec<u8>>> {
-    let buf = unsafe { as_slice(ptr, total_len)? };
-    if buf.len() < 4 {
-        return None;
-    }
-    let count = u32::from_le_bytes(buf[..4].try_into().ok()?) as usize;
-    let mut offset = 4usize;
+    let (count, mut items) = counted_items(unsafe { as_slice(ptr, total_len)? })?;
     let mut messages = Vec::with_capacity(count);
     for _ in 0..count {
-        if offset + 4 > buf.len() {
-            return None;
-        }
-        let msg_len = u32::from_le_bytes(buf[offset..offset + 4].try_into().ok()?) as usize;
-        offset += 4;
-        if offset + msg_len > buf.len() {
-            return None;
-        }
-        messages.push(buf[offset..offset + msg_len].to_vec());
-        offset += msg_len;
+        let (prefix, payload) = items.split_first_chunk::<4>()?;
+        let msg_len = u32::from_le_bytes(*prefix) as usize;
+        let (message, rest) = payload.split_at_checked(msg_len)?;
+        messages.push(message.to_vec());
+        items = rest;
     }
     Some(messages)
 }
@@ -63,30 +74,21 @@ unsafe fn decode_messages(ptr: *const u8, total_len: usize) -> Option<Vec<Vec<u8
 /// Layout: `[u32 count][u32 idx_0][u32 idx_1]...`
 /// All u32 values are little-endian.
 unsafe fn decode_indices(ptr: *const u8, total_len: usize) -> Option<Vec<usize>> {
-    let buf = unsafe { as_slice(ptr, total_len)? };
-    if buf.len() < 4 {
-        return None;
-    }
-    let count = u32::from_le_bytes(buf[..4].try_into().ok()?) as usize;
-    if buf.len() < 4 + count * 4 {
-        return None;
-    }
-    let mut indices = Vec::with_capacity(count);
-    for i in 0..count {
-        let start = 4 + i * 4;
-        let idx = u32::from_le_bytes(buf[start..start + 4].try_into().ok()?) as usize;
-        indices.push(idx);
-    }
+    let (count, items) = counted_items(unsafe { as_slice(ptr, total_len)? })?;
+    let indices = items.as_chunks::<4>().0.iter().take(count)
+        .map(|index| u32::from_le_bytes(*index) as usize)
+        .collect();
     Some(indices)
 }
 
 /// Run an FFI body, mapping both a logical error (`None`) and a panic to the `-1`
 /// error code, and success (`Some(())`) to `0`.
 ///
-/// Expected validation failures return `None` quietly. For an unexpected panic
-/// the active Rust panic hook runs before this catches the unwind. Installing
-/// a silent hook would also suppress diagnostics from unrelated Rust code
-/// sharing that hook. Callers must discard the outputs on error.
+/// Catch unwinding panics before they reach the non-unwinding C ABI boundary,
+/// where Rust would abort. AssertUnwindSafe is appropriate here because each
+/// call owns its temporary state and the caller discards all outputs on error.
+/// Keep this library's panic diagnostics for unexpected implementation faults.
+/// Ordinary validation errors return None directly.
 fn ffi_call<F: FnOnce() -> Option<()>>(f: F) -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(Some(())) => 0,
@@ -331,7 +333,7 @@ pub unsafe extern "C" fn bbs_proof_verify(
 ) -> i32 {
     ffi_call(|| {
         let pk_bytes = unsafe { as_slice(pk_ptr, 96)? };
-        let proof_bytes = unsafe { as_slice(proof_ptr, proof_len)? };
+        let proof_bytes = unsafe { as_proof_slice(proof_ptr, proof_len)? };
         let header = unsafe { as_slice(header_ptr, header_len)? };
         let ph = unsafe { as_slice(ph_ptr, ph_len)? };
         let disclosed = unsafe { decode_messages(disclosed_msgs_ptr, disclosed_msgs_len)? };
@@ -372,6 +374,23 @@ mod tests {
             buf.extend_from_slice(&idx.to_le_bytes());
         }
         buf
+    }
+
+    #[test]
+    fn proof_decoder_input_requires_the_fixed_part() {
+        let bytes = [0u8; 272];
+        for len in 0..bytes.len() {
+            assert_eq!(unsafe { as_proof_slice(bytes.as_ptr(), len) }, None);
+        }
+        assert_eq!(unsafe { as_proof_slice(bytes.as_ptr(), bytes.len()) }, Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn count_must_fit_the_available_item_prefixes_before_reservation() {
+        let encoded = encode_messages(&[b"", b""]);
+        assert_eq!(counted_items(&encoded), Some((2, &encoded[4..])));
+        assert_eq!(counted_items(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(counted_items(&[0, 0, 0, 0]), Some((0, &[][..])));
     }
 
     #[test]
