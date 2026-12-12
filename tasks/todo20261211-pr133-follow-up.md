@@ -125,3 +125,9 @@ the width guard and stopped them before copying or signing. Moving the
 private-width check first failed the 34-byte public and 31-byte private
 case with the wrong exception type. All 33 focused tests passed with the
 original guards restored. The follow-up changes tests and documentation.
+
+GitHub reported a conflict with `main` after the re-review push. The sync
+with `8575c38` preserves both main's lessons and the digest-width lesson,
+which is now L52. The conflict was confined to that log entry.
+The synced branch passed the locked native build, the Release solution build
+with zero warnings or errors, and all 2,900 core and 49 external-store tests.

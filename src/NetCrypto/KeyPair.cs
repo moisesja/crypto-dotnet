@@ -252,7 +252,8 @@ public sealed class KeyPair : IDisposable
     /// cannot wipe. Only take this egress when a serialized private JWK is genuinely required.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">As for <see cref="ToPublicJwk"/>.</exception>
-    /// <exception cref="ArgumentException">As for <see cref="ToPublicJwk"/>.</exception>
+    /// <exception cref="ArgumentException">As for <see cref="ToPublicJwk"/>. A wrong-length
+    /// <see cref="PrivateKey"/> names <c>privateKey</c>.</exception>
     /// <exception cref="System.Security.Cryptography.CryptographicException">As for
     /// <see cref="ToPublicJwk"/>.</exception>
     public JsonWebKey ToPrivateJwk() => JwkConverter.ToPrivateJwk(this);

@@ -979,7 +979,52 @@ when a PR merges with a gate still running, the orchestrator owns that gate's re
 result. Verify any `src/` defect or false claim against `main`, and file it the same day. Do not
 let it die with the sub-orchestrator.
 
-## L50 — Test a width guard with inputs that pass later value checks
+## L50 — Affine validation and pass-through need distinct checks
+
+The #131 external review found that a test grouped field-range, zero-coordinate and
+affine-equation failures under one assertion. Each reaches a different validator branch, and
+the first failure hid the remaining cases. The review also found that the normalizer treated the
+one-byte SEC1 infinity encoding differently from other pass-through inputs.
+
+The follow-up split the cases into named theory rows and checked exact supported SEC1
+conversions against published points. The pass-through cases now pin whether the caller's
+array is returned and check the stricter import behavior separately.
+
+The re-review identified a gap in the affine-equation evidence. A test can reject an X
+coordinate with no curve solution without showing that the caller checks Y against X.
+An in-range X with a curve solution establishes only that some Y is valid for it. Field range,
+the existence of a solution for X and the supplied affine relation are separate assertions.
+Unit coverage of the underlying validator also leaves its caller's wiring
+unverified. The follow-up pins that call chain separately and records the remaining
+behavioral coverage in the issue plan.
+
+→ Rule: [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md), step 4.
+The normalizer and strict import contracts live in FR-19 and NFR-3.
+
+## L51 — Evidence has the scope and revision of the check that produced it
+
+The #132 review found that a parameter-name mutation had been recorded where the issue
+requested evidence from reverting the guard. The mutation measured only whether the
+assertions checked `ParamName`. The external reviewer found two additional regressions,
+both for empty JWK coordinates. The same PR carried a local test count from before
+retargeting to `main`, when the test suite was smaller.
+
+The follow-up attributes the independent baseline result to its reviewer, records which
+cases preserve established behavior, and reruns the build and the available conformance
+suite against the reviewed base. The task record identifies the limits of the defensive
+review and the scope of the test filter.
+
+The next review found that the new guards' revert evidence had been left out again and
+that the task plan still described the old automatic closing link. It also found that
+the phrase "cannot run in this environment" obscured a safety boundary behind wording
+that sounded like a tool failure. The updated record cites each review separately,
+checks GitHub's current closing references, and identifies the reason for the local
+filter. It records the JWK cleanup guarantee as source-reviewed control flow.
+
+→ Rule: AGENTS.md §4 and [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md),
+step 4. See [the external review](https://github.com/moisesja/crypto-dotnet/pull/132#pullrequestreview-6302096529).
+
+## L52 — Test a width guard with inputs that pass later value checks
 
 After #127 moved digest signing to a fixed-size snapshot, its short private-key
 tests still used all-zero inputs. The external reviewer showed that weakening the

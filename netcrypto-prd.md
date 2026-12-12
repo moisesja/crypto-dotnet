@@ -237,21 +237,25 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
    - **Proof length is checked strictly** (issue #41). A proof is exactly `272 + 32·k` bytes
      (draft-10 §4.2.4.5 steps 1–2 and 17), and `VerifyProof` returns `false` for any other length,
      including a valid proof with 1 to 31 bytes appended, which zkryptium 0.6.1 dropped
-     (`chunks_exact(32)`) and accepted. The check is zkryptium 0.9.0's — the first thing
-     `from_bytes` does, so an invalid length costs no more than a short one; NetCrypto adds no
-     managed duplicate, for the reasons given for the identity check. How long a valid-length proof
+     (`chunks_exact(32)`) and accepted. The FFI rejects proofs shorter than the
+     272-byte fixed part before calling zkryptium. On admitted inputs, zkryptium
+     0.9.0 checks the full length formula at the start of `from_bytes`. How long a valid-length proof
      a verifier accepts is change 9 (issue #56). The other parsers of caller bytes
      behind the FFI were audited for the same leniency: signature, public key and secret key have
      exact lengths at the managed boundary and fixed sizes at the native one, so it cannot occur
      there. The FFI's own decoders of the message and index buffers stop at the declared count and
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
-     size by its encoder, so nothing a caller passes can reach that leniency.
+     size by the managed encoder. Direct callers of the native ABI supply their
+     own buffers and can observe that trailing bytes are ignored.
      Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
      §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
      with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
-   - The six native BBS exports return `-1` without writing to stderr on ordinary
-     validation failures (#42). The release wrapper catches unwinding Rust panics.
-     The active panic hook runs first and can emit diagnostics for an unexpected panic.
+   - With ABI-valid buffers, the six native BBS exports report input-validation
+     errors through `-1` without writing to stderr (#42). The wrapper checks
+     that the input buffer can hold the declared item prefixes before reserving
+     storage. The crate requires the unwind panic strategy and retains its own
+     panic diagnostics so unexpected internal faults can be investigated. The
+     default hook may write to stderr before the wrapper catches such an unwind.
 9. **Bound the work of `VerifyProof`** (issue #56). Verification costs work in proportion to the
    number of messages the proof covers, `L = R + U` (draft-10 §3.5.4): `R`, the revealed indices,
    and `U`, the hidden messages the proof's length implies (`272 + 32·U` bytes). zkryptium creates
@@ -1257,10 +1261,18 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] Migrated tests under `tests/NetDid.Core.Tests/Jwk/` pass unmodified.
 - [ ] Round-trip per supported key type: raw key → JWK → `ExtractPublicKey` → identical bytes + `KeyType`.
 - [ ] `ToPrivateJwk` includes `d`; `ToPublicJwk` output contains no private material (assert `D == null`).
-- [ ] **Ed25519 and X25519 JWKs (#59).** An OKP JWK for either curve must have an `x` coordinate
-  that decodes to exactly 32 bytes. `ExtractPublicKey` throws `ArgumentException(jwk)` for the
-  wrong length. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` when
-  supplied the wrong length. These checks validate the encoding length.
+- [ ] **OKP encoding lengths (#59).** Ed25519 and X25519 require exactly 32 public-key bytes,
+  BLS12-381 G1 requires 48, and G2 requires 96. `ExtractPublicKey` throws
+  `ArgumentException(jwk)` for an `x` coordinate that decodes to the wrong length, including
+  zero bytes. Raw and key-pair JWK conversions throw `ArgumentException(publicKey)` for a
+  wrong length. OKP conversion to JWK checks the length. BLS extraction also applies the point
+  checks below.
+- [ ] **Private encoding lengths (#59).** `ToPrivateJwk` and its `KeyPair` convenience method
+  require the raw private-key width for the pair's type. P-384 requires 48 bytes, P-521 requires
+  66, and each other supported type requires 32. A wrong length throws
+  `ArgumentException(privateKey)` after public conversion succeeds. The transient private
+  copy is wiped even when the length check fails. Source review verifies this by construction.
+  The length check and encoding share the `try` whose `finally` wipes the copy.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
@@ -1690,7 +1702,8 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
 - Compressed SEC1 input (0x02/0x03 prefix; 33/49/67 bytes) → uncompressed `0x04 ‖ X ‖ Y`
   (65/97/133 bytes) for secp256k1, P-256, P-384, and P-521.
 - Uncompressed input of the correct length is a **validated** pass-through returned as a
-  defensive copy. The NIST paths validate the copy they return.
+  defensive copy. Validate the returned point at the SEC1 boundary to prevent downstream
+  operations from using invalid curve points.
 - Key types without a SEC1 point encoding throw `ArgumentException(nameof(keyType))`.
 
 **Acceptance criteria:**
@@ -1707,9 +1720,11 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   `NormalizeToCompressed(Secp256k1, …)` throws `ArgumentException(publicKey)` for a 65-byte `0x04`
   point that is not on the curve (issue #113).
 - [ ] For P-256, P-384 and P-521, `NormalizeToCompressed` checks both coordinates of a
-  fixed-width uncompressed point before encoding X and Y parity. Invalid coordinates and the
-  one-byte SEC1 point-at-infinity encoding fail with `ArgumentException(publicKey)`. The
-  method passes through compressed inputs and other unrecognized encodings (issue #129).
+  fixed-width uncompressed point before compressing it, so an invalid point cannot change
+  the identity of a public key. Invalid coordinates fail with `ArgumentException(publicKey)`.
+  Other encodings, including compressed input and the one-byte SEC1 infinity encoding, pass
+  through as the caller's original array. Strict import and decompression reject the infinity
+  encoding (issue #129).
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
@@ -1944,13 +1959,14 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
-or P-521 key, validate its complete affine point. An invalid point or the SEC1 infinity
-encoding fails with `ArgumentException(publicKey)` (FR-19, issue #129).
+or P-521 key, validate its complete affine point against the stated curve. An invalid
+uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129).
 
 **Ed25519 and X25519 point predicate.** `IsValidEcPoint` throws
-`ArgumentNullException(rawKey)` for these key types and returns `true` for non-null inputs
-because no SEC1 point check applies. Public-key import and JWK conversion check the required
-key length at their respective boundaries (FR-6, FR-8, issue #59).
+`ArgumentNullException(rawKey)` for these key types and tests the encoding length of non-null
+inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
+branches treat null as a failed point check, preserving their existing predicate contract
+(FR-6, FR-19 and issues #54 and #59).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
