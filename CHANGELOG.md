@@ -240,11 +240,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public half that belongs to another key, and also one of the right key in any other encoding
   (hybrid `0x06`/`0x07`, raw `x‖y`, a stray prefix or trailing byte). Before, both got a signature:
   the first one that recovered to another key, the second one whose recovered key did not equal
-  the `PublicKey` bytes the signer advertised. The signer makes no copy of the private key; it
-  copies the public half only once its length is known to be 33 or 65 bytes, and it checks the
-  signature after releasing the key pair's lock, so a `KeyPair.Dispose` waiting for that lock is
-  not held back by signing in a loop. `KeyPairSigner.SignAsync` is unchanged and does not check
-  the halves. (#117)
+  the `PublicKey` bytes the signer advertised. (#117)
+- **Breaking change.** `KeyPairSigner.SignAsync` and `SignDigestAsync` sign outside the key
+  pair's lock using bounded stack snapshots. `KeyPair.Dispose` wipes the pair's backing arrays
+  and can return while signing is in flight. An existing signing snapshot can outlive disposal
+  and is wiped when signing returns or throws. Recoverable digest signing wipes the private
+  snapshot before recovery verification. Custom `ICryptoProvider` implementations can now receive
+  overlapping ordinary signing calls for one key pair. The in-memory store still serializes
+  provider calls under its backend gate. (#127)
 
 ### Security
 

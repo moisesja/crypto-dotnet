@@ -1023,3 +1023,22 @@ filter. It records the JWK cleanup guarantee as source-reviewed control flow.
 
 → Rule: AGENTS.md §4 and [input-validation-sweep](../.claude/skills/input-validation-sweep/SKILL.md),
 step 4. See [the external review](https://github.com/moisesja/crypto-dotnet/pull/132#pullrequestreview-6302096529).
+
+## L52 — Test a width guard with inputs that pass later value checks
+
+After #127 moved digest signing to a fixed-size snapshot, its short private-key
+tests still used all-zero inputs. The external reviewer showed that weakening the
+length guard left those tests green because the later zero-scalar check throws
+the same parameter-named exception. The earlier precedence test also combined
+an invalid public length with a correctly sized scalar, so it missed a change
+in the relative order of the two length checks.
+
+The follow-up uses non-zero short inputs and a row where both key lengths
+are invalid. The review also showed that calling a verification step
+"unavailable" left readers guessing whether the scratch environment was broken.
+The record now names the session constraint, distinguishes the local contract
+checks from the external pass, and cites the revision the reviewer exercised.
+
+See the [verification gate](../AGENTS.md), the
+[adversarial-pass procedure](../.claude/skills/adversarial-pass/SKILL.md), and the
+[external re-review](https://github.com/moisesja/crypto-dotnet/pull/133#pullrequestreview-6309701208).

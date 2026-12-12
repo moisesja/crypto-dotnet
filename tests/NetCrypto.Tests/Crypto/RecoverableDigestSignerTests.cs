@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
+using NetCrypto.Tests.NonFunctional;
 
 namespace NetCrypto.Tests.Crypto;
 
@@ -94,74 +96,40 @@ public class RecoverableDigestSignerTests
     }
 
     [Fact]
-    public void KeyPairSigner_DigestSigningInALoop_DoesNotHoldOffTheKeyPairsDispose()
+    public void KeyPairSigner_DigestSigningAndRecoveryRunAfterTheSnapshot()
     {
-        // Adversarial round 6 on PR #125: with the recovery check run while the pair's lock was
-        // held, threads signing in a loop took the lock back before a waiting KeyPair.Dispose
-        // could, so the wipe waited for a gap in the signing (medians of 250-800 ms with four
-        // signing threads, measured on macOS). The check now runs after the lock is released, which
-        // leaves the waiting Dispose a gap on every call (medians of 2-7 ms). Median of five trials,
-        // and a bound far from both, so scheduling noise does not decide the outcome.
-        var latencies = new List<TimeSpan>();
-        for (var trial = 0; trial < 5; trial++)
-            latencies.Add(DisposeLatencyWhileSigning(signingThreads: 4));
+        // The secp256k1 backend is synchronous and has no test callback. Pin the lock scope and
+        // private scratch cleanup directly, independent of how the OS schedules a disposer.
+        var method = typeof(KeyPairSigner).GetMethod(nameof(KeyPairSigner.SignDigestAsync))!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var snapshot = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(KeyPair) && i.Member.Name == nameof(KeyPair.CopyRecoverableSigningKey),
+            "digest signing must use a bounded snapshot instead of holding a borrow").Subject;
+        var signing = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(Secp256k1Recoverable)
+            && i.Member.Name == nameof(Secp256k1Recoverable.Sign)).Subject;
+        var recovery = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(RecoverableSignatureCheck)
+            && i.Member.Name == nameof(RecoverableSignatureCheck.CopyAndCheck)).Subject;
+        var wipe = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(CryptographicOperations)
+            && i.Member.Name == nameof(CryptographicOperations.ZeroMemory)).Subject;
+        var cleanup = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(clause =>
+            clause.Flags == ExceptionHandlingClauseOptions.Finally && wipe.Offset >= clause.HandlerOffset
+            && wipe.Offset < clause.HandlerOffset + clause.HandlerLength,
+            "the private snapshot must be wiped even when signing throws").Subject;
 
-        latencies.Sort();
-        latencies[2].Should().BeLessThan(TimeSpan.FromMilliseconds(100),
-            "threads signing on the pair must let Dispose take its lock between calls; trials: {0}",
-            string.Join(", ", latencies.Select(l => $"{l.TotalMilliseconds:F1} ms")));
-    }
+        var privateKey = instructions[instructions.IndexOf(snapshot) - 2].LocalIndex;
+        privateKey.Should().NotBeNull("the snapshot's first argument is the private scratch span");
+        instructions[instructions.IndexOf(wipe) - 1].LocalIndex.Should().Be(privateKey,
+            "cleanup must wipe the same private span that the snapshot populated");
 
-    private TimeSpan DisposeLatencyWhileSigning(int signingThreads)
-    {
-        // Background threads and bounded joins, so a regression fails rather than hangs (L15).
-        var pair = _keyGen.Generate(KeyType.Secp256k1);
-        var signer = new KeyPairSigner(pair, _crypto, ownsKeyPair: false);
-        var digest = SHA256.HashData("dispose while signing"u8);
-        var stop = 0;
-        var unexpected = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
-        using var signing = new CountdownEvent(signingThreads);
-        var threads = Enumerable.Range(0, signingThreads).Select(_ => new Thread(() =>
-        {
-            var signalled = false;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                while (Volatile.Read(ref stop) == 0 && clock.ElapsedMilliseconds < 5000)
-                {
-                    try
-                    {
-                        signer.SignDigestAsync(digest).GetAwaiter().GetResult();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        break;
-                    }
-
-                    if (!signalled)
-                    {
-                        signalled = true;
-                        signing.Signal();
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                unexpected.Enqueue(ex);
-            }
-        }) { IsBackground = true }).ToList();
-        threads.ForEach(t => t.Start());
-
-        signing.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("every loop signs at least once");
-        Thread.Sleep(50);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        pair.Dispose();
-        var latency = watch.Elapsed;
-        Volatile.Write(ref stop, 1);
-
-        threads.Should().OnlyContain(t => t.Join(TimeSpan.FromSeconds(10)));
-        unexpected.Should().BeEmpty();
-        return latency;
+        snapshot.Offset.Should().BeGreaterThanOrEqualTo(cleanup.TryOffset);
+        signing.Offset.Should().BeGreaterThan(snapshot.Offset,
+            "signing must start only after the snapshot has released the lock");
+        signing.Offset.Should().BeLessThan(cleanup.TryOffset + cleanup.TryLength);
+        recovery.Offset.Should().BeGreaterThanOrEqualTo(cleanup.HandlerOffset + cleanup.HandlerLength,
+            "recovery must start after the private snapshot has been wiped");
     }
 
     [Fact]
@@ -196,29 +164,29 @@ public class RecoverableDigestSignerTests
         allocated.Should().BeLessThan(64 * 1024, "the public half is read in place, never copied");
     }
 
-    [Fact]
-    public async Task KeyPairSigner_APublicHalfOfAnImpossibleLength_IsRefusedBeforeSigning()
+    [Theory]
+    [InlineData(64, 32)]
+    [InlineData(34, 31)]
+    public async Task KeyPairSigner_AnInvalidPublicLength_IsReportedBeforePrivateKeyErrors(
+        int publicLength, int privateLength)
     {
-        // With a private scalar that signing would refuse (zero), the order is visible: a public
-        // half that is neither 33 nor 65 bytes is refused first, so nothing is signed for it.
+        // Exercise precedence over both an invalid scalar and an invalid private-key length.
         using var key = _keyGen.Generate(KeyType.Secp256k1);
-        IRecoverableDigestSigner signer = new KeyPairSigner(
-            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = new byte[64], PrivateKey = new byte[32] }, _crypto);
+        var privateKey = new byte[privateLength];
+        using var invalidPublicHalf = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = new byte[publicLength], PrivateKey = privateKey }, _crypto);
+        await FluentActions.Awaiting(() => invalidPublicHalf.SignDigestAsync(new byte[32]))
+            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage($"*{publicLength}*");
 
-        await FluentActions.Awaiting(() => signer.SignDigestAsync(new byte[32]))
-            .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*64*");
-
-        // A public half of a possible length with the same zero scalar reaches signing, which
-        // refuses the scalar.
-        IRecoverableDigestSigner reachesSigning = new KeyPairSigner(
-            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = new byte[32] }, _crypto);
-        await FluentActions.Awaiting(() => reachesSigning.SignDigestAsync(new byte[32]))
+        using var validPublicHalf = new KeyPairSigner(
+            new KeyPair { KeyType = KeyType.Secp256k1, PublicKey = key.PublicKey, PrivateKey = privateKey }, _crypto);
+        await FluentActions.Awaiting(() => validPublicHalf.SignDigestAsync(new byte[32]))
             .Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("privateKey");
     }
 
     public static TheoryData<string> InvalidSecp256k1PrivateScalars() => new()
     {
-        "zero", "n", "n+1", "all 0xFF", "31 bytes", "33 bytes", "empty",
+        "zero", "n", "n+1", "all 0xFF", "31 bytes", "33 bytes", "1 byte", "empty",
     };
 
     [Theory]
@@ -235,8 +203,10 @@ public class RecoverableDigestSignerTests
             "n" => n,
             "n+1" => nPlusOne,
             "all 0xFF" => Enumerable.Repeat((byte)0xFF, 32).ToArray(),
-            "31 bytes" => new byte[31],
+            // A downstream zero-scalar rejection could mask a missing short-key length check.
+            "31 bytes" => Enumerable.Repeat((byte)1, 31).ToArray(),
             "33 bytes" => new byte[33],
+            "1 byte" => [1],
             _ => [],
         };
         IRecoverableDigestSigner signer = new KeyPairSigner(
@@ -250,7 +220,7 @@ public class RecoverableDigestSignerTests
     public async Task KeyPairSigner_MismatchedHalves_WithACancelledToken_ReportsTheCancellation_AndSignsNothing()
     {
         // The recovery check comes after signing, so it changes nothing about the order: a
-        // cancelled token still stops the call before the private key is borrowed.
+        // cancelled token still stops the call before the private key is snapshotted.
         using var a = _keyGen.Generate(KeyType.Secp256k1);
         using var b = _keyGen.Generate(KeyType.Secp256k1);
         IRecoverableDigestSigner signer = new KeyPairSigner(

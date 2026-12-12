@@ -199,9 +199,8 @@ public class ZeroizationTests
     public void WithProviderKey_InvokesTheWipingHelper()
     {
         const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
-        const BindingFlags helper = BindingFlags.NonPublic | BindingFlags.Static;
         var method = typeof(KeyPair).GetMethod(nameof(KeyPair.WithProviderKey), instance)!;
-        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), helper)!;
+        var wipePath = typeof(KeyPair).GetMethod(nameof(KeyPair.InvokeWithKeyCopy), instance)!;
         var calls = RandomSourceWiringTests.Instructions(method)
             .Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
             .Select(i => i.Member).ToList();
@@ -212,15 +211,77 @@ public class ZeroizationTests
     }
 
     [Theory]
+    [InlineData(nameof(KeyPair.InvokeWithKeyCopy), 1)]
+    [InlineData(nameof(KeyPair.CopyRecoverableSigningKey), 2)]
+    public void SigningSnapshots_CheckDisposalAndCopyUnderThePairLock(string name, int expectedCopies)
+    {
+        var method = typeof(KeyPair).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var instructions = RandomSourceWiringTests.Instructions(method).ToList();
+        var monitor = method.GetMethodBody()!.ExceptionHandlingClauses.Should().ContainSingle(clause =>
+            clause.Flags == ExceptionHandlingClauseOptions.Finally && instructions.Any(i =>
+                i.Offset >= clause.HandlerOffset && i.Offset < clause.HandlerOffset + clause.HandlerLength
+                && i.Member != null && i.Member.DeclaringType == typeof(Monitor)
+                && i.Member.Name == nameof(Monitor.Exit)), "the snapshot must hold the pair's monitor").Subject;
+        var insideLock = instructions.Where(i => i.Offset >= monitor.TryOffset
+            && i.Offset < monitor.TryOffset + monitor.TryLength).ToList();
+        var enter = insideLock.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(Monitor) && i.Member.Name == nameof(Monitor.Enter)).Subject;
+        var gate = instructions.Should().ContainSingle(i => i.OpCode == OpCodes.Ldfld
+            && i.Member != null && i.Member.DeclaringType == typeof(KeyPair) && i.Member.Name == "_gate").Subject;
+        var exit = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(Monitor) && i.Member.Name == nameof(Monitor.Exit)).Subject;
+        var gateLocal = instructions[instructions.IndexOf(gate) + 1].LocalIndex;
+        gateLocal.Should().NotBeNull("the lock stores the pair's gate for Enter and Exit");
+        instructions[instructions.IndexOf(enter) - 2].LocalIndex.Should().Be(gateLocal,
+            "the snapshot must use the same gate as Dispose");
+        instructions[instructions.IndexOf(exit) - 1].LocalIndex.Should().Be(gateLocal);
+
+        var disposed = instructions.Should().ContainSingle(i => i.OpCode == OpCodes.Ldfld
+            && i.Member != null && i.Member.DeclaringType == typeof(KeyPair)
+            && i.Member.Name == "_disposed").Subject;
+        var check = instructions.Should().ContainSingle(i => i.Member != null
+            && i.Member.DeclaringType == typeof(ObjectDisposedException)
+            && i.Member.Name == nameof(ObjectDisposedException.ThrowIf)).Subject;
+        var copies = instructions.Where(i => i.Member?.DeclaringType == typeof(Span<byte>)
+            && i.Member.Name == nameof(Span<byte>.CopyTo)).ToList();
+
+        insideLock.Should().Contain(disposed, "disposal and copying must use the same lock")
+            .And.Contain(check, "the disposed check must run before releasing the lock");
+        disposed.Offset.Should().BeGreaterThan(enter.Offset);
+        check.Offset.Should().BeGreaterThan(disposed.Offset);
+        copies.Should().HaveCount(expectedCopies).And.OnlyContain(i =>
+            i.Offset > check.Offset && i.Offset < monitor.TryOffset + monitor.TryLength,
+            "key material must be copied after the disposed check and before unlocking");
+        if (name == nameof(KeyPair.InvokeWithKeyCopy))
+        {
+            var invoke = instructions.Should().ContainSingle(i => i.Member != null
+                && i.Member.DeclaringType == typeof(Func<ReadOnlySpan<byte>, byte[]>)
+                && i.Member.Name == "Invoke").Subject;
+            invoke.Offset.Should().BeGreaterThanOrEqualTo(monitor.HandlerOffset + monitor.HandlerLength,
+                "the injected provider must run after the lock has been released");
+        }
+        else
+        {
+            instructions.Select(i => i.Member).Should().NotContain(member => member != null &&
+                (member.DeclaringType == typeof(RecoverableSignatureCheck)
+                    || (member.DeclaringType == typeof(Secp256k1Recoverable)
+                        && (member.Name == nameof(Secp256k1Recoverable.Sign)
+                            || member.Name == nameof(Secp256k1Recoverable.RecoverPublicKey)))),
+                "digest signing and recovery must run outside the snapshot");
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ProviderKeyCopy_WipesTheSpanPassedToTheCallback(bool providerThrows)
     {
         byte[] source = Enumerable.Repeat((byte)0xA5, 32).ToArray();
-        byte[] scratch = new byte[source.Length];
+        byte[] scratch = Enumerable.Repeat((byte)0x5A, 66).ToArray();
+        using var pair = new KeyPair { KeyType = KeyType.Ed25519, PublicKey = [], PrivateKey = source };
         var failure = new InvalidOperationException("provider failed");
         byte[] output = [7];
-        var call = () => KeyPair.InvokeWithKeyCopy(source, scratch, key =>
+        var call = () => pair.InvokeWithKeyCopy(KeyStoreOperation.Sign, scratch, key =>
         {
             key.Overlaps(scratch).Should().BeTrue();
             key.SequenceEqual(source).Should().BeTrue();
@@ -235,7 +296,7 @@ public class ZeroizationTests
             call().Should().BeSameAs(output);
 
         scratch.Should().OnlyContain(b => b == 0);
-        source.Should().OnlyContain(b => b == 0xA5);
+        BackingPrivateKey(pair).Should().OnlyContain(b => b == 0xA5);
     }
 
     // --- KeyPair.Dispose ---
