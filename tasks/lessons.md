@@ -1055,3 +1055,19 @@ When changing a security contract, record the trust source, call site and check 
 for every downstream example. Distinguish decode validation from the cryptographic
 equation and verify the acceptance criteria at the boundary where each check belongs.
 See [the PR review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022).
+
+## L54 — To test a decode rule in a verifier, the input must satisfy the equation
+
+The first zero-scalar test for #52 took a valid signature and overwrote `e` with zero. That
+input also fails the verification equation, so `Verify` returned `false` with or without the
+new guard in `bbs_verify`. The Rust test called the helper and could not see whether
+`bbs_verify` used it ([[L41]]). The re-review removed the guard from `bbs_verify` alone and
+every test still passed. This is [[L52]] again, in a verifier: the input failed a later
+check with the same result.
+
+The follow-up test has the issuer make the signature for a chosen scalar from the secret
+key, so the equation holds for `e = 0` and only the decode rule can return `false`. A
+control with `e = 1`, built the same way, verifies. When a rule rejects an encoding, build
+the input so that every other check passes, show a control that is accepted, and remove the
+rule at each call site in turn to confirm the test fails there.
+See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313534660).

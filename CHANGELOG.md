@@ -254,7 +254,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- BBS `Verify` and `DeriveProof` reject a signature that encodes a zero scalar. (#52)
+- BBS `Verify` and `DeriveProof` reject a signature whose scalar `e` is zero. `Verify` returns
+  `false` and `DeriveProof` throws `CryptographicException`. zkryptium 0.9.0 accepted such a
+  signature when the issuer made it to satisfy the verification equation. (#52)
 - NIST point compression could turn an invalid P-256, P-384 or P-521 encoding into a
   different public key. `NormalizeToCompressed` now checks the complete affine point before
   compression and reports invalid uncompressed input as `ArgumentException(publicKey)`.

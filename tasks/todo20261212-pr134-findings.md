@@ -86,3 +86,77 @@ Issue #47 owns normalizing that exception. The guard changes signature input onl
   filter excluded `Category=BbsAbsent` and the existing `BbsIdentityForgeryTests` and
   `BbsForgerDraft10PinTests` classes. Windows and Linux are covered by PR CI.
 - The BBS sample, `ApiCoverageCheck`, and `git diff --check` passed.
+
+### Re-review of `9ad4481`
+
+The approved plan included a genuine regression for both entry points. The maintainer
+found that the managed `Verify` assertion could still pass by failing the pairing
+equation if only the `bbs_verify` guard were removed.
+[Re-review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313534660)
+
+The maintainer then asked the reviewer's session to make the follow-up on this branch. The
+items below replace the three drafted here before that hand-over. They cover the same ground.
+The native guard is unchanged, so this follow-up adds tests and documentation only.
+
+- [x] Add `VerifyAndDeriveProof_RejectAnIssuerMadeSignatureWithZeroScalar`, built on the test in
+      the re-review. It re-issues a signature from the secret key for a chosen scalar, so the
+      `e = 0` input satisfies the verification equation and only the decode rule can reject
+      it. It covers `DeriveProof` for the same input.
+- [x] In the same test, write the curve order `r` into the scalar field of the `e = 0` point.
+      This pins the decoder refusing `e ≥ r`, which the byte check for zero depends on.
+- [x] Prove both in scratch copies: with the guard removed from `bbs_verify` only, and with a
+      decoder that reduces `r` to zero. Each must fail the intended assertion.
+- [x] Extend the #52 acceptance criterion to the issuer-made case and the `r` encoding. Scope
+      the FR-5 guard sentence to `bbs_verify` and `bbs_proof_gen`, and require the same reader
+      for any later export that takes a signature (#136 and #137 add four).
+- [x] State both caller outcomes in the changelog Security entry.
+- [x] File the net-wallet-sdk receipt-verification issue and cite it in FR-5.
+- [x] Run the locked native build and tests, the Release build and the full managed suite.
+- [ ] Commit, push to the PR branch, retitle PR #134 and record the results on the PR.
+
+#### What changed
+
+- `BbsAcceptanceTests` gains one test. No file under `src/` or `native/` changed.
+- FR-5 names the two exports that read a signature, states the dependency on zkryptium
+  refusing `e ≥ r`, and requires `read_signature_bytes` for later exports. The acceptance
+  criterion covers the issuer-made signature and the `r` encoding.
+- The changelog Security entry says what a caller sees.
+- [net-wallet-sdk #24](https://github.com/moisesja/net-wallet-sdk/issues/24) tracks the
+  wallet's receipt check. The repository is private and readable with the maintainer's
+  credentials. It had no issue on BBS receipt verification before this one. That replaces
+  the earlier note above that the search could not reach the repository.
+- [L54](lessons.md) records why the first zero-scalar test could not see the `Verify` guard.
+
+#### Verification on macOS arm64, working tree on top of `9ad4481`
+
+- `cargo build --release --locked` and `cargo test --release --locked`: 6 of 6.
+- Release solution build: 0 warnings, 0 errors. `git diff --check` clean.
+- Full managed suite with the native library present: 2,904 core and 49 external-store
+  tests pass. The 11 failures are `BbsUnavailableTests`, which require the native library
+  to be absent and run on the no-native CI leg. `BbsIdentityForgeryTests` and
+  `BbsForgerDraft10PinTests` were included.
+- Mutation A, scratch copy, `bbs_verify` reading the signature without
+  `read_signature_bytes`: 6 Rust tests pass. The new test fails at "Expected
+  `_bbs.Verify(key.PublicKey, zero, messages)` to be False because e = 0 is an invalid
+  encoding even when the equation holds, but found True". The other 125 tests in
+  `BbsAcceptanceTests`, `BbsIdentityForgeryTests` and the empty-shape classes pass.
+- Mutation B, scratch copy, guard kept and a scalar field equal to `r` rewritten to zero
+  after the check, standing in for a decoder that reduces: the new test fails at "Expected
+  `_bbs.Verify(key.PublicKey, zeroWrittenAsOrder, messages)` to be False because a scalar
+  field holding r is out of range, not an encoding of zero, but found True". The other 125
+  pass.
+- Removing the guard from `bbs_proof_gen` only was shown in the re-review to fail
+  `VerifyAndDeriveProof_RejectSignatureWithZeroScalar`. It was not repeated here.
+
+#### Limits
+
+- The reviewer wrote this follow-up, so the commit has no review from outside its own
+  session. The external-review item above stays open.
+- The maintainer accepted the re-review's exploit execution as the adversarial pass for
+  `9ad4481` on 2026-12-12. The native code has not changed since.
+- #136 and #137 were read, not built. Their four signature-reading exports
+  (`bbs_holder_binding_verify_signature`, `bbs_holder_binding_proof_gen`,
+  `bbs_nym_finalize`, `bbs_nym_proof_gen`) still use a plain `as_slice` and need
+  `read_signature_bytes` when they rebase onto this branch.
+- The commit `9ad4481` keeps its message. Rewriting it would force-push a branch that
+  #135 and #136 are stacked on.

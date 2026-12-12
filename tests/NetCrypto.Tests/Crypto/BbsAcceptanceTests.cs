@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
@@ -116,6 +117,50 @@ public class BbsAcceptanceTests
 
         _bbs.Verify(key.PublicKey, signature, messages).Should().BeFalse();
         var derive = () => _bbs.DeriveProof(key.PublicKey, signature, messages, [0], nonce);
+        derive.Should().ThrowExactly<CryptographicException>().WithMessage("BBS+ proof generation failed.");
+    }
+
+    // The test above overwrites e in a valid signature, which also breaks the verification
+    // equation, so Verify returns false there with or without the decode rule. Here the issuer
+    // makes the e = 0 signature, the equation holds, and only the decode rule can reject it.
+    [Fact]
+    public void VerifyAndDeriveProof_RejectAnIssuerMadeSignatureWithZeroScalar()
+    {
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Bls12381G2);
+        byte[][] messages = ["signed message"u8.ToArray()];
+        var nonce = "verifier challenge"u8.ToArray();
+        var signature = _bbs.Sign(key.PrivateKey, messages);
+
+        // A·(sk + e) = B, so the point A·(sk + e)/(sk + e') with the scalar e' satisfies the
+        // verification equation for any e'. Only the holder of the secret key can compute it.
+        var r = BbsProofForger.R;
+        var sk = BbsProofForger.ScalarFrom(key.PrivateKey);
+        var e = BbsProofForger.ScalarFrom(signature.AsSpan(48));
+        byte[] Reissue(BigInteger newE) =>
+        [
+            .. BbsProofForger.Mul(signature[..48], (sk + e) * BigInteger.ModPow(sk + newE, r - 2, r)),
+            .. BbsProofForger.Scalar(newE),
+        ];
+
+        Reissue(e).Should().Equal(signature, "re-issuing for the same e reproduces the signature");
+        var reissued = Reissue(1);
+        _bbs.Verify(key.PublicKey, reissued, messages)
+            .Should().BeTrue("a re-issued signature satisfies the verification equation");
+        _bbs.DeriveProof(key.PublicKey, reissued, messages, [0], nonce).Should().NotBeEmpty();
+
+        var zero = Reissue(0);
+        _bbs.Verify(key.PublicKey, zero, messages)
+            .Should().BeFalse("e = 0 is an invalid encoding even when the equation holds");
+        var derive = () => _bbs.DeriveProof(key.PublicKey, zero, messages, [0], nonce);
+        derive.Should().ThrowExactly<CryptographicException>().WithMessage("BBS+ proof generation failed.");
+
+        // The scalar field holding r is non-zero bytes for the value zero. The decoder must
+        // refuse it as out of range. A decoder that reduced it would accept e = 0 again.
+        byte[] zeroWrittenAsOrder = [.. zero[..48], .. r.ToByteArray(isUnsigned: true, isBigEndian: true)];
+        zeroWrittenAsOrder.Should().HaveCount(80);
+        _bbs.Verify(key.PublicKey, zeroWrittenAsOrder, messages)
+            .Should().BeFalse("a scalar field holding r is out of range, not an encoding of zero");
+        derive = () => _bbs.DeriveProof(key.PublicKey, zeroWrittenAsOrder, messages, [0], nonce);
         derive.Should().ThrowExactly<CryptographicException>().WithMessage("BBS+ proof generation failed.");
     }
 
