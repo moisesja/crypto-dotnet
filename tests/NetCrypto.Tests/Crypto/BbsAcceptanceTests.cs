@@ -74,6 +74,51 @@ public class BbsAcceptanceTests
             .Should().BeFalse("a tampered revealed message must invalidate the proof");
     }
 
+    [Fact]
+    public void DeriveProof_RevealingMessages_ReturnsAProofForAnUnsignedHiddenMessage_AndItDoesNotVerify()
+    {
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Bls12381G2);
+        byte[][] signedMessages = ["first"u8.ToArray(), "hidden"u8.ToArray(), "third"u8.ToArray()];
+        byte[][] suppliedMessages = [signedMessages[0], "changed"u8.ToArray(), signedMessages[2]];
+        byte[][] revealedMessages = [signedMessages[0], signedMessages[2]];
+        int[] revealedIndices = [0, 2];
+        var header = "issuer header"u8.ToArray();
+        var nonce = "verifier challenge"u8.ToArray();
+        var signature = _bbs.Sign(key.PrivateKey, signedMessages, header);
+
+        _bbs.Verify(key.PublicKey, signature, signedMessages, header).Should().BeTrue();
+        _bbs.Verify(key.PublicKey, signature, suppliedMessages, header).Should().BeFalse();
+        var validProof = _bbs.DeriveProof(key.PublicKey, signature, signedMessages, revealedIndices, nonce, header);
+        _bbs.VerifyProof(key.PublicKey, validProof, revealedMessages, revealedIndices, nonce, header)
+            .Should().BeTrue();
+
+        var proof = _bbs.DeriveProof(key.PublicKey, signature, suppliedMessages, revealedIndices, nonce, header);
+
+        proof.Should().HaveSameCount(validProof);
+        _bbs.VerifyProof(key.PublicKey, proof, revealedMessages, revealedIndices, nonce, header)
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public void VerifyAndDeriveProof_RejectSignatureWithZeroScalar()
+    {
+        using var key = new DefaultKeyGenerator().Generate(KeyType.Bls12381G2);
+        byte[][] messages = ["signed message"u8.ToArray()];
+        var nonce = "verifier challenge"u8.ToArray();
+        var signature = _bbs.Sign(key.PrivateKey, messages);
+
+        _bbs.Verify(key.PublicKey, signature, messages).Should().BeTrue();
+        _bbs.DeriveProof(key.PublicKey, signature, messages, [0], nonce).Should().NotBeEmpty();
+
+        // Preserve the valid compressed point and signature length. Only e is malformed.
+        const int scalarSize = 32;
+        signature.AsSpan()[^scalarSize..].Clear();
+
+        _bbs.Verify(key.PublicKey, signature, messages).Should().BeFalse();
+        var derive = () => _bbs.DeriveProof(key.PublicKey, signature, messages, [0], nonce);
+        derive.Should().ThrowExactly<CryptographicException>().WithMessage("BBS+ proof generation failed.");
+    }
+
     // FR-5 acceptance criterion (netcrypto-prd.md §FR-5): "Size invariants asserted:
     // SK 32, PK 96, signature 80 bytes."
     [Fact]

@@ -34,6 +34,14 @@ unsafe fn as_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     }
 }
 
+/// Snapshot the compressed G1 point and scalar so the backend uses the bytes
+/// checked here. zkryptium 0.9.0 permits e = 0, which draft-10 §4.2.4.3 rejects.
+unsafe fn read_signature_bytes(ptr: *const u8) -> Option<[u8; 80]> {
+    const POINT_BYTES: usize = 48;
+    let bytes: [u8; 80] = unsafe { as_slice(ptr, 80)? }.try_into().ok()?;
+    bytes[POINT_BYTES..].iter().any(|&byte| byte != 0).then_some(bytes)
+}
+
 /// Admit only buffers that contain the fixed part before handing bytes to the
 /// proof decoder. BLS12-381-SHA-256 uses three G1 points and four fixed scalars.
 unsafe fn as_proof_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
@@ -225,11 +233,10 @@ pub unsafe extern "C" fn bbs_verify(
         let pk_bytes = unsafe { as_slice(pk_ptr, 96)? };
         let header = unsafe { as_slice(header_ptr, header_len)? };
         let messages = unsafe { decode_messages(messages_ptr, messages_len)? };
-        let sig_bytes = unsafe { as_slice(sig_ptr, 80)? };
+        let sig_bytes = unsafe { read_signature_bytes(sig_ptr)? };
 
         let pk = BBSplusPublicKey::from_bytes(pk_bytes).ok()?;
-        let sig_arr: [u8; 80] = sig_bytes.try_into().ok()?;
-        let sig = Signature::<BbsBls12381Sha256>::from_bytes(&sig_arr).ok()?;
+        let sig = Signature::<BbsBls12381Sha256>::from_bytes(&sig_bytes).ok()?;
 
         let header_opt = if header.is_empty() { None } else { Some(header) };
         let msgs_opt = if messages.is_empty() { None } else { Some(messages.as_slice()) };
@@ -277,7 +284,7 @@ pub unsafe extern "C" fn bbs_proof_gen(
             return None;
         }
         let pk_bytes = unsafe { as_slice(pk_ptr, 96)? };
-        let sig_bytes = unsafe { as_slice(sig_ptr, 80)? };
+        let sig_bytes = unsafe { read_signature_bytes(sig_ptr)? };
         let header = unsafe { as_slice(header_ptr, header_len)? };
         let ph = unsafe { as_slice(ph_ptr, ph_len)? };
         let messages = unsafe { decode_messages(messages_ptr, messages_len)? };
@@ -291,7 +298,7 @@ pub unsafe extern "C" fn bbs_proof_gen(
         let idxs_opt = if indices.is_empty() { None } else { Some(indices.as_slice()) };
 
         let proof = PoKSignature::<BbsBls12381Sha256>::proof_gen(
-            &pk, sig_bytes, header_opt, ph_opt, msgs_opt, idxs_opt,
+            &pk, &sig_bytes, header_opt, ph_opt, msgs_opt, idxs_opt,
         )
         .ok()?;
 
@@ -391,6 +398,20 @@ mod tests {
         assert_eq!(counted_items(&encoded), Some((2, &encoded[4..])));
         assert_eq!(counted_items(&encoded[..encoded.len() - 1]), None);
         assert_eq!(counted_items(&[0, 0, 0, 0]), Some((0, &[][..])));
+    }
+
+    #[test]
+    fn signature_input_requires_a_nonzero_scalar() {
+        let mut signature = [0u8; 80];
+        signature[47] = 1;
+        assert_eq!(unsafe { read_signature_bytes(signature.as_ptr()) }, None);
+
+        signature[48] = 1;
+        assert_eq!(unsafe { read_signature_bytes(signature.as_ptr()) }, Some(signature));
+
+        signature[48] = 0;
+        signature[79] = 1;
+        assert_eq!(unsafe { read_signature_bytes(signature.as_ptr()) }, Some(signature));
     }
 
     #[test]

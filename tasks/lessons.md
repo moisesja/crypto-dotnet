@@ -1042,3 +1042,16 @@ checks from the external pass, and cites the revision the reviewer exercised.
 See the [verification gate](../AGENTS.md), the
 [adversarial-pass procedure](../.claude/skills/adversarial-pass/SKILL.md), and the
 [external re-review](https://github.com/moisesja/crypto-dotnet/pull/133#pullrequestreview-6309701208).
+
+## L53 — Verify the trust source and timing before citing downstream code
+
+In the #134 review, a derivation-time verification through a public key embedded in the
+base proof was initially cited as evidence for a trusted-key receipt gate. The two checks
+use different sources of trust and run at different points in the credential lifecycle.
+The same review found that an altered signature failing the verification equation had
+been used to characterize all inputs with the same invalid scalar encoding.
+
+When changing a security contract, record the trust source, call site and check timing
+for every downstream example. Distinguish decode validation from the cryptographic
+equation and verify the acceptance criteria at the boundary where each check belongs.
+See [the PR review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022).

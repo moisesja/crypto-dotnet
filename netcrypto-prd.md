@@ -194,14 +194,39 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      nothing about who presents it (no holder binding; replay protection is a verifier-chosen
      presentation header), and it does not hide `L` (draft-10 §5.2). Whether a disclosure that
      reveals nothing is acceptable is the caller's policy; the provider no longer refuses one.
-   - **Success ≠ validity.** `DeriveProof` does not check the signature against the messages,
-     header or public key; given a signature that decodes but does not match, it returns a proof
-     that then fails `VerifyProof`. With nothing revealed no disclosed message exposes the
-     mismatch either. The XML docs tell callers to `Verify` first, and cite
-     draft-irtf-cfrg-bbs-signatures-15 §3.6.3, which makes it a requirement on the holder (verify
-     a signature on receipt; the unlinkability of presentations is guaranteed only for proofs made
-     from a valid signature). Whether `DeriveProof` should verify first itself is a separate,
-     owner-tracked question; it does not in 1.8.0.
+   - **Holder verification on receipt** (issue #52). Before storing or using a signature
+     received from the issuer, the holder must call `Verify` with the independently trusted
+     issuer public key, the full ordered signed messages and the signature header. A failed
+     check means the holder must reject the signature. The draft requires receipt verification
+     for unlinkability and recommends reverifying before every presentation when the holder
+     does not trust credential storage. [BBS Signature Scheme draft-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3)
+   - **Derivation decision for #52.** Adopt option (a) for full signature verification. Callers
+     verify on receipt, and `DeriveProof` performs decode checks and generates a proof without
+     verifying the issuer's signature. Given a decodable signature and otherwise valid derivation
+     inputs, a mismatch with the supplied key, messages or header still produces a proof.
+     `VerifyProof` rejects that proof for those inputs. With nothing revealed, no disclosed
+     message exposes the mismatch.
+     The zero signature scalar is rejected at decode as described in change 8.
+     - Option (b), always verifying in `DeriveProof`, would change the documented behavior and
+       add a pairing check to every derivation. The macOS arm64 Release review of `e152fae`
+       measured `Verify` at 3.4, 15.1 and 44.0 ms and `DeriveProof` at 4.0, 20.2 and 63.1 ms
+       for 3, 30 and 100 messages, respectively, over 200 iterations after warm-up. Adding
+       the measured verification time would increase raw derivation time by about 70–85%.
+       [PR #134 review and timings](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022)
+     - Option (c), adding an opt-in verification parameter or options type, would expand the
+       public API. It would still require the holder to resolve a trusted issuer key and call
+       verification separately on receipt. The existing `Verify` API already supports either
+       receipt-time verification or an explicit recheck before presentation.
+   - **Downstream at dataproofs-dotnet `51316072`.** `VerifyBaseProof` accepts an independently
+     trusted verification-method key and is the entry point a holder can call on receipt.
+     The current derivation path verifies against the public key extracted from the base
+     `proofValue` during each derivation. A holder that also verifies on receipt through
+     `VerifyBaseProof` pays both verification costs along that path. The stack's missing
+     receipt integration is tracked in credentials-dotnet #64. No net-wallet-sdk receipt
+     issue was identified during this review.
+     [Trusted-key API](https://github.com/moisesja/dataproofs-dotnet/blob/51316072a9823271d2c2349bff6d439a37313bba/src/DataProofsDotnet.Rdfc/DataIntegrity/Bbs2023Cryptosuite.cs#L517-L538)
+     [Derivation path](https://github.com/moisesja/dataproofs-dotnet/blob/51316072a9823271d2c2349bff6d439a37313bba/src/DataProofsDotnet.Rdfc/DataIntegrity/Bbs2023Cryptosuite.cs#L1353-L1377)
+     [credentials-dotnet #64](https://github.com/moisesja/credentials-dotnet/issues/64)
 8. **Reject the identity point, and take revealed indices in ascending order** (issue #51,
    1.8.0). The native crate depends on **zkryptium ≥ 0.9.0** (`zkryptium = "0.9"`, pinned by
    `Cargo.lock`). zkryptium up to 0.8.2 decodes the identity point where draft-10 requires
@@ -247,9 +272,16 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      ignore any bytes after it; those buffers are NetCrypto's private wire format, written at exact
      size by the managed encoder. Direct callers of the native ABI supply their
      own buffers and can observe that trailing bytes are ignored.
-     Recorded, not fixed: zkryptium 0.9.0 still decodes a zero scalar (draft-10 §4.2.4.3 step 11,
-     §4.2.4.5 step 14). It is not observable in `VerifyProof`; through `DeriveProof`, a signature
-     with `e = 0` yields a proof that does not verify (issue #52). The zero secret key is issue #47.
+   - **Reject a zero signature scalar** (issue #52). The FFI rejects `e = 0` when reading
+     signatures for both verification and derivation, as required by draft-10 §4.2.4.3 step 11
+     and draft-15 §4.2.5.3 step 11. This applies even to an issuer-generated signature that
+     satisfies the verification equation. `Verify` returns `false` and `DeriveProof` fails
+     with the existing `CryptographicException` for an undecodable signature. The zero secret
+     key is issue #47.
+   - **Proof-scalar parser observation** (issue #41). zkryptium 0.9.0 still decodes zero proof
+     scalars excluded by draft-10 §4.2.4.5 step 14. The audit zeroed each scalar position in
+     an otherwise valid proof and `VerifyProof` returned `false` each time. The proof parser
+     is unchanged by #52. [Issue #41 audit](tasks/todo20261128-issue41-bbs-proof-trailing-bytes.md)
    - With ABI-valid buffers, the six native BBS exports report input-validation
      errors through `-1` without writing to stderr (#42). The wrapper checks
      that the input buffer can hold the declared item prefixes before reserving
@@ -355,6 +387,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   unsorted derivation that fails verification in either order. The comparison between the two
   implementations is recorded from those separate runs.
 - [ ] **Success ≠ validity is pinned for the empty shapes:** `DeriveProof` revealing nothing returns a proof for messages that were not signed, for the wrong message count, and under the wrong header or public key, and each such proof fails `VerifyProof`.
+- [ ] **Receipt and derivation checks (issue #52).** A decodable signature used with a changed
+  hidden message returns `false` from `Verify` and still derives a proof revealing two
+  messages. That proof fails `VerifyProof`. A normally issued signature whose scalar is set to
+  zero returns `false` from `Verify` and `DeriveProof` refuses to return a proof.
 - [ ] With the native library absent, the empty shapes behave as every other BBS call: `BbsUnavailableException` from all four operations (the removed argument checks ran after the availability check), `ArgumentNullException` for a null list.
 - [ ] Header binding (issue #2): `Sign(sk, msgs, header)` + `Verify(pk, sig, msgs, header)` round-trips for a non-empty header, and `Verify` returns `false` for a different header or the default empty header; `DeriveProof(..., presentationHeader, header)` + `VerifyProof(..., presentationHeader, header)` round-trips, and `VerifyProof` returns `false` when the `header` differs from the one bound at derive time (the header is committed by the proof); the `presentationHeader` and `header` are independently committed. The default empty-header behavior is unchanged for callers that omit it.
 - [ ] **Forged proofs are rejected (issue #51).** A test-only forger (`BbsProofForger`) builds, from the public key alone, proofs with `Abar = Bbar = Identity_G1` over (L, revealed) ∈ {(3, {0,2}), (1, {0}), (0, ∅), (5, ∅), (10, {3,7}), (4, {1})}, with and without header and presentation header, under a freshly generated key, the draft-10 §8.4.1 key and the identity key; `VerifyProof` returns `false` for each. The forger is pinned to draft-10 published bytes — `create_generators` = §8.4.3, `map_to_scalar` = §8.4.2, `calculate_domain` and `ProofChallengeCalculate` = §8.4.5.3 (recomputed from the published proof and trace) — and each forgery is shown, in the same run, to satisfy the draft-10 verification equations with the identity check left out, so a rejection is the identity check and not a broken forger. These pins run without the native library, on all four CI legs.
