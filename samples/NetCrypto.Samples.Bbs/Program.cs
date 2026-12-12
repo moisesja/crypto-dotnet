@@ -114,9 +114,10 @@ Console.WriteLine();
 // -------------------------------------------------------
 // 4. Verify the signature against ALL messages
 // -------------------------------------------------------
-// Plain verification needs the full ordered message list — this is
-// what the credential HOLDER does once, on receipt, to check the
-// issuer really signed every claim.
+// On receipt, the holder verifies the full ordered message list and signature
+// header with the independently trusted issuer key, then rejects a failed
+// check before storing or using the signature. Here keyPair is the issuer.
+// Reverify before presentation if credential storage is untrusted.
 Console.WriteLine("=== 4. Verify ===");
 
 var valid = bbs.Verify(keyPair.PublicKey, signature, messages);
@@ -241,10 +242,9 @@ Check(!bbs.Verify(keyPair.PublicKey, headerOnlySig, noMessages, "another-header"
     "Verify fails for another header: the header is all this signature covers");
 
 // (b) Derive a proof that reveals nothing, over the three messages of
-// section 8. DeriveProof does NOT check the signature, and with nothing
-// revealed no disclosed message can expose a mismatch either — so a
-// holder calls Verify first (done in section 8) and the verifier's
-// VerifyProof is the real gate.
+// section 8. DeriveProof checks the signature encoding and leaves signature
+// verification to the holder (done in section 8). With nothing revealed,
+// no disclosed message exposes a mismatch. The verifier calls VerifyProof.
 var hiddenProof = bbs.DeriveProof(
     keyPair.PublicKey, boundSig, messages, nothingRevealed, nonce, header);
 Console.WriteLine($"  Proof revealing none of {messages.Count} messages: {hiddenProof.Length} bytes");

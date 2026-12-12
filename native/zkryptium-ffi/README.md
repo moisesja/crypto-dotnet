@@ -88,8 +88,8 @@ All functions return `0` on success, `-1` on error.
 | `bbs_keygen` | Generate BBS keypair from IKM plus optional `key_info` (SK: 32 bytes, PK: 96 bytes). Pass null/0 for `key_info` to use the spec default (empty string); the key-generation DST is always the spec default. |
 | `bbs_sk_to_pk` | Derive public key from secret key |
 | `bbs_sign` | Sign an ordered set of messages, with an optional signer-bound `header` |
-| `bbs_verify` | Verify a BBS signature against the full message set and the same `header` |
-| `bbs_proof_gen` | Derive a selective-disclosure zero-knowledge proof (binds both `header` and presentation header `ph`) |
+| `bbs_verify` | Verify a BBS signature against the full message set and the same `header`. Rejects a zero signature scalar. |
+| `bbs_proof_gen` | Derive a selective-disclosure proof that binds `header` and presentation header `ph`. Rejects a zero signature scalar and leaves full signature verification to the caller. |
 | `bbs_proof_verify` | Verify a selective-disclosure proof against the committed `header` and `ph` |
 
 The signature `header` (passed as `header_ptr`/`header_len`) is fixed by the signer and committed

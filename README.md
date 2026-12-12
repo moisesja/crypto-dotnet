@@ -324,14 +324,17 @@ proof for **that `presentationHeader`**. That is all:
 - **Whether a disclosure that reveals nothing is acceptable is your decision.** The provider used
   to refuse one; it no longer does, so a caller that must reject it has to check for it.
 
-**`DeriveProof` succeeding does not mean the signature is valid.** Proof generation does not
-check the signature against the messages, header or public key: given a signature that decodes
-but does not match, it still returns a proof, and that proof fails `VerifyProof`. With nothing
-revealed, no disclosed message exposes the mismatch either. Call `Verify` before `DeriveProof`.
-draft-irtf-cfrg-bbs-signatures-15 (§3.6.3) makes that a requirement on the holder: verify a
-signature when you receive it from the issuer, because the unlinkability of presentations is
-guaranteed only for proofs made from a valid signature — and verify again before each
-presentation if the stored signature could have been altered.
+**Verify the BBS signature on receipt.** The holder must call `Verify` with the issuer's
+independently trusted public key, the full ordered signed messages and the signature header.
+Reject the signature before storing or using it if the check fails. The recommendation to
+reverify before every presentation when the holder does not trust credential storage comes
+from [BBS Signature Scheme draft-15 §3.6.3](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-signatures-15.html#section-3.6.3).
+
+`DeriveProof` generates a proof without verifying the signature. Given a decodable signature
+and otherwise valid derivation inputs, a mismatch with the supplied key, messages or header
+still produces a proof. `VerifyProof` rejects it for those inputs. With nothing revealed, no
+disclosed message exposes the mismatch. A signature with a zero scalar is rejected by both
+`Verify` and `DeriveProof` as an invalid encoding.
 
 **How the empty shapes are checked.** draft-10 publishes no fixture for them: every signature
 fixture has at least one message and every proof fixture discloses at least one. They are
