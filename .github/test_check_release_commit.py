@@ -91,6 +91,13 @@ class ReleaseCommitTests(unittest.TestCase):
         self.assertIn("is not on origin/main", result.stderr)
         self.assertFalse((self.root / "request.json").exists())
 
+    def test_missing_origin_main_is_rejected_before_querying_ci(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        result = self.guard([self.successful_run])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "request.json").exists())
+        self.assertIn("Could not verify release commit ancestry", result.stderr)
+
     def test_nonqualifying_runs_are_rejected(self):
         cases = [
             ("no run", []),

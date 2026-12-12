@@ -15,7 +15,8 @@ def main():
     )
     if ancestry.returncode == 1:
         sys.exit(f"Release commit {commit} is not on origin/main")
-    ancestry.check_returncode()
+    if ancestry.returncode != 0:
+        sys.exit("Could not verify release commit ancestry against refs/remotes/origin/main")
 
     repository = os.environ["GITHUB_REPOSITORY"]
     response = subprocess.check_output(
