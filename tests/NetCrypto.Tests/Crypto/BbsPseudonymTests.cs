@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FluentAssertions;
 using NetCrypto.Tests.KeyStore;
+using NSubstitute;
 
 namespace NetCrypto.Tests.Crypto;
 
@@ -213,6 +214,111 @@ public sealed class BbsPseudonymTests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(31, 95)]
+    [InlineData(33, 97)]
+    public void IssuerKeyWidthsAreCheckedBeforeReadingMessages(int privateLength, int publicLength)
+    {
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var privateKey = Enumerable.Repeat((byte)1, privateLength).ToArray();
+        var publicKey = Enumerable.Repeat((byte)2, publicLength).ToArray();
+        byte[][] unread = [null!];
+
+        FluentActions.Invoking(() => _provider.SignPseudonym(privateKey, commitment.Profile,
+            commitment.CommitmentWithProof, entropy, unread))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("privateKey");
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(publicKey, new byte[80],
+            commitment, entropy, unread))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
+        FluentActions.Invoking(() => _provider.VerifyPseudonymProof(publicKey, commitment.Profile,
+            new byte[344], new byte[48], "A"u8, unread, [0]))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VerificationRequiresExactlyOneMessagePerDisclosedIndex(bool bound)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var holder = bound ? _provider.CreateHolderBindingSecret() : null;
+        using var credential = Issue(issuer, prover, holder, _provider.CreatePseudonymIssuerEntropy());
+        var proof = _provider.DerivePseudonymProof(credential, "A"u8, [1]);
+        byte[]? Verify(byte[][] revealed) => _provider.VerifyPseudonymProof(issuer.PublicKey,
+            credential.Profile, proof.Proof, proof.Pseudonym, "A"u8, revealed, [1], header: Header);
+
+        Verify([Messages[1]]).Should().Equal(proof.Pseudonym);
+        Verify([]).Should().BeNull();
+        Verify([Messages[1], Messages[0]]).Should().BeNull();
+        Verify([Messages[0]]).Should().BeNull();
+    }
+
+    [Fact]
+    public void CommitmentRequiresLiveLocalSecrets()
+    {
+        using var prover = _provider.CreatePseudonymSecret();
+        using var holder = _provider.CreateHolderBindingSecret();
+        FluentActions.Invoking(() => _provider.CreatePseudonymCommitment(null!))
+            .Should().Throw<ArgumentNullException>().WithParameterName("secret");
+        FluentActions.Invoking(() => _provider.CreatePseudonymCommitment(Substitute.For<IBbsPseudonymSecret>()))
+            .Should().Throw<ArgumentException>().WithParameterName("secret");
+        FluentActions.Invoking(() => _provider.CreatePseudonymCommitment(prover, Substitute.For<IBbsHolderBindingSecret>()))
+            .Should().Throw<ArgumentException>().WithParameterName("holderBinding");
+        holder.Dispose();
+        FluentActions.Invoking(() => _provider.CreatePseudonymCommitment(prover, holder))
+            .Should().Throw<ObjectDisposedException>();
+        prover.Dispose();
+        FluentActions.Invoking(() => _provider.CreatePseudonymCommitment(prover))
+            .Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public void IssuanceValidatesMessagesAndCommitmentOwnership()
+    {
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var signature = new byte[80];
+        var publicKey = new byte[96];
+        FluentActions.Invoking(() => _provider.SignPseudonym(new byte[32], commitment.Profile,
+            commitment.CommitmentWithProof, entropy, null!))
+            .Should().Throw<ArgumentNullException>().WithParameterName("messages");
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(publicKey, signature, commitment, entropy, null!))
+            .Should().Throw<ArgumentNullException>().WithParameterName("messages");
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(publicKey, signature, null!, entropy, Messages))
+            .Should().Throw<ArgumentNullException>().WithParameterName("commitment");
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(publicKey, signature,
+            Substitute.For<IBbsPseudonymCommitment>(), entropy, Messages))
+            .Should().Throw<ArgumentException>().WithParameterName("commitment");
+        commitment.Dispose();
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(publicKey, signature, commitment, entropy, Messages))
+            .Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public void PresentationRequiresALocalCredentialAndOrderedInRangeIndices()
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var credential = Issue(issuer, prover, null, _provider.CreatePseudonymIssuerEntropy());
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(null!, "A"u8, []))
+            .Should().Throw<ArgumentNullException>().WithParameterName("credential");
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(Substitute.For<IBbsPseudonymCredential>(), "A"u8, []))
+            .Should().Throw<ArgumentException>().WithParameterName("credential");
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "A"u8, [Messages.Length]))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("revealedIndices");
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "A"u8, [1, 1]))
+            .Should().Throw<ArgumentException>().WithParameterName("revealedIndices");
+        FluentActions.Invoking(() => _provider.VerifyPseudonymProof(issuer.PublicKey, credential.Profile,
+            [], [], "A"u8, null!, [])).Should().Throw<ArgumentNullException>().WithParameterName("revealedMessages");
+        FluentActions.Invoking(() => _provider.VerifyPseudonymProof(issuer.PublicKey, credential.Profile,
+            [], [], "A"u8, [], null!)).Should().Throw<ArgumentNullException>().WithParameterName("revealedIndices");
+    }
+
+    [Theory]
     [InlineData(-1)]
     [InlineData(1)]
     public void FixedWidthsAreCheckedBeforeReadingMessagesOrCallingNativeCode(int delta)
@@ -299,6 +405,19 @@ public sealed class BbsPseudonymTests
             .WithParameterName("messages").WithMessage("*pseudonym*");
         FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "A"u8, new int[4097]))
             .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("revealedIndices").WithMessage("*pseudonym*");
+    }
+
+    [Fact]
+    public async Task StoreNamesTheRequestForAnUnknownProfile()
+    {
+        using var store = CapableStoreTestSupport.NewBbsStore();
+        var request = new KeyBbsPseudonymSignRequest("missing", new KeyInstanceId("missing"),
+            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, [], Header, (BbsPseudonymProfile)99,
+            new byte[144], new byte[32]);
+        await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(null!))
+            .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
+        await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(request))
+            .Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("request");
     }
 
     [Theory]

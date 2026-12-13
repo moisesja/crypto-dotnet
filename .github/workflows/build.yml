@@ -92,7 +92,8 @@ jobs:
             cp "$scratch/native/zkryptium-ffi/target/release/libzkryptium_ffi.so" "$scratch/$destination/"
           done
           dotnet "$scratch/sample/NetCrypto.Samples.Bbs.dll" --expect-blind-only
-          dotnet test "$scratch/tests/NetCrypto.Tests.dll" --filter "FullyQualifiedName~BbsPseudonymUnavailableTests"
+          dotnet test "$scratch/tests/NetCrypto.Tests.dll" --environment NETCRYPTO_EXPECT_BLIND_ONLY=1 \
+            --filter "FullyQualifiedName~BbsPseudonymUnavailableTests"
 
       # FR-17 coverage check: every public type/member name must appear in samples/.
       - name: API coverage check

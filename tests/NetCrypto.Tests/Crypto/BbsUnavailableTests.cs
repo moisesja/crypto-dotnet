@@ -162,6 +162,8 @@ public sealed class BbsPseudonymUnavailableTests
     public void AllPseudonymOperationsPreserveTheLoadError()
     {
         var bbs = new DefaultBbsCryptoProvider();
+        var expectBlindOnly = Environment.GetEnvironmentVariable("NETCRYPTO_EXPECT_BLIND_ONLY") == "1";
+        bbs.IsHolderBindingAvailable.Should().Be(expectBlindOnly, "the test host must load the intended native library");
         bbs.IsPseudonymAvailable.Should().BeFalse();
         // Supply correctly shaped local handles so validation reaches the capability probe.
         var scalar = new byte[32];

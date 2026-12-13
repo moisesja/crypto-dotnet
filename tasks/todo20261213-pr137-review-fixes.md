@@ -106,3 +106,53 @@ precluded writing or executing exploits, so the repository's exploit-based
 adversarial gate remains open. The prior review covers `753add1` only. External
 approval for the new revision is pending. See [PR #137 checks](https://github.com/moisesja/crypto-dotnet/pull/137/checks)
 for the current hosted results.
+
+## Follow-up to the [re-review of 3ab4d38](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6321312041)
+
+The re-review confirmed the ten original findings. Continue the approved
+validation, compatibility and evidence work on the same branch. No production
+changes are expected.
+
+- [x] Exercise absent, wrong-width and semantically invalid inputs across the
+  pseudonym operations. Pin the three key widths, disclosure cardinality and
+  store profile error through the public methods.
+- [x] Replace the helper-only issuer limit check with export-level observations
+  at 4,096 and 4,097 messages, accounting for the optional holder message.
+- [x] Require holder binding in the pinned CI test process and its absence in
+  the no-library process. Check the distinction with a negative control.
+- [x] Run the native and managed suites, independent contract review and CI.
+  Record the outside review and its scope, explain the previous changes in a
+  follow-up commit without rewriting history, and refresh the PR description.
+
+### Follow-up review
+
+The public checks cover empty, short and long issuer keys on signing, receipt
+and verification. A null message element distinguishes each early width error
+from a later encoding failure. Both profiles accept the matching disclosure
+and reject missing, surplus or incorrect messages. The store reports exactly
+`ArgumentException("request")` for an unknown profile. Additional cases cover
+null lists and requests, foreign and disposed handles, and invalid indices.
+Secret and entropy generation take no caller inputs.
+
+On macOS arm64, the warnings-as-errors Release build, 17 locked Release Rust
+tests, 18-export quiet-stderr diagnostic, BBS sample in all four modes, API
+coverage and nine release-policy tests passed. The verifier export admitted
+proof buffers representing 4,096 issuer messages and stopped 4,097 before
+backend verification in each profile. The synthetic proof bytes are invalid
+in both cases. The observation tests admission, independently of proof validity.
+
+The full managed runs passed 2,955 core and 49 external-store cases with the
+current library, and 2,430 core and 49 external-store cases without it.
+The two availability tests passed with the pinned library and the blind-only
+expectation. With that expectation but no library, the holder-binding assertion
+failed as intended. An independent reviewer repeated the 17 native tests,
+40 focused managed cases, stderr check, both availability modes and the
+negative control. No contract discrepancies remained.
+
+The [outside re-review](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6321312041)
+reports about 12,000 calls across both profiles and six native exports on
+`3ab4d38`, with no unexpected acceptance, panic or stderr. I accept that
+evidence for the unchanged native implementation. It does not establish
+coverage of the full managed delegation checklist, so I am leaving the overall
+adversarial gate open. This follow-up changes tests, CI and records only.
+External approval of the final revision remains separate from that evidence.

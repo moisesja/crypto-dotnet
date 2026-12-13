@@ -210,10 +210,49 @@ fn profile_abi_reproduces_published_signature_finalized_secret_and_pseudonym() {
 }
 
 #[test]
-fn shared_disclosure_limit_applies_before_building_the_profile() {
-    use crate::holder_binding::MAX_ISSUER_MESSAGES;
-    assert!(disclosures(MAX_ISSUER_MESSAGES, &[]).is_some());
-    assert!(disclosures(MAX_ISSUER_MESSAGES + 1, &[]).is_none());
+fn ffi_verifier_admits_4096_issuer_messages_but_rejects_4097_before_verification() {
+    let input = &fixture()["publishedProof"];
+    let pk = octets(&input["signerPublicKey"]);
+    let pseudonym = octets(&input["pseudonym"]);
+    let context = octets(&input["context_id"]);
+    // Reveal issuer message 0. The proof length accounts for the other issuer
+    // messages and, in profile 1, one hidden holder message outside the limit.
+    let indices = [1, 0, 0, 0, 0, 0, 0, 0];
+    let revealed = [1, 0, 0, 0, 1, 0, 0, 0, b'a'];
+    for profile in [0u8, 1] {
+        for (count, admitted) in [(4096, true), (4097, false)] {
+            // A correctly sized placeholder separates admission from proof validity.
+            // Both calls fail, but only the in-budget input may reach the verifier.
+            let hidden = count - 1 + usize::from(profile);
+            let proof = vec![0; PROOF_MIN_BYTES + hidden * SECRET_BYTES];
+            VERIFY_REACHED.set(false);
+            let status = unsafe {
+                bbs_nym_proof_verify(
+                    profile,
+                    pk.as_ptr(),
+                    proof.as_ptr(),
+                    proof.len(),
+                    pseudonym.as_ptr(),
+                    context.as_ptr(),
+                    context.len(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    revealed.as_ptr(),
+                    revealed.len(),
+                    indices.as_ptr(),
+                    indices.len(),
+                )
+            };
+            assert_eq!(status, -1);
+            assert_eq!(
+                VERIFY_REACHED.get(),
+                admitted,
+                "profile {profile}, count {count}"
+            );
+        }
+    }
 }
 
 #[test]

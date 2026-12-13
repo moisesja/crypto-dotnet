@@ -1130,3 +1130,14 @@ The older-library test also predated holder binding. When adding an optional
 capability, exercise the last build with its immediate predecessor as well as
 the build with no optional features. The compatibility checks are in
 [FR-20](../netcrypto-prd.md#fr-20--buildyml-every-pr-and-push-to-main).
+
+## L59 — Follow the validation contract through each caller
+
+The [PR #137 re-review](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6321312041)
+found that the first follow-up covered the reviewer's examples but missed
+three issuer key widths. A direct test of the disclosure helper also failed to
+show whether the verifier export used it. Follow the
+[input-validation sweep](../.claude/skills/input-validation-sweep/SKILL.md) at
+each caller, including repeated parameters on different operations. Observe
+the handoff when the same return value can arise on either side. See [[L41]]
+and [[L54]].
