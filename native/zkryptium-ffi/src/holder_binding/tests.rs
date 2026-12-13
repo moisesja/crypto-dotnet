@@ -1,5 +1,14 @@
 use super::*;
 use serde_json::Value;
+use std::cell::Cell;
+
+thread_local! {
+    static SIGNATURE_VERIFICATION_REACHED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn record_signature_verification() {
+    SIGNATURE_VERIFICATION_REACHED.set(true);
+}
 
 fn octets(value: &Value) -> Vec<u8> {
     hex::decode(value.as_str().unwrap()).unwrap()
@@ -166,15 +175,23 @@ fn ffi_sign_and_verify_published_holder_binding_issuance() {
         )
     };
     assert_eq!(verify(&secret, &blind, &signature), 0);
+    assert!(SIGNATURE_VERIFICATION_REACHED.replace(false));
+
+    // A malformed scalar also fails the pairing check. Verify that it never reaches that check.
+    let mut invalid_signature = signature.clone();
+    invalid_signature[SIGNATURE_BYTES - SECRET_BYTES..].fill(0);
+    assert_eq!(verify(&secret, &blind, &invalid_signature), -1);
+    assert!(
+        !SIGNATURE_VERIFICATION_REACHED.replace(false),
+        "a zero signature scalar must be rejected before invoking the backend verifier"
+    );
+
     let mut wrong_secret = secret.clone();
     wrong_secret[SECRET_BYTES - 1] ^= 1;
     assert_eq!(verify(&wrong_secret, &blind, &signature), -1);
     let mut wrong_blind = blind.clone();
     wrong_blind[SECRET_BYTES - 1] ^= 1;
     assert_eq!(verify(&secret, &wrong_blind, &signature), -1);
-    let mut invalid_signature = signature.clone();
-    invalid_signature[SIGNATURE_BYTES - SECRET_BYTES..].fill(0);
-    assert_eq!(verify(&secret, &blind, &invalid_signature), -1);
 }
 
 #[test]

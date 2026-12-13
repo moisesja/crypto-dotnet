@@ -216,6 +216,8 @@ pub unsafe extern "C" fn bbs_holder_binding_verify_signature(
         let blind = unsafe { blind_factor(prover_blind)? };
         let header = unsafe { as_slice(header, header_len)? };
         let issuer = unsafe { messages(issuer_messages, issuer_messages_len)? };
+        #[cfg(test)]
+        tests::record_signature_verification();
         signature
             .verify_blind_sign(
                 &pk,
