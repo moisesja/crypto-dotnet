@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// All registrations use <c>TryAddSingleton</c>, which is the Posture-1 swap seam:
+    /// Default provider registrations use <c>TryAddSingleton</c>, which is the Posture-1 swap seam:
     /// a consumer registration for any of these interfaces made <b>before</b> calling
     /// <see cref="AddNetCrypto"/> wins, replacing the default implementation without
     /// any change to NetCrypto itself (e.g. a FIPS-validated or HSM-backed
@@ -25,6 +25,15 @@ public static class ServiceCollectionExtensions
     /// <see cref="CapableInMemoryKeyStore"/> require private key bytes of the algorithm's raw
     /// length before calling a provider. For opaque HSM handles of a different size, register a
     /// handle-aware <see cref="ICapableKeyStore"/>.
+    /// </para>
+    /// <para>
+    /// <see cref="IBbsHolderBindingProvider"/> uses the <see cref="IBbsCryptoProvider"/>
+    /// resolved in the current scope, including registrations added after <see cref="AddNetCrypto"/>.
+    /// Check <see cref="IBbsHolderBindingProvider.IsHolderBindingAvailable"/> before using
+    /// holder binding. If the configured provider offers only plain BBS, the inherited BBS
+    /// operations remain available according to that provider's capabilities and the holder
+    /// operations throw <see cref="BbsUnavailableException"/>. An explicit holder-binding
+    /// registration takes precedence.
     /// </para>
     /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
@@ -52,6 +61,14 @@ public static class ServiceCollectionExtensions
 
         services.TryAddSingleton<ICryptoProvider, DefaultCryptoProvider>();
         services.TryAddSingleton<IBbsCryptoProvider, DefaultBbsCryptoProvider>();
+        services.TryAddTransient<IBbsHolderBindingProvider>(static provider =>
+        {
+            var bbs = provider.GetRequiredService<IBbsCryptoProvider>();
+            // Returning a disposable provider from a second factory would make DI own it twice.
+            return bbs is IBbsHolderBindingProvider holder && bbs is not (IDisposable or IAsyncDisposable)
+                ? holder
+                : new BbsHolderBindingService(bbs);
+        });
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 

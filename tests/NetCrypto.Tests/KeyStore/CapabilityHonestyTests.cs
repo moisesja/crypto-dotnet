@@ -260,16 +260,30 @@ public class CapabilityHonestyTests
                 }
 
                 default:
-                    // BbsSign is not advertised by a store without a BBS provider; BbsByReferenceTests
-                    // covers it with one.
+                    // The BBS signing operations are omitted here because this store has no BBS provider.
                     throw new Xunit.Sdk.XunitException(
                         $"{capability.Operation} is advertised, but this test does not know how to exercise it.");
             }
         }
 
         capabilities.Capabilities.Select(c => c.Operation).Distinct().Should().BeEquivalentTo(
-            Enum.GetValues<KeyStoreOperation>().Where(operation => operation != KeyStoreOperation.BbsSign),
+            Enum.GetValues<KeyStoreOperation>().Where(operation =>
+                operation is not (KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign)),
             "without a BBS provider, the store advertises every other operation");
+    }
+
+    [Fact]
+    public async Task BlindSigningWithoutBbsIsUnadvertisedAndUnsupported()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var algorithm = KeyStoreAlgorithms.BbsBlindBls12381Sha256;
+        (await store.GetCapabilitiesAsync()).Find(KeyType.Bls12381G2, KeyStoreOperation.BbsBlindSign, algorithm)
+            .Should().BeNull();
+
+        var request = new KeyBbsBlindSignRequest("issuer", new KeyInstanceId("instance"), algorithm,
+            [], ReadOnlyMemory<byte>.Empty, new byte[144]);
+        var act = () => store.SignBbsBlindAsync(request);
+        (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unsupported);
     }
 
     [Fact]
@@ -289,7 +303,7 @@ public class CapabilityHonestyTests
             .Should().OnlyContain(c => c.Algorithm == null);
 
         capabilities.Capabilities
-            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign)
+            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign)
             .Should().OnlyContain(c => c.Algorithm != null);
     }
 }

@@ -429,6 +429,18 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// </exception>
     Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default);
 
+    /// <summary>Validate a holder commitment and blind-sign it using an advertised issuer key.</summary>
+    /// <param name="request">The key reference, algorithm, issuer inputs and holder commitment.</param>
+    /// <param name="ct">A token to cancel before the signing key is read.</param>
+    /// <returns>The 80-byte blind signature.</returns>
+    /// <exception cref="ArgumentException">The request or its commitment proof is invalid.</exception>
+    /// <exception cref="KeyStoreException">The operation is unsupported or the backend failed.</exception>
+    Task<byte[]> SignBbsBlindAsync(KeyBbsBlindSignRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        throw new KeyStoreException(KeyStoreError.Unsupported, "This store does not support blind BBS signing.");
+    }
+
     /// <summary>
     /// Performs ECDH against a stored key-agreement key under an explicitly named advertised
     /// algorithm, returning the raw shared secret Z.

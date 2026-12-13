@@ -18,13 +18,14 @@ using NetCrypto;
 // second BBS implementation can verify them. Without the switch the
 // sample behaves exactly as before and writes nothing.
 string? interopOutput = null;
+var expectBaselineOnly = args is ["--expect-baseline-only"];
 if (args.Length == 2 && args[0] == "--interop-output")
 {
     interopOutput = args[1];
 }
-else if (args.Length != 0)
+else if (args.Length != 0 && !expectBaselineOnly)
 {
-    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file>]");
+    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file> | --expect-baseline-only]");
     return 2;
 }
 
@@ -50,6 +51,21 @@ Console.WriteLine();
 // throw BbsUnavailableException when the binary is missing.
 Console.WriteLine("=== 1. Capability probe (IsAvailable) ===");
 Console.WriteLine($"  IsAvailable: {bbs.IsAvailable}");
+
+if (expectBaselineOnly)
+{
+    Check(bbs.IsAvailable, "the baseline BBS ABI is available");
+    Check(!bbs.IsHolderBindingAvailable, "holder binding reports unavailable with a baseline-only library");
+    try
+    {
+        using var holder = bbs.CreateHolderBindingSecret();
+        Check(false, "holder operations throw when the holder-binding ABI is missing");
+    }
+    catch (BbsUnavailableException ex)
+    {
+        Check(ex.InnerException is EntryPointNotFoundException, "the missing export is reported as the cause");
+    }
+}
 
 if (!bbs.IsAvailable)
 {
@@ -329,6 +345,33 @@ if (interopOutput is not null)
     Console.WriteLine($"  --interop-output: wrote {artifacts.cases.Length} public artifact sets to {interopOutput}");
     Console.WriteLine();
 }
+
+// Issuance secrets stay behind the holder's handles and the issuer's key-store reference.
+Console.WriteLine("=== 11. Blind BBS draft-05 holder binding ===");
+IBbsHolderBindingProvider binding = bbs;
+if (binding.IsHolderBindingAvailable)
+{
+    using var issuerStore = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider(), bbs);
+    var issuer = (await issuerStore.GenerateAsync(new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")),
+        "blind-issuer", KeyType.Bls12381G2))).Info;
+    using IBbsHolderBindingSecret holder = binding.CreateHolderBindingSecret();
+    using IBbsHolderBindingCommitment commitment = binding.CreateHolderBindingCommitment(holder);
+    var blindRequest = new KeyBbsBlindSignRequest(issuer.Alias, issuer.InstanceId, KeyStoreAlgorithms.BbsBlindBls12381Sha256,
+        messages.Select(message => (ReadOnlyMemory<byte>)message).ToArray(), header, commitment.CommitmentWithProof);
+    var blindSignature = await issuerStore.SignBbsBlindAsync(blindRequest);
+    Check(binding.VerifyHolderBindingSignature(issuer.PublicKey, blindSignature, commitment, messages, header),
+        "the holder verifies the blind signature on receipt");
+    var holderProof = binding.DeriveHolderBindingProof(issuer.PublicKey, blindSignature, commitment, messages,
+        revealedIndices, nonce, header);
+    Check(binding.VerifyHolderBindingProof(issuer.PublicKey, holderProof, revealedMessages, revealedIndices, nonce, header),
+        "the verifier checks issuer disclosures and holder binding");
+    // SignHolderBinding is the issuer primitive for callers that already own raw signing key bytes.
+}
+else
+{
+    Console.WriteLine("  This native library does not provide the holder-binding profile.");
+}
+Console.WriteLine();
 
 Console.WriteLine("Done! All BBS examples completed successfully.");
 return 0;

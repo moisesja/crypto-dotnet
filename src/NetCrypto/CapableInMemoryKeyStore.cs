@@ -107,11 +107,10 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// <summary>The <see cref="KeyStoreOperation.SignDigest"/> bound: a digest is always exactly 32 bytes.</summary>
     internal const int MaxDigestInputBytes = 32;
 
-    // Two snapshots, because the only thing that varies is whether this process can do BBS —
-    // and IBbsCryptoProvider.IsAvailable is fixed for the process lifetime, which is what makes
-    // a per-instance-stable Revision honest.
-    private static readonly KeyStoreCapabilitySet CapabilitiesWithBbs = BuildCapabilities(bbsAvailable: true);
-    private static readonly KeyStoreCapabilitySet CapabilitiesWithoutBbs = BuildCapabilities(bbsAvailable: false);
+    // The configured provider determines which stable BBS capability snapshot the store uses.
+    private static readonly KeyStoreCapabilitySet CapabilitiesWithBbs = BuildCapabilities(bbsAvailable: true, blindBbsAvailable: false);
+    private static readonly KeyStoreCapabilitySet CapabilitiesWithBlindBbs = BuildCapabilities(bbsAvailable: true, blindBbsAvailable: true);
+    private static readonly KeyStoreCapabilitySet CapabilitiesWithoutBbs = BuildCapabilities(bbsAvailable: false, blindBbsAvailable: false);
 
     private readonly InMemoryKeyStoreBackend _backend;
     private readonly bool _ownsBackend;
@@ -224,9 +223,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         // mode the reference store therefore omits BBS even when a third-party producer reports
         // itself available; a real adapter may advertise it when it supplies its own independent
         // trust path outside this reference implementation.
-        _capabilities = bbsProvider is { IsAvailable: true } && BbsVerificationProvider.IsAvailable
-            ? CapabilitiesWithBbs
-            : CapabilitiesWithoutBbs;
+        _capabilities = bbsProvider switch
+        {
+            DefaultBbsCryptoProvider { IsHolderBindingAvailable: true } => CapabilitiesWithBlindBbs,
+            { IsAvailable: true } when BbsVerificationProvider.IsAvailable => CapabilitiesWithBbs,
+            _ => CapabilitiesWithoutBbs,
+        };
     }
 
     /// <inheritdoc />
@@ -742,12 +744,29 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
     /// <inheritdoc />
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the store read the key, including while the call waited for the store's lock; or the provider threw it after <paramref name="ct"/> was cancelled. An invalid request, including any message in it, a store or backend disposed before the store read the key, including while the call waited for the lock, reports its own fault first.</exception>
-    public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default)
+    public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default) =>
+        SignBbsCore(request, KeyStoreOperation.BbsSign, default, ct);
+
+    /// <inheritdoc />
+    public Task<byte[]> SignBbsBlindAsync(KeyBbsBlindSignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.CommitmentWithProof.Length != DefaultBbsCryptoProvider.HolderBindingCommitmentLength)
+            throw new ArgumentException("A blind BBS holder commitment and proof must be 144 bytes.", nameof(request));
+        return SignBbsCore(new KeyBbsSignRequest(request.Alias, request.InstanceId, request.Algorithm,
+            request.Messages, request.Header), KeyStoreOperation.BbsBlindSign, request.CommitmentWithProof, ct);
+    }
+
+    private Task<byte[]> SignBbsCore(KeyBbsSignRequest request, KeyStoreOperation keyOperation,
+        ReadOnlyMemory<byte> commitmentWithProof, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var blind = keyOperation == KeyStoreOperation.BbsBlindSign;
+        var requestType = blind ? nameof(KeyBbsBlindSignRequest) : nameof(KeyBbsSignRequest);
+        var inputDescription = blind ? "blind BBS message, header and commitment input" : "BBS message and header input";
         ArgumentNullException.ThrowIfNull(request.Messages, nameof(request));
-        KeyStoreIdentifier.RequireAlias(request.Alias, MaxAliasBytes, nameof(request), $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Alias)}");
-        KeyStoreIdentifier.Require(request.InstanceId.Value, nameof(request), $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.InstanceId)}");
+        KeyStoreIdentifier.RequireAlias(request.Alias, MaxAliasBytes, nameof(request), $"{requestType}.{nameof(KeyBbsSignRequest.Alias)}");
+        KeyStoreIdentifier.Require(request.InstanceId.Value, nameof(request), $"{requestType}.{nameof(KeyBbsSignRequest.InstanceId)}");
 
         // Read Count exactly once, and check it here — before the capability lookup, so an
         // argument fault stays an argument fault rather than being masked by "unsupported" on a
@@ -766,12 +785,12 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         catch (Exception ex)
         {
             throw new ArgumentException(
-                $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} has an unreadable Count property.",
+                $"{requestType}.{nameof(KeyBbsSignRequest.Messages)} has an unreadable Count property.",
                 nameof(request), ex);
         }
         if (count < 0)
             throw new ArgumentException(
-                $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} reports a negative Count ({count}).",
+                $"{requestType}.{nameof(KeyBbsSignRequest.Messages)} reports a negative Count ({count}).",
                 nameof(request));
         if (count > MaxBbsMessageCount)
             throw new ArgumentException(
@@ -779,16 +798,16 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 nameof(request));
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var spec = ResolveAlgorithm(request.Algorithm, KeyStoreOperation.BbsSign, nameof(request),
-            $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Algorithm)}");
-        var capability = RequireCapability(spec.KeyType, KeyStoreOperation.BbsSign, spec.Algorithm);
+        var spec = ResolveAlgorithm(request.Algorithm, keyOperation, nameof(request),
+            $"{requestType}.{nameof(KeyBbsSignRequest.Algorithm)}");
+        var capability = RequireCapability(spec.KeyType, keyOperation, spec.Algorithm);
 
         // Bound before copying. A 32 MiB message must not allocate a second 32 MiB buffer merely
         // to discover that it violates the advertised 1 MiB limit. Messages is a caller-supplied
         // IReadOnlyList, so read Count once and each indexed element once; an indexer that cannot
         // honor its own Count is malformed request shape, not a leaked IndexOutOfRangeException.
-        long total = request.Header.Length;
-        RequireWithinBound(total, capability.MaxInputBytes, nameof(request), "BBS message and header input");
+        long total = (long)request.Header.Length + commitmentWithProof.Length;
+        RequireWithinBound(total, capability.MaxInputBytes, nameof(request), inputDescription);
 
         var messages = new byte[count][];
         for (var i = 0; i < count; i++)
@@ -801,14 +820,14 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             catch (Exception ex)
             {
                 throw new ArgumentException(
-                    $"{nameof(KeyBbsSignRequest)}.{nameof(KeyBbsSignRequest.Messages)} does not contain " +
+                    $"{requestType}.{nameof(KeyBbsSignRequest.Messages)} does not contain " +
                     $"the {count} elements reported by its Count property.", nameof(request), ex);
             }
 
             // Sum in a long before the copy. Count is capped at 4096, so even int-sized elements
             // cannot overflow long; the check stops reading the list at the first excess.
             total += message.Length;
-            RequireWithinBound(total, capability.MaxInputBytes, nameof(request), "BBS message and header input");
+            RequireWithinBound(total, capability.MaxInputBytes, nameof(request), inputDescription);
             messages[i] = message.ToArray();
         }
 
@@ -817,6 +836,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         ThrowIfDisposedOrCancelled(ct);
 
         var header = request.Header.ToArray();
+        if (blind)
+            return SignHolderBindingCore(request, spec, messages, header, commitmentWithProof.ToArray(), ct);
+
         // The producing provider receives its own deep copy. byte[] elements remain mutable even
         // when exposed through IReadOnlyList<byte[]>; sharing them with the independent verifier
         // would let a hostile provider rewrite the payload, sign the rewrite, and pass the
@@ -878,6 +900,34 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                     $"store advertises for alias '{entry.Info.Alias}'.");
 
             return Task.FromResult(checkedSignature);
+        }
+    }
+
+    private Task<byte[]> SignHolderBindingCore(KeyBbsSignRequest request, KeyStoreAlgorithmSpec spec,
+        byte[][] messages, byte[] header, byte[] commitmentWithProof, CancellationToken ct)
+    {
+        // Blind signing uses the built-in producer. The holder verifies the signature on
+        // receipt, and the store independently checks the issuer key before issuing.
+        var bbs = (DefaultBbsCryptoProvider)_bbsProvider!;
+        using var operation = OperationScope.Enter();
+        lock (_backend.Gate)
+        {
+            ThrowIfDisposedOrCancelled(ct);
+            var entry = RequireEntry(request.Alias, request.InstanceId);
+            RequireKeyMatchesAlgorithm(entry, spec);
+            var signature = RouteToProvider(entry.KeyPair, KeyStoreOperation.BbsBlindSign,
+                privateKey =>
+                {
+                    if (!DefaultBbsCryptoProvider.MatchesHolderBindingIssuerKey(privateKey, entry.Info.PublicKey))
+                    {
+                        throw new CryptographicException(
+                            $"The stored BBS private key does not match the public key advertised for alias '{entry.Info.Alias}'.");
+                    }
+
+                    return bbs.SignHolderBinding(privateKey, commitmentWithProof, messages, header);
+                },
+                nameof(request), "blind BBS signing", ct, nameof(commitmentWithProof));
+            return Task.FromResult(CheckedResult(signature, BbsSignatureLength, "blind BBS signature"));
         }
     }
 
@@ -1547,7 +1597,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         _ => null,
     };
 
-    private static KeyStoreCapabilitySet BuildCapabilities(bool bbsAvailable)
+    private static KeyStoreCapabilitySet BuildCapabilities(bool bbsAvailable, bool blindBbsAvailable)
     {
         var capabilities = new List<KeyStoreCapability>();
 
@@ -1563,14 +1613,15 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         {
             // BBS is advertised exactly when the native implementation is loadable — the
             // generalization of IBbsCryptoProvider.IsAvailable this contract is built on.
-            if (spec.Operation == KeyStoreOperation.BbsSign && !bbsAvailable)
+            if ((spec.Operation == KeyStoreOperation.BbsSign && !bbsAvailable) ||
+                (spec.Operation == KeyStoreOperation.BbsBlindSign && !blindBbsAvailable))
                 continue;
 
             var maxInputBytes = spec.Operation switch
             {
                 KeyStoreOperation.Sign => MaxSignInputBytes,
                 KeyStoreOperation.KeyAgreement => MaxAgreementInputBytes,
-                KeyStoreOperation.BbsSign => MaxBbsInputBytes,
+                KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign => MaxBbsInputBytes,
                 _ => MaxAliasBytes,
             };
 

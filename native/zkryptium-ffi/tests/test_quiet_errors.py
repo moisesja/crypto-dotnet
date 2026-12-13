@@ -1,4 +1,4 @@
-"""Check the six BBS exports of a native library in a child with its own stderr."""
+"""Check all twelve BBS exports of a native library in a child with its own stderr."""
 
 import argparse
 import ctypes as ct
@@ -88,6 +88,53 @@ def exercise_exports(library):
           *items, *items)
     for length, expected in [(272, 0), (240, -1), (271, -1), (273, -1)]:
         check(expected, verify_proof, pk, proof, length, *empty, *empty, *items, *items)
+
+    holder_secret_gen = export("bbs_holder_binding_secret_gen", byte_ptr)
+    commit = export("bbs_holder_binding_commit", byte_ptr, byte_ptr, byte_ptr)
+    blind_sign = export("bbs_holder_binding_sign", byte_ptr, byte_ptr, size, byte_ptr,
+                        size, byte_ptr, size, byte_ptr)
+    blind_verify = export("bbs_holder_binding_verify_signature", byte_ptr, byte_ptr,
+                          byte_ptr, byte_ptr, byte_ptr, size, byte_ptr, size)
+    blind_prove = export("bbs_holder_binding_proof_gen", byte_ptr, byte_ptr, byte_ptr,
+                         byte_ptr, byte_ptr, size, byte_ptr, size, byte_ptr, size,
+                         byte_ptr, size, byte_ptr, size, ct.POINTER(size))
+    blind_verify_proof = export("bbs_holder_binding_proof_verify", byte_ptr, byte_ptr,
+                                size, byte_ptr, size, byte_ptr, size, byte_ptr, size,
+                                byte_ptr, size)
+
+    holder = (ct.c_ubyte * 32)()
+    blind = (ct.c_ubyte * 32)()
+    commitment = (ct.c_ubyte * 144)()
+    check(-1, holder_secret_gen, None)
+    check(0, holder_secret_gen, holder)
+    check(-1, commit, None, commitment, blind)
+    check(-1, commit, holder, commitment, None)
+    check(-2, blind_sign, sk, commitment, len(commitment), *empty, *items, sig)
+    check(0, commit, holder, commitment, blind)
+    check(-3, blind_sign, invalid_scalar, commitment, len(commitment), *empty, *items, sig)
+    check(-3, blind_sign, (ct.c_ubyte * 32)(), commitment, len(commitment), *empty, *items, sig)
+    check(-1, blind_sign, sk, commitment, len(commitment) - 1, *empty, *items, sig)
+    check(-1, blind_sign, sk, commitment, len(commitment), *empty, *empty, sig)
+    check(0, blind_sign, sk, commitment, len(commitment), *empty, *items, sig)
+
+    check(-1, blind_verify, pk, sig, holder, invalid_scalar, *empty, *items)
+    check(-1, blind_verify, pk, sig, holder, blind, *empty, zero_count, 3)
+    check(0, blind_verify, pk, sig, holder, blind, *empty, *items)
+
+    holder_proof = (ct.c_ubyte * 344)()
+    common = (pk, sig, holder, blind, *empty, *empty, *items, *items)
+    check(-1, blind_prove, *common, holder_proof, len(holder_proof), None)
+    check(-1, blind_prove, *common, holder_proof, len(holder_proof) - 1, ct.byref(proof_len))
+    check(0, blind_prove, *common, holder_proof, len(holder_proof), ct.byref(proof_len))
+    if proof_len.value != len(holder_proof):
+        raise AssertionError(f"unexpected holder proof length: {proof_len.value}")
+
+    check(-1, blind_verify_proof, pk, holder_proof, len(holder_proof) - 1,
+          *empty, *empty, *items, *items)
+    check(-1, blind_verify_proof, pk, holder_proof, len(holder_proof),
+          *empty, other_header, len(other_header), *items, *items)
+    check(0, blind_verify_proof, pk, holder_proof, len(holder_proof),
+          *empty, *empty, *items, *items)
 
 
 def main():

@@ -85,6 +85,9 @@ public static class KeyStoreAlgorithms
     /// <see cref="KeyType.Bls12381G2"/>, matching <see cref="BbsCiphersuite.Bls12381Sha256"/>.
     /// </summary>
     public static KeyStoreAlgorithmId BbsBls12381Sha256 { get; } = new("bbs-bls12381-sha256");
+
+    /// <summary>Blind BBS draft-05 holder binding with BLS12-381-SHA-256 and an 80-byte signature.</summary>
+    public static KeyStoreAlgorithmId BbsBlindBls12381Sha256 { get; } = new("bbs-blind-bls12381-sha256-draft05");
 }
 
 /// <summary>
@@ -122,6 +125,7 @@ internal static class KeyStoreAlgorithmTable
         new(KeyStoreAlgorithms.EcdhP384, KeyType.P384, KeyStoreOperation.KeyAgreement, EcdsaSignatureFormat.Der),
         new(KeyStoreAlgorithms.EcdhP521, KeyType.P521, KeyStoreOperation.KeyAgreement, EcdsaSignatureFormat.Der),
         new(KeyStoreAlgorithms.BbsBls12381Sha256, KeyType.Bls12381G2, KeyStoreOperation.BbsSign, EcdsaSignatureFormat.Der),
+        new(KeyStoreAlgorithms.BbsBlindBls12381Sha256, KeyType.Bls12381G2, KeyStoreOperation.BbsBlindSign, EcdsaSignatureFormat.Der),
     ];
 
     private static readonly Dictionary<string, KeyStoreAlgorithmSpec> ById =

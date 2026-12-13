@@ -6,11 +6,13 @@ This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto 
 
 ## Error reporting
 
-With ABI-valid buffers, input-validation errors return `-1` without writing to
-stderr. Discard the outputs after any error. The crate requires the unwind
-panic strategy at compile time. It keeps its default Rust panic hook to retain
-diagnostics for unexpected faults in the native library. Such a panic can
-therefore print to the host's stderr before the FFI wrapper catches the unwind.
+With ABI-valid buffers, all twelve BBS exports return input-validation errors
+without writing to stderr. The return value is `-1` for a general input error.
+Holder-binding signing uses `-2` for an invalid commitment or commitment proof and
+`-3` for an invalid issuer secret scalar. Discard the outputs after any error. The crate requires the unwind panic strategy at compile time. It keeps its
+default Rust panic hook to retain diagnostics for unexpected faults in the native
+library. Such a panic can therefore print to the host's stderr before the FFI
+wrapper catches the unwind.
 
 After building, run `python3 tests/test_quiet_errors.py` in this directory.
 Pass the path to a native library to check a specific release artifact on a
@@ -81,7 +83,8 @@ The local `build-all.sh --all` uses the GNU Windows cross toolchain
 
 ## Exported functions
 
-All functions return `0` on success, `-1` on error.
+Functions return `0` on success and `-1` on error. The holder-binding signing export also
+uses `-2` for an invalid commitment or commitment proof and `-3` for an invalid issuer secret scalar.
 
 | Function | Description |
 |----------|-------------|
@@ -91,6 +94,18 @@ All functions return `0` on success, `-1` on error.
 | `bbs_verify` | Verify a BBS signature against the full message set and the same `header`. Rejects a zero signature scalar. |
 | `bbs_proof_gen` | Derive a selective-disclosure proof that binds `header` and presentation header `ph`. Rejects a zero signature scalar and leaves full signature verification to the caller. |
 | `bbs_proof_verify` | Verify a selective-disclosure proof against the committed `header` and `ph` |
+| `bbs_holder_binding_secret_gen` | Generate a private holder message with the backend CSPRNG |
+| `bbs_holder_binding_commit` | Create a 144-byte holder commitment and a private 32-byte blinding factor |
+| `bbs_holder_binding_sign` | Validate and sign a holder commitment alongside the ordered issuer messages |
+| `bbs_holder_binding_verify_signature` | Verify issuance using the holder secret and blinding factor. Rejects a zero signature scalar. |
+| `bbs_holder_binding_proof_gen` | Derive a draft-05 presentation proof that always hides the holder message. Rejects a zero signature scalar. |
+| `bbs_holder_binding_proof_verify` | Verify a draft-05 presentation and the disclosed issuer messages |
+
+Holder binding uses one HASH holder message and allows up to 4096 HASH issuer messages.
+Presentation proofs use draft-05 framing and contain no committed disclosures. The native
+wrapper checks encoded list counts before allocating or deriving generators and wipes its
+temporary holder-message and blinding-factor buffers. Callers wipe their secret inputs and
+outputs when finished. [Blind BBS draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-blind-signatures-05.html)
 
 The signature `header` (passed as `header_ptr`/`header_len`) is fixed by the signer and committed
 by both verification and any derived proof; the presentation header `ph` (`ph_ptr`/`ph_len`) is

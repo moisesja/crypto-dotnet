@@ -13,7 +13,7 @@ namespace NetCrypto;
 /// <see cref="KeyType.Bls12381G1"/>. Raw FFI keygen is intentionally internal: there is no public
 /// raw secret/public-key minting helper, keeping the surface minimal and backend-agnostic.
 /// </remarks>
-public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
+public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
 {
     private const int SecretKeySize = 32;
     private const int PublicKeySize = 96;
@@ -350,6 +350,9 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
                 NativeLoadError);
     }
 
+    private static bool TryDerivePublicKey(ReadOnlySpan<byte> privateKey, Span<byte> publicKey) =>
+        ZkryptiumNative.bbs_sk_to_pk(privateKey, publicKey) == 0;
+
     /// <inheritdoc />
     public byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages,
         ReadOnlySpan<byte> header = default)
@@ -367,14 +370,13 @@ public sealed class DefaultBbsCryptoProvider : IBbsCryptoProvider
 
         // Derive the public key from the secret key
         Span<byte> pk = stackalloc byte[PublicKeySize];
-        var rc = ZkryptiumNative.bbs_sk_to_pk(privateKey, pk);
-        if (rc != 0)
+        if (!TryDerivePublicKey(privateKey, pk))
             throw new CryptographicException("Failed to derive BBS+ public key from secret key.");
 
         var encodedMessages = ZkryptiumNative.EncodeMessages(snapshot, encodedSize);
         Span<byte> signature = stackalloc byte[SignatureSize];
 
-        rc = ZkryptiumNative.bbs_sign(
+        var rc = ZkryptiumNative.bbs_sign(
             privateKey, pk,
             header, (nuint)header.Length,
             encodedMessages, (nuint)encodedMessages.Length,
