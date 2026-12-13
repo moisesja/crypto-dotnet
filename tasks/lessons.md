@@ -1115,3 +1115,18 @@ points. When the decode rule is the subject of the test, observe the next bounda
 and use a valid input to prove the observation works. A malformed input should
 never reach the backend. See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/136#pullrequestreview-6316919550),
 [FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration), and [[L54]].
+
+## L58 — Check which layer a fixture exercises
+
+[PR #137's review](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6320386877)
+found that the published proof ran through a private helper. Its disclosures
+cannot be expressed by either exported profile. The exported round trips also
+used the same implementation on both sides. Name the layer beside each vector
+claim, and compare narrower profiles in both directions with the underlying
+primitive when no published fixture matches. See [FR-5](../netcrypto-prd.md)
+and [[L54]] for the separate decoder rule.
+
+The older-library test also predated holder binding. When adding an optional
+capability, exercise the last build with its immediate predecessor as well as
+the build with no optional features. The compatibility checks are in
+[FR-20](../netcrypto-prd.md#fr-20--buildyml-every-pr-and-push-to-main).

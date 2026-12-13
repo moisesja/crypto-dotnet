@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using NetCrypto.Tests.KeyStore;
 
@@ -10,35 +11,52 @@ public sealed class BbsPseudonymTests
     private static readonly byte[][] Messages = ["Ada"u8.ToArray(), "Member since 2024"u8.ToArray()];
     private static readonly byte[] Header = "issuer context"u8.ToArray();
 
+    [Fact]
+    public void SignPseudonymReproducesDraft05Section13_1_5_3()
+    {
+        using var fixture = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,
+            "Crypto", "Vectors", "bbs-nym-draft05-sha256.json")));
+        var input = fixture.RootElement.GetProperty("profileIssuance");
+        static byte[] Bytes(JsonElement field) => Convert.FromHexString(field.GetString()!);
+        var messages = input.GetProperty("messages").EnumerateArray().Select(entry =>
+        {
+            entry[0].GetString().Should().Be("HASH");
+            return Bytes(entry[1]);
+        }).ToArray();
+
+        var signature = _provider.SignPseudonym(Bytes(input.GetProperty("signerKeyPair").GetProperty("secretKey")),
+            BbsPseudonymProfile.Pseudonym, Bytes(input.GetProperty("commitmentWithProof")),
+            Bytes(input.GetProperty("signer_nym_entropy")), messages, Bytes(input.GetProperty("header")));
+        signature.Should().Equal(Bytes(input.GetProperty("signature")));
+    }
+
+    private IBbsPseudonymCredential Issue(KeyPair issuer, IBbsPseudonymSecret prover,
+        IBbsHolderBindingSecret? holder, byte[] entropy)
+    {
+        using var commitment = _provider.CreatePseudonymCommitment(prover, holder);
+        var signature = issuer.WithPrivateKey(key => _provider.SignPseudonym(key, commitment.Profile,
+            commitment.CommitmentWithProof, entropy, Messages, Header));
+        return _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, commitment, entropy, Messages, Header)
+            ?? throw new InvalidOperationException("Valid issuance failed.");
+    }
+
     [Theory]
     [InlineData(BbsPseudonymProfile.Pseudonym, 144, 376)]
     [InlineData(BbsPseudonymProfile.HolderBindingPseudonym, 176, 408)]
-    public async Task PseudonymsAreVerifiedAndScopedToHolderAndVerifier(
+    public async Task StoreIssuanceVerifiesOnlyForTheCommittedInputs(
         BbsPseudonymProfile profile, int commitmentLength, int proofLength)
     {
         _provider.IsPseudonymAvailable.Should().BeTrue();
         using var store = CapableStoreTestSupport.NewBbsStore();
         var (alias, instance) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
         var issuer = (await store.GetInfoAsync(alias, instance))!.PublicKey;
-        var capabilities = await store.GetCapabilitiesAsync();
-        capabilities.Find(KeyType.Bls12381G2, KeyStoreOperation.BbsPseudonymSign,
-            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256).Should().NotBeNull();
-
         using var prover = _provider.CreatePseudonymSecret();
-        using var differentProver = _provider.CreatePseudonymSecret();
         using var holder = profile == BbsPseudonymProfile.HolderBindingPseudonym
-            ? _provider.CreateHolderBindingSecret()
-            : null;
-        using var otherHolder = profile == BbsPseudonymProfile.HolderBindingPseudonym
-            ? _provider.CreateHolderBindingSecret()
-            : null;
+            ? _provider.CreateHolderBindingSecret() : null;
         using var commitment = _provider.CreatePseudonymCommitment(prover, holder);
-        using var otherCommitment = _provider.CreatePseudonymCommitment(differentProver, otherHolder);
         commitment.Profile.Should().Be(profile);
         commitment.CommitmentWithProof.Should().HaveCount(commitmentLength);
-
         var entropy = _provider.CreatePseudonymIssuerEntropy();
-        var nextEntropy = _provider.CreatePseudonymIssuerEntropy();
         var request = new KeyBbsPseudonymSignRequest(alias, instance, KeyStoreAlgorithms.BbsPseudonymBls12381Sha256,
             Array.ConvertAll(Messages, bytes => (ReadOnlyMemory<byte>)bytes), Header, profile,
             commitment.CommitmentWithProof, entropy);
@@ -46,61 +64,69 @@ public sealed class BbsPseudonymTests
         using var credential = _provider.VerifyAndFinalizePseudonym(issuer, signature, commitment, entropy, Messages, Header);
         credential.Should().NotBeNull();
         credential!.Profile.Should().Be(profile);
-        _provider.VerifyAndFinalizePseudonym(issuer, signature, commitment, nextEntropy, Messages, Header)
-            .Should().BeNull();
-        _provider.VerifyAndFinalizePseudonym(issuer, signature, otherCommitment, entropy, Messages, Header)
-            .Should().BeNull();
+        _provider.DerivePseudonymProof(credential, "A"u8, [1]).Proof.Should().HaveCount(proofLength);
 
-        var first = _provider.DerivePseudonymProof(credential, "verifier A"u8, [1], "challenge one"u8);
-        var second = _provider.DerivePseudonymProof(credential, "verifier A"u8, [1], "another challenge"u8);
-        var otherContext = _provider.DerivePseudonymProof(credential, "verifier B"u8, [1]);
-        first.Proof.Should().HaveCount(proofLength);
+        using var other = _provider.CreatePseudonymCommitment(prover, holder);
+        _provider.VerifyAndFinalizePseudonym(issuer, signature, commitment,
+            _provider.CreatePseudonymIssuerEntropy(), Messages, Header).Should().BeNull();
+        _provider.VerifyAndFinalizePseudonym(issuer, signature, other, entropy, Messages, Header).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VerifierChecksContextPseudonymAndProfileAndReturnsAnIndependentCopy(bool bound)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var holder = bound ? _provider.CreateHolderBindingSecret() : null;
+        using var credential = Issue(issuer, prover, holder, _provider.CreatePseudonymIssuerEntropy());
+        var first = _provider.DerivePseudonymProof(credential, "A"u8, [1], "challenge"u8);
+        var second = _provider.DerivePseudonymProof(credential, "A"u8, [1], "another challenge"u8);
+        var other = _provider.DerivePseudonymProof(credential, "B"u8, [1]);
         second.Pseudonym.Should().Equal(first.Pseudonym);
-        otherContext.Pseudonym.Should().NotEqual(first.Pseudonym);
-        var verified = _provider.VerifyPseudonymProof(issuer, profile, first.Proof, first.Pseudonym,
-            "verifier A"u8, [Messages[1]], [1], "challenge one"u8, Header);
-        verified.Should().Equal(first.Pseudonym).And.NotBeSameAs(first.Pseudonym);
-        _provider.VerifyPseudonymProof(issuer, profile, first.Proof, first.Pseudonym, "verifier B"u8,
-            [Messages[1]], [1], "challenge one"u8, Header).Should().BeNull();
-        _provider.VerifyPseudonymProof(issuer, profile, first.Proof, otherContext.Pseudonym, "verifier A"u8,
-            [Messages[1]], [1], "challenge one"u8, Header).Should().BeNull();
+        other.Pseudonym.Should().NotEqual(first.Pseudonym);
+        byte[]? Verify(BbsPseudonymProfile profile, byte[] nym, ReadOnlySpan<byte> context) =>
+            _provider.VerifyPseudonymProof(issuer.PublicKey, profile, first.Proof, nym, context,
+                [Messages[1]], [1], "challenge"u8, Header);
+        Verify(credential.Profile, first.Pseudonym, "A"u8).Should().Equal(first.Pseudonym).And.NotBeSameAs(first.Pseudonym);
+        Verify(credential.Profile, first.Pseudonym, "B"u8).Should().BeNull();
+        Verify(credential.Profile, other.Pseudonym, "A"u8).Should().BeNull();
+        Verify(bound ? BbsPseudonymProfile.Pseudonym : BbsPseudonymProfile.HolderBindingPseudonym,
+            first.Pseudonym, "A"u8).Should().BeNull();
+    }
 
-        var otherProfile = profile == BbsPseudonymProfile.Pseudonym
-            ? BbsPseudonymProfile.HolderBindingPseudonym
-            : BbsPseudonymProfile.Pseudonym;
-        _provider.VerifyPseudonymProof(issuer, otherProfile, first.Proof, first.Pseudonym, "verifier A"u8,
-            [Messages[1]], [1], "challenge one"u8, Header).Should().BeNull();
-
-        var otherSignature = await store.SignBbsPseudonymAsync(request with
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReissuancePreservesPseudonymOnlyWithSameProverAndEntropy(bool bound)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var other = _provider.CreatePseudonymSecret();
+        using var holder = bound ? _provider.CreateHolderBindingSecret() : null;
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        byte[] Present(IBbsPseudonymSecret secret, byte[] contribution)
         {
-            CommitmentWithProof = otherCommitment.CommitmentWithProof,
-        });
-        using var otherCredential = _provider.VerifyAndFinalizePseudonym(issuer, otherSignature, otherCommitment,
-            entropy, Messages, Header);
-        otherCredential.Should().NotBeNull();
-        _provider.DerivePseudonymProof(otherCredential!, "verifier A"u8, [1]).Pseudonym
-            .Should().NotEqual(first.Pseudonym);
-
-        using var reissue = _provider.CreatePseudonymCommitment(prover, holder);
-        var reusedEntropy = await store.SignBbsPseudonymAsync(request with { CommitmentWithProof = reissue.CommitmentWithProof });
-        using var retainedPseudonym = _provider.VerifyAndFinalizePseudonym(issuer, reusedEntropy, reissue, entropy, Messages, Header);
-        _provider.DerivePseudonymProof(retainedPseudonym!, "verifier A"u8, [1]).Pseudonym
-            .Should().Equal(first.Pseudonym);
-        var freshEntropy = await store.SignBbsPseudonymAsync(request with
-        {
-            IssuerEntropy = nextEntropy,
-            CommitmentWithProof = reissue.CommitmentWithProof,
-        });
-        using var freshCredential = _provider.VerifyAndFinalizePseudonym(issuer, freshEntropy, reissue, nextEntropy, Messages, Header);
-        _provider.DerivePseudonymProof(freshCredential!, "verifier A"u8, [1]).Pseudonym
-            .Should().NotEqual(first.Pseudonym);
-
-        if (holder is not null)
-        {
-            holder.Dispose();
-            FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "verifier A"u8, [1]))
-                .Should().Throw<ObjectDisposedException>();
+            using var credential = Issue(issuer, secret, holder, contribution);
+            return _provider.DerivePseudonymProof(credential, "A"u8, [1]).Pseudonym;
         }
+        var first = Present(prover, entropy);
+        Present(prover, entropy).Should().Equal(first);
+        Present(other, entropy).Should().NotEqual(first);
+        Present(prover, _provider.CreatePseudonymIssuerEntropy()).Should().NotEqual(first);
+    }
+
+    [Fact]
+    public void DisposingHolderPreventsFurtherPresentations()
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var holder = _provider.CreateHolderBindingSecret();
+        using var credential = Issue(issuer, prover, holder, _provider.CreatePseudonymIssuerEntropy());
+        holder.Dispose();
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "A"u8, [1]))
+            .Should().Throw<ObjectDisposedException>();
     }
 
     [Fact]
@@ -184,5 +210,167 @@ public sealed class BbsPseudonymTests
         FluentActions.Invoking(() => _provider.VerifyPseudonymProof(publicKey, (BbsPseudonymProfile)99,
             presentation.Proof, presentation.Pseudonym, "verifier"u8, [], []))
             .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("profile");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void FixedWidthsAreCheckedBeforeReadingMessagesOrCallingNativeCode(int delta)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var signature = issuer.WithPrivateKey(key => _provider.SignPseudonym(key, commitment.Profile,
+            commitment.CommitmentWithProof, entropy, Messages, Header));
+        // A null element would throw if a width check let message encoding proceed.
+        byte[][] unread = [null!];
+        FluentActions.Invoking(() => issuer.WithPrivateKey(key => _provider.SignPseudonym(key,
+            commitment.Profile, commitment.CommitmentWithProof, new byte[32 + delta], unread)))
+            .Should().Throw<ArgumentException>().WithParameterName("issuerEntropy");
+        FluentActions.Invoking(() => _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature,
+            commitment, new byte[32 + delta], unread)).Should().Throw<ArgumentException>().WithParameterName("issuerEntropy");
+        _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, new byte[80 + delta], commitment, entropy, unread)
+            .Should().BeNull();
+        _provider.VerifyPseudonymProof(issuer.PublicKey, commitment.Profile, new byte[344],
+            new byte[48 + delta], "A"u8, unread, [0]).Should().BeNull();
+        FluentActions.Invoking(() => issuer.WithPrivateKey(key => _provider.SignPseudonym(key,
+            commitment.Profile, new byte[144 + delta], entropy, unread)))
+            .Should().Throw<ArgumentException>().WithParameterName("commitmentWithProof");
+    }
+
+    [Fact]
+    public void SigningDistinguishesInvalidEntropyAndCommitment()
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var bytes = commitment.CommitmentWithProof;
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        byte[] Sign(byte[] contribution) => issuer.WithPrivateKey(key =>
+            _provider.SignPseudonym(key, commitment.Profile, bytes, contribution, Messages));
+        FluentActions.Invoking(() => Sign(new byte[32])).Should().Throw<ArgumentException>().WithParameterName("issuerEntropy");
+        bytes[^1] ^= 1;
+        FluentActions.Invoking(() => Sign(entropy)).Should().Throw<ArgumentException>().WithParameterName("commitmentWithProof");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1048577)]
+    public void InvalidVerifierContextIsNamedAtBothBoundaries(int length)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var credential = Issue(issuer, prover, null, _provider.CreatePseudonymIssuerEntropy());
+        var context = new byte[length];
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, context, []))
+            .Should().Throw<ArgumentException>().WithParameterName("verifierContext");
+        FluentActions.Invoking(() => _provider.VerifyPseudonymProof(issuer.PublicKey, credential.Profile,
+            [], [], context, [], [])).Should().Throw<ArgumentException>().WithParameterName("verifierContext");
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(1048576, 1)]
+    [InlineData(1, 2)]
+    public void ProofLimitIncludesHiddenAndDisclosedIssuerMessages(int contextLength, int revealed)
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var credential = Issue(issuer, prover, null, _provider.CreatePseudonymIssuerEntropy());
+        var context = new byte[contextLength];
+        var indices = Enumerable.Range(0, revealed).ToArray();
+        var presentation = _provider.DerivePseudonymProof(credential, context, indices);
+        byte[]? Verify(int limit) => new DefaultBbsCryptoProvider { MaxProofMessageCount = limit }
+            .VerifyPseudonymProof(issuer.PublicKey, credential.Profile, presentation.Proof, presentation.Pseudonym,
+                context, Messages[..revealed], indices, header: Header);
+        Verify(2).Should().Equal(presentation.Pseudonym);
+        Verify(1).Should().BeNull();
+    }
+
+    [Fact]
+    public void PseudonymMessageLimitIdentifiesTheProfile()
+    {
+        using var issuer = CapableStoreTestSupport.KeyGenerator.Generate(KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var credential = Issue(issuer, prover, null, _provider.CreatePseudonymIssuerEntropy());
+        FluentActions.Invoking(() => _provider.SignPseudonym(new byte[32], credential.Profile,
+            new byte[144], new byte[32], new byte[4097][])).Should().Throw<ArgumentOutOfRangeException>()
+            .WithParameterName("messages").WithMessage("*pseudonym*");
+        FluentActions.Invoking(() => _provider.DerivePseudonymProof(credential, "A"u8, new int[4097]))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("revealedIndices").WithMessage("*pseudonym*");
+    }
+
+    [Theory]
+    [InlineData(143, 32)]
+    [InlineData(176, 32)]
+    [InlineData(144, 31)]
+    [InlineData(144, 33)]
+    public async Task StoreRejectsInvalidWidthsBeforeKeyLookup(int commitmentLength, int entropyLength)
+    {
+        using var store = CapableStoreTestSupport.NewBbsStore();
+        var request = new KeyBbsPseudonymSignRequest("missing", new KeyInstanceId("missing"),
+            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, [], Header, BbsPseudonymProfile.Pseudonym,
+            new byte[commitmentLength], new byte[entropyLength]);
+        await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(request))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+    }
+
+    [Fact]
+    public async Task StoreChargesEntropyAgainstTheAdvertisedBound()
+    {
+        using var store = CapableStoreTestSupport.NewBbsStore();
+        var (alias, instance) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
+        var algorithm = KeyStoreAlgorithms.BbsPseudonymBls12381Sha256;
+        var capability = (await store.GetCapabilitiesAsync()).Find(KeyType.Bls12381G2, KeyStoreOperation.BbsPseudonymSign, algorithm);
+        capability.Should().NotBeNull();
+        capability!.MaxInputBytes.Should().Be(1024 * 1024);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var remaining = capability.MaxInputBytes - Header.Length - commitment.CommitmentWithProof.Length - entropy.Length;
+        var request = new KeyBbsPseudonymSignRequest(alias, instance, algorithm, [new byte[remaining]], Header,
+            commitment.Profile, commitment.CommitmentWithProof, entropy);
+        (await store.SignBbsPseudonymAsync(request)).Should().HaveCount(80);
+        var excess = request with { Messages = [new byte[remaining + 1]] };
+        await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(excess))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreClearsOnlyItsOwnEntropySnapshot(bool alterCommitment)
+    {
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var original = entropy.ToArray();
+        byte[]? owned = null;
+        using var store = new CapableInMemoryKeyStore(CapableStoreTestSupport.KeyGenerator,
+            CapableStoreTestSupport.CryptoProvider, _provider)
+        {
+            IssuerEntropyCopied = copy =>
+            {
+                copy.Should().Equal(original).And.NotBeSameAs(entropy);
+                owned = copy;
+            },
+        };
+        var (alias, instance) = await store.SeedAsync("issuer", KeyType.Bls12381G2);
+        using var prover = _provider.CreatePseudonymSecret();
+        using var commitment = _provider.CreatePseudonymCommitment(prover);
+        var bytes = commitment.CommitmentWithProof;
+        if (alterCommitment)
+            bytes[^1] ^= 1;
+        var request = new KeyBbsPseudonymSignRequest(alias, instance, KeyStoreAlgorithms.BbsPseudonymBls12381Sha256,
+            [], Header, commitment.Profile, bytes, entropy);
+        if (alterCommitment)
+        {
+            var error = await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(request))
+                .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
+            error.Which.Message.Should().Contain("pseudonym");
+        }
+        else
+            (await store.SignBbsPseudonymAsync(request)).Should().HaveCount(80);
+        owned.Should().NotBeNull().And.Equal(new byte[32]);
+        entropy.Should().Equal(original);
     }
 }

@@ -133,6 +133,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
     /// </summary>
     internal Action<KeyPair>? OwnedCopyCreated { get; init; }
 
+    // Test hook for observing the lifetime of the store-owned issuance snapshot.
+    internal Action<byte[]>? IssuerEntropyCopied { get; init; }
+
     /// <summary>
     /// Test hook: replaces the producer
     /// <see cref="SignDigestAsync(KeySignDigestRequest, CancellationToken)"/> calls, which is
@@ -865,6 +868,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             var entropyCopy = issuerEntropy.ToArray();
             try
             {
+                if (keyOperation == KeyStoreOperation.BbsPseudonymSign)
+                    IssuerEntropyCopied?.Invoke(entropyCopy);
                 return Task.FromResult(SignBlindBbsCore(request, spec, messages, header, commitmentWithProof.ToArray(),
                     profile, entropyCopy, ct));
             }
@@ -951,6 +956,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             ThrowIfDisposedOrCancelled(ct);
             var entry = RequireEntry(request.Alias, request.InstanceId);
             RequireKeyMatchesAlgorithm(entry, spec);
+            var pseudonym = spec.Operation == KeyStoreOperation.BbsPseudonymSign;
             var signature = RouteToProvider(entry.KeyPair, spec.Operation,
                 privateKey =>
                 {
@@ -964,9 +970,9 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                         ? bbs.SignHolderBinding(privateKey, commitmentWithProof, messages, header)
                         : bbs.SignPseudonym(privateKey, profile, commitmentWithProof, issuerEntropy, messages, header);
                 },
-                nameof(request), "blind BBS signing", ct, nameof(commitmentWithProof),
+                nameof(request), pseudonym ? "BBS pseudonym signing" : "blind BBS signing", ct, nameof(commitmentWithProof),
                 alternateCallerInputParameterName: nameof(issuerEntropy));
-            return CheckedResult(signature, BbsSignatureLength, "blind BBS signature");
+            return CheckedResult(signature, BbsSignatureLength, pseudonym ? "BBS pseudonym signature" : "blind BBS signature");
         }
     }
 

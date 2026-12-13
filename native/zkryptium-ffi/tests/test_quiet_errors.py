@@ -1,4 +1,4 @@
-"""Check the twelve baseline and holder-binding BBS exports of a native library in a child with its own stderr."""
+"""Check all eighteen BBS exports of a native library in a child with its own stderr."""
 
 import argparse
 import ctypes as ct
@@ -135,6 +135,77 @@ def exercise_exports(library):
           *empty, other_header, len(other_header), *items, *items)
     check(0, blind_verify_proof, pk, holder_proof, len(holder_proof),
           *empty, *empty, *items, *items)
+
+    exercise_pseudonyms(export, check, sk, pk, holder, items)
+
+
+def exercise_pseudonyms(export, check, sk, pk, holder, items):
+    byte = ct.c_ubyte
+    ptr = ct.POINTER(byte)
+    size = ct.c_size_t
+    span = (ptr, size)
+    generate = export("bbs_nym_secret_gen", ptr)
+    commit = export("bbs_nym_commit", byte, ptr, ptr, ptr, size, ptr)
+    sign = export("bbs_nym_sign", byte, ptr, *span, ptr, *span, *span, ptr)
+    finalize = export("bbs_nym_finalize", byte, ptr, ptr, ptr, ptr, ptr, ptr, *span, *span, ptr)
+    prove = export("bbs_nym_proof_gen", byte, ptr, ptr, ptr, ptr, ptr,
+                   *span, *span, *span, *span, *span, *span, ct.POINTER(size), ptr)
+    verify = export("bbs_nym_proof_verify", byte, ptr, *span, ptr, *span, *span, *span, *span, *span)
+
+    def unchanged(*outputs):
+        if any(any(bytes(output)) for output in outputs):
+            raise AssertionError("a refused pseudonym operation modified an output")
+
+    empty = (None, 0)
+    zero = (byte * 32)()
+    entropy = (byte * 32)()
+    check(-1, generate, None)
+    check(0, generate, entropy)
+    # Fixed contributions 1 and r-1 sum to zero. Both satisfy the input rules.
+    prover = (byte * 32).from_buffer_copy((1).to_bytes(32, "big"))
+    minus_one = (byte * 32).from_buffer_copy(bytes.fromhex(
+        "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000"))
+    context = (byte * (1024 * 1024 + 1))(1)
+    for profile, secret in [(0, None), (1, holder)]:
+        # Allocate full buffers even when advertising a smaller capacity.
+        commitment = (byte * (144 + 32 * profile))()
+        blind = (byte * 32)()
+        check(-1, commit, profile, prover, secret, commitment, len(commitment) - 1, blind)
+        unchanged(commitment, blind)
+        check(0, commit, profile, prover, secret, commitment, len(commitment), blind)
+        sig = (byte * 80)()
+        tail = (*empty, *items, sig)
+        check(-1, sign, profile, sk, commitment, len(commitment) - 1, entropy, *tail)
+        # Same well-formed commitment, wrong profile.
+        check(-1, sign, 1 - profile, sk, commitment, len(commitment), entropy, *tail)
+        altered = type(commitment).from_buffer_copy(commitment)
+        altered[-1] ^= 1
+        check(-2, sign, profile, sk, altered, len(altered), entropy, *tail)
+        check(-3, sign, profile, zero, commitment, len(commitment), entropy, *tail)
+        check(-4, sign, profile, sk, commitment, len(commitment), zero, *tail)
+        unchanged(sig)
+        final = (byte * 32)()
+        receipt = (profile, pk, sig, prover, secret, blind)
+        check(0, sign, profile, sk, commitment, len(commitment), minus_one, *tail)
+        check(-1, finalize, *receipt, minus_one, *empty, *items, final)
+        unchanged(final)
+        check(0, sign, profile, sk, commitment, len(commitment), entropy, *tail)
+        check(0, finalize, *receipt, entropy, *empty, *items, final)
+
+        proof = (byte * (344 + 32 * profile))()
+        written = size()
+        nym = (byte * 48)()
+        common = (profile, pk, sig, final, secret, blind, context)
+        inputs = (*empty, *empty, *items, *items)
+        for length, capacity in [(0, len(proof)), (len(context), len(proof)), (1, len(proof) - 1)]:
+            check(-1, prove, *common, length, *inputs, proof, capacity, ct.byref(written), nym)
+            unchanged(proof, written, nym)
+        for length in [1, len(context) - 1]:
+            check(0, prove, *common, length, *inputs, proof, len(proof), ct.byref(written), nym)
+            if written.value != len(proof):
+                raise AssertionError(f"unexpected pseudonym proof length: {written.value}")
+            check(-1, verify, profile, pk, proof, written.value, nym, context, 0, *inputs)
+            check(0, verify, profile, pk, proof, written.value, nym, context, length, *inputs)
 
 
 def main():

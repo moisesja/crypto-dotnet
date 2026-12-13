@@ -153,3 +153,47 @@ public class BbsUnavailableTests
             .Should().Throw<ArgumentNullException>().WithParameterName("revealedIndices");
     }
 }
+
+/// <summary>Also run in isolation against the pinned holder-binding-only library.</summary>
+[Trait("Category", "BbsAbsent")]
+public sealed class BbsPseudonymUnavailableTests
+{
+    [Fact]
+    public void AllPseudonymOperationsPreserveTheLoadError()
+    {
+        var bbs = new DefaultBbsCryptoProvider();
+        bbs.IsPseudonymAvailable.Should().BeFalse();
+        // Supply correctly shaped local handles so validation reaches the capability probe.
+        var scalar = new byte[32];
+        var key = new byte[96];
+        var signature = new byte[80];
+        var profile = BbsPseudonymProfile.Pseudonym;
+        using var secret = new BbsPseudonymSecret(scalar);
+        using var commitment = new BbsPseudonymCommitment(secret, null, new byte[144], scalar);
+        using var credential = new BbsPseudonymCredential(profile, null, key, signature, [], new byte[4], 0, new byte[64]);
+        static void Unavailable(Action operation) =>
+            operation.Should().Throw<BbsUnavailableException>().Which.InnerException.Should().NotBeNull();
+
+        Unavailable(() => bbs.CreatePseudonymSecret());
+        Unavailable(() => bbs.CreatePseudonymCommitment(secret));
+        Unavailable(() => bbs.CreatePseudonymIssuerEntropy());
+        Unavailable(() => bbs.SignPseudonym(scalar, profile, commitment.CommitmentWithProof, scalar, []));
+        Unavailable(() => bbs.VerifyAndFinalizePseudonym(key, signature, commitment, scalar, []));
+        Unavailable(() => bbs.DerivePseudonymProof(credential, "A"u8, []));
+        Unavailable(() => bbs.VerifyPseudonymProof(key, profile, new byte[344], new byte[48], "A"u8, [], []));
+    }
+
+    [Fact]
+    public async Task StoreOmitsCapabilityAndReportsUnsupported()
+    {
+        using var store = NetCrypto.Tests.KeyStore.CapableStoreTestSupport.NewBbsStore();
+        var algorithm = KeyStoreAlgorithms.BbsPseudonymBls12381Sha256;
+        (await store.GetCapabilitiesAsync()).Find(KeyType.Bls12381G2, KeyStoreOperation.BbsPseudonymSign, algorithm)
+            .Should().BeNull();
+        var request = new KeyBbsPseudonymSignRequest("issuer", new KeyInstanceId("instance"), algorithm,
+            [], default, BbsPseudonymProfile.Pseudonym, new byte[144], new byte[32]);
+        var error = await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(request))
+            .Should().ThrowAsync<KeyStoreException>();
+        error.Which.Error.Should().Be(KeyStoreError.Unsupported);
+    }
+}

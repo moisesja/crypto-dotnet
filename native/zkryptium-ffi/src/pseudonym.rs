@@ -4,7 +4,7 @@ use super::{
     as_slice, ffi_call,
     holder_binding::{
         blind_factor, disclosures, indices, messages, HolderMessage, COMMITMENT_BYTES,
-        MAX_ISSUER_MESSAGES, PROOF_MIN_BYTES, PUBLIC_KEY_BYTES, SECRET_BYTES, SIGNATURE_BYTES,
+        PROOF_MIN_BYTES, PUBLIC_KEY_BYTES, SECRET_BYTES, SIGNATURE_BYTES,
     },
     read_signature_bytes,
 };
@@ -154,14 +154,14 @@ pub unsafe extern "C" fn bbs_nym_sign(
         let sk = match BBSplusSecretKey::from_bytes(sk) {
             Ok(key) if sk.iter().any(|byte| *byte != 0) => key,
             _ => {
-                invalid_input = -4;
+                invalid_input = -3;
                 return None;
             }
         };
         let entropy = match unsafe { nym_secret(signer_entropy) } {
             Some(value) => value,
             None => {
-                invalid_input = -3;
+                invalid_input = -4;
                 return None;
             }
         };
@@ -229,6 +229,8 @@ pub unsafe extern "C" fn bbs_nym_finalize(
         let blind = unsafe { blind_factor(prover_blind)? };
         let header = unsafe { as_slice(header, header_len)? };
         let issuer = unsafe { messages(issuer_messages, issuer_messages_len)? };
+        #[cfg(test)]
+        tests::FINALIZE_REACHED.set(true);
         let finalized = signature
             .verify_finalize_with_nym(
                 &pk,
@@ -354,9 +356,6 @@ pub unsafe extern "C" fn bbs_nym_proof_verify(
             return None;
         }
         let count = indices.len().checked_add(hidden / SECRET_BYTES)?;
-        if count > MAX_ISSUER_MESSAGES {
-            return None;
-        }
         let mut disclosures = disclosures(count, &indices)?;
         disclosures.extend_from_slice(&[Disclosure::Hide][..holder_messages]);
         let pk = BBSplusPublicKey::from_bytes(unsafe { as_slice(public_key, PUBLIC_KEY_BYTES)? })
@@ -370,6 +369,8 @@ pub unsafe extern "C" fn bbs_nym_proof_verify(
         if revealed.len() != indices.len() {
             return None;
         }
+        #[cfg(test)]
+        tests::VERIFY_REACHED.set(true);
         verify(
             &pk,
             proof,

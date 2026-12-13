@@ -76,6 +76,24 @@ jobs:
           cp "$scratch/native/zkryptium-ffi/target/release/libzkryptium_ffi.so" "$scratch/sample/"
           dotnet "$scratch/sample/NetCrypto.Samples.Bbs.dll" --expect-baseline-only
 
+      - name: Test holder binding without pseudonym exports
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          blind=61b5e8f797ab3d71e1b5e707cae344317b72a62a
+          scratch=$(mktemp -d "$RUNNER_TEMP/bbs-blind.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$blind"
+          git archive "$blind" native/zkryptium-ffi | tar -x -C "$scratch"
+          (cd "$scratch/native/zkryptium-ffi" && cargo build --release --locked)
+          cp -R samples/NetCrypto.Samples.Bbs/bin/Release/net10.0 "$scratch/sample"
+          cp -R tests/NetCrypto.Tests/bin/Release/net10.0 "$scratch/tests"
+          for destination in sample tests; do
+            cp "$scratch/native/zkryptium-ffi/target/release/libzkryptium_ffi.so" "$scratch/$destination/"
+          done
+          dotnet "$scratch/sample/NetCrypto.Samples.Bbs.dll" --expect-blind-only
+          dotnet test "$scratch/tests/NetCrypto.Tests.dll" --filter "FullyQualifiedName~BbsPseudonymUnavailableTests"
+
       # FR-17 coverage check: every public type/member name must appear in samples/.
       - name: API coverage check
         shell: bash

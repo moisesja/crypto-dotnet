@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   issuer signing by key-store reference, and selective disclosure of issuer messages.
   The built-in store checks issuer key identity before signing. (#35)
 - BBS Per Verifier Linkability draft-05 pseudonyms, with optional anonymous holder binding,
-  opaque holder state, and issuer signing by key-store reference. (#36)
+  opaque holder state, and issuer signing by key-store reference. Issuance reports invalid
+  issuer keys and entropy separately. Older native libraries retain their supported BBS
+  operations when pseudonym exports are absent. (#36)
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key

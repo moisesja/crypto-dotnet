@@ -1,5 +1,11 @@
 use super::*;
 use serde_json::Value;
+use std::cell::Cell;
+
+thread_local! {
+    pub(super) static FINALIZE_REACHED: Cell<bool> = const { Cell::new(false) };
+    pub(super) static VERIFY_REACHED: Cell<bool> = const { Cell::new(false) };
+}
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
@@ -136,8 +142,12 @@ fn profile_abi_reproduces_published_signature_finalized_secret_and_pseudonym() {
         };
         let mut zero_scalar = signature;
         zero_scalar[SIGNATURE_BYTES - SECRET_BYTES..].fill(0);
+        // The equation also fails for this input. Observe admission separately.
+        FINALIZE_REACHED.set(false);
         assert_eq!(finalize(&zero_scalar, &mut finalized), -1);
+        assert!(!FINALIZE_REACHED.get(), "zero scalar reached verification");
         assert_eq!(finalize(&signature, &mut finalized), 0);
+        assert!(FINALIZE_REACHED.get());
         assert_eq!(finalized.as_slice(), octets(&input["nym_secrets"][0]));
 
         let derive =
@@ -197,4 +207,203 @@ fn profile_abi_reproduces_published_signature_finalized_secret_and_pseudonym() {
             0
         );
     }
+}
+
+#[test]
+fn shared_disclosure_limit_applies_before_building_the_profile() {
+    use crate::holder_binding::MAX_ISSUER_MESSAGES;
+    assert!(disclosures(MAX_ISSUER_MESSAGES, &[]).is_some());
+    assert!(disclosures(MAX_ISSUER_MESSAGES + 1, &[]).is_none());
+}
+
+#[test]
+fn holder_binding_profile_interoperates_with_draft05_primitive() {
+    // No published fixture has exactly one hidden holder message. Issue independently
+    // with each implementation using the same contributions but fresh blinds.
+    let input = &fixture()["profileIssuance"];
+    let sk_bytes = octets(&input["signerKeyPair"]["secretKey"]);
+    let sk = BBSplusSecretKey::from_bytes(&sk_bytes).unwrap();
+    let pk = sk.public_key();
+    let pk_bytes = pk.to_bytes();
+    let prover = octets(&input["proverNyms"][0]);
+    let entropy = octets(&input["signer_nym_entropy"]);
+    let scalar = |bytes: &[u8]| PseudonymSecret::from_bytes(bytes.try_into().unwrap()).unwrap();
+    let holder = [42u8; SECRET_BYTES];
+    let hidden = [Message::hash(holder)];
+    let issuer = [Message::hash(b"a"), Message::hash(b"b")];
+    let header = b"issuer";
+    let ph = b"challenge";
+    let context = b"verifier";
+    let disclosed = [Disclosure::Hide, Disclosure::Disclose, Disclosure::Hide];
+    let (commitment, blind) =
+        Commitment::<BbsBls12381Sha256>::commit_with_nym(Some(&hidden), vec![scalar(&prover)])
+            .unwrap();
+    let signature = NymSignature::blind_sign_with_nym(
+        &sk,
+        &pk,
+        Some(&commitment.to_bytes()),
+        1,
+        Some(header),
+        &scalar(&entropy),
+        Some(&issuer),
+    )
+    .unwrap();
+    let secrets = signature
+        .verify_finalize_with_nym(
+            &pk,
+            vec![scalar(&prover)],
+            VerifyFinalizeWithNymInput {
+                header: Some(header),
+                messages: &issuer,
+                blind_messages: &hidden,
+                signer_nym_entropy: Some(&scalar(&entropy)),
+                secret_prover_blind: Some(&blind),
+            },
+        )
+        .unwrap();
+    let (proof, pseudonym, _) = NymProof::proof_gen_with_nym(
+        &pk,
+        &signature.to_bytes(),
+        &secrets,
+        context,
+        BlindProofGenInput {
+            header: Some(header),
+            ph: Some(ph),
+            issuer_messages: &issuer,
+            blind_messages: &hidden,
+            issuer_message_disclosures: &disclosed[..2],
+            blind_message_disclosures: &disclosed[2..],
+            secret_prover_blind: Some(&blind),
+        },
+    )
+    .unwrap();
+    let proof = proof.to_bytes();
+    let pseudonym = pseudonym.to_bytes();
+    let messages = b"\x02\0\0\0\x01\0\0\0a\x01\0\0\0b";
+    let indices = b"\x01\0\0\0\x01\0\0\0";
+    let revealed = b"\x01\0\0\0\x01\0\0\0b";
+    let mut output = [0; PROOF_MIN_BYTES + 2 * SECRET_BYTES];
+    let mut nym = [0; PSEUDONYM_BYTES];
+    unsafe {
+        let check = |messages: &[u8]| {
+            bbs_nym_proof_verify(
+                1,
+                pk_bytes.as_ptr(),
+                proof.as_ptr(),
+                proof.len(),
+                pseudonym.as_ptr(),
+                context.as_ptr(),
+                context.len(),
+                header.as_ptr(),
+                header.len(),
+                ph.as_ptr(),
+                ph.len(),
+                messages.as_ptr(),
+                messages.len(),
+                indices.as_ptr(),
+                indices.len(),
+            )
+        };
+        VERIFY_REACHED.set(false);
+        assert_eq!(check(&[0; 4]), -1);
+        assert!(
+            !VERIFY_REACHED.get(),
+            "mismatched disclosure count reached verification"
+        );
+        assert_eq!(check(revealed), 0);
+        assert!(VERIFY_REACHED.get());
+
+        let mut commitment = [0; COMMITMENT_BYTES + SECRET_BYTES];
+        let mut blind = [0; SECRET_BYTES];
+        assert_eq!(
+            bbs_nym_commit(
+                1,
+                prover.as_ptr(),
+                holder.as_ptr(),
+                commitment.as_mut_ptr(),
+                commitment.len(),
+                blind.as_mut_ptr()
+            ),
+            0
+        );
+        let mut signature = [0; SIGNATURE_BYTES];
+        assert_eq!(
+            bbs_nym_sign(
+                1,
+                sk_bytes.as_ptr(),
+                commitment.as_ptr(),
+                commitment.len(),
+                entropy.as_ptr(),
+                header.as_ptr(),
+                header.len(),
+                messages.as_ptr(),
+                messages.len(),
+                signature.as_mut_ptr()
+            ),
+            0
+        );
+        let mut finalized = [0; SECRET_BYTES];
+        assert_eq!(
+            bbs_nym_finalize(
+                1,
+                pk_bytes.as_ptr(),
+                signature.as_ptr(),
+                prover.as_ptr(),
+                holder.as_ptr(),
+                blind.as_ptr(),
+                entropy.as_ptr(),
+                header.as_ptr(),
+                header.len(),
+                messages.as_ptr(),
+                messages.len(),
+                finalized.as_mut_ptr()
+            ),
+            0
+        );
+        assert_eq!(finalized, secrets[0].to_bytes());
+        let mut written = 0;
+        assert_eq!(
+            bbs_nym_proof_gen(
+                1,
+                pk_bytes.as_ptr(),
+                signature.as_ptr(),
+                finalized.as_ptr(),
+                holder.as_ptr(),
+                blind.as_ptr(),
+                context.as_ptr(),
+                context.len(),
+                header.as_ptr(),
+                header.len(),
+                ph.as_ptr(),
+                ph.len(),
+                messages.as_ptr(),
+                messages.len(),
+                indices.as_ptr(),
+                indices.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                &mut written,
+                nym.as_mut_ptr()
+            ),
+            0
+        );
+        assert_eq!(written, output.len());
+    }
+    assert_eq!(nym.as_slice(), pseudonym);
+    NymProof::from_bytes(&output, 0)
+        .unwrap()
+        .proof_verify_with_nym(
+            &pk,
+            &BBSplusPseudonym::from_bytes(&nym).unwrap(),
+            context,
+            1,
+            BlindProofVerifyInput {
+                header: Some(header),
+                ph: Some(ph),
+                issuer_known_messages_no: issuer.len(),
+                disclosed_messages: &issuer[1..],
+                message_disclosures: &disclosed,
+            },
+        )
+        .unwrap();
 }

@@ -81,7 +81,7 @@ public sealed partial class DefaultBbsCryptoProvider
         RawKeyGuard.RequireLength(issuerEntropy, PseudonymEntropyLength, nameof(issuerEntropy), "Issuer entropy");
         EnsurePseudonymAvailable();
 
-        var encoded = EncodeHolderMessages(messages, ReadHolderMessageCount(messages, nameof(messages)), nameof(messages));
+        var encoded = EncodeHolderMessages(messages, ReadProfileMessageCount(messages, nameof(messages), "pseudonym"), nameof(messages));
         var signature = new byte[SignatureSize];
         var result = ZkryptiumNative.bbs_nym_sign((byte)profile, privateKey, commitmentWithProof,
             (nuint)commitmentWithProof.Length, issuerEntropy, header, (nuint)header.Length,
@@ -90,8 +90,8 @@ public sealed partial class DefaultBbsCryptoProvider
         {
             0 => signature,
             -2 => throw new ArgumentException("The pseudonym commitment or its proof is invalid.", nameof(commitmentWithProof)),
-            -3 => throw new ArgumentException("Issuer entropy must be a canonical nonzero scalar.", nameof(issuerEntropy)),
-            -4 => throw new ArgumentException("The issuer private key must be a canonical nonzero scalar.", nameof(privateKey)),
+            -4 => throw new ArgumentException("Issuer entropy must be a canonical nonzero scalar.", nameof(issuerEntropy)),
+            -3 => throw new ArgumentException("The issuer private key must be a canonical nonzero scalar.", nameof(privateKey)),
             _ => throw new CryptographicException("BBS pseudonym signing failed."),
         };
     }
@@ -114,7 +114,7 @@ public sealed partial class DefaultBbsCryptoProvider
         var publicKeyCopy = publicKey.ToArray();
         var signatureCopy = signature.ToArray();
         var headerCopy = header.ToArray();
-        var count = ReadHolderMessageCount(messages, nameof(messages));
+        var count = ReadProfileMessageCount(messages, nameof(messages), "pseudonym");
         var encoded = EncodeHolderMessages(messages, count, nameof(messages));
         Span<byte> material = stackalloc byte[5 * SecretKeySize];
         try
@@ -153,7 +153,7 @@ public sealed partial class DefaultBbsCryptoProvider
         RequireVerifierContext(verifierContext);
         EnsurePseudonymAvailable();
 
-        var indexCount = ReadHolderMessageCount(revealedIndices, nameof(revealedIndices));
+        var indexCount = ReadProfileMessageCount(revealedIndices, nameof(revealedIndices), "pseudonym");
         var indices = ReadDerivationIndices(revealedIndices, indexCount, verified.MessageCount, nameof(revealedIndices));
         var encodedIndices = ZkryptiumNative.EncodeIndices(indices);
         var pseudonym = new byte[PseudonymSize];
