@@ -434,13 +434,21 @@ stays hidden in every presentation. The profile supports disclosing issuer messa
 each operation to 4096 issuer messages. The verifier also applies a lower configured
 `MaxProofMessageCount`. [Blind BBS draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-blind-signatures-05.html)
 
-Use the configured `IBbsCryptoProvider` if it implements `IBbsHolderBindingProvider` and
-`IsHolderBindingAvailable` is true. The built-in holder and per-issuance commitment handles
-keep the long-lived holder secret and each blinding factor in process. Keep both handles live
-for verification and presentation, and dispose them when finished. The issuer receives the
-public commitment and can blind-sign it using `ICapableKeyStore.SignBbsBlindAsync` and the
-`bbs-blind-bls12381-sha256-draft05` algorithm. Verify the blind signature on receipt before
-storing or deriving a proof. The BBS sample shows the exchange with issuer signing by key reference.
+`AddNetCrypto()` exposes the default BBS provider and compatible providers registered
+as instances through `IBbsHolderBindingProvider`. Register the holder service explicitly
+when supplying a custom BBS provider by type or factory. Resolve the optional service with
+`GetService<IBbsHolderBindingProvider>()` and check `IsHolderBindingAvailable` before use.
+
+The built-in holder secret and each issuance's blinding factor live only in the current process.
+Keep both handles live for verification and presentation, and dispose them when finished.
+After the process exits, a credential issued with those handles cannot be presented through
+the built-in provider. [Durable holder state](https://github.com/moisesja/crypto-dotnet/issues/141)
+
+The issuer receives the public commitment and can blind-sign it using
+`ICapableKeyStore.SignBbsBlindAsync` and the `bbs-blind-bls12381-sha256-draft05` algorithm.
+The reference store confirms the stored private key matches the advertised issuer key before
+signing. Verify the blind signature on receipt before storing or deriving a proof. The BBS
+sample shows the exchange with issuer signing by key reference.
 
 Draft-05 proofs have different framing and challenge computation from the published draft-02
 HolderBinding presentation in the September 2026 W3C bbs-2023 candidate draft. The published

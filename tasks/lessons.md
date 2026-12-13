@@ -1083,3 +1083,18 @@ revisions. Verify the workflow wiring separately from the guard, and attach the
 runner evidence used to claim each control works.
 See [FR-21](../netcrypto-prd.md#fr-21--releaseyml-on-tag-v) and
 [the PR review](https://github.com/moisesja/crypto-dotnet/pull/135#pullrequestreview-6314254489).
+
+
+## L55 — Follow shared decode and identity rules into new operations
+
+During the PR #136 review, the baseline BBS exports rejected a zero signature scalar
+while new holder-binding exports read the same encoding without the shared reader.
+The blind-signing store route also inferred that it needed private holder state
+to check issuer identity, even though the issuer can derive its own public key
+from the stored signing key.
+
+Trace shared format rules through every consumer of that format, including new
+exports. When reviewing a delegated signer, distinguish issuer key identity from
+holder-side signature verification and identify where the store can validate each
+trust boundary. See [the PR #136 review](https://github.com/moisesja/crypto-dotnet/pull/136#pullrequestreview-6316703824),
+the [FR-5 rules and NFR-6](../netcrypto-prd.md), and [[L54]].

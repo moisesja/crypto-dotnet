@@ -273,6 +273,20 @@ public class CapabilityHonestyTests
     }
 
     [Fact]
+    public async Task BlindSigningWithoutBbsIsUnadvertisedAndUnsupported()
+    {
+        using var store = CapableStoreTestSupport.NewStore();
+        var algorithm = KeyStoreAlgorithms.BbsBlindBls12381Sha256;
+        (await store.GetCapabilitiesAsync()).Find(KeyType.Bls12381G2, KeyStoreOperation.BbsBlindSign, algorithm)
+            .Should().BeNull();
+
+        var request = new KeyBbsBlindSignRequest("issuer", new KeyInstanceId("instance"), algorithm,
+            [], ReadOnlyMemory<byte>.Empty, new byte[144]);
+        var act = () => store.SignBbsBlindAsync(request);
+        (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unsupported);
+    }
+
+    [Fact]
     public async Task GenerateAndImport_AreAdvertisedForEveryKeyTypeWithoutAnAlgorithm()
     {
         using var store = CapableStoreTestSupport.NewStore();
@@ -289,7 +303,7 @@ public class CapabilityHonestyTests
             .Should().OnlyContain(c => c.Algorithm == null);
 
         capabilities.Capabilities
-            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign)
+            .Where(c => c.Operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement or KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign)
             .Should().OnlyContain(c => c.Algorithm != null);
     }
 }

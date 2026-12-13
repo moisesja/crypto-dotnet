@@ -16,7 +16,7 @@ namespace NetCrypto;
 public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
 {
     private const int SecretKeySize = 32;
-    private const int PublicKeySize = 96;
+    internal const int PublicKeySize = 96;
     private const int SignatureSize = 80;
 
     // BLS12-381-SHA-256 proof size (IETF draft-10):

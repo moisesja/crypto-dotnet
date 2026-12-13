@@ -279,15 +279,17 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
      verification equation. `Verify` returns `false` and `DeriveProof` fails with the existing
      `CryptographicException` for an undecodable signature. The check compares the scalar
      bytes with zero, so it depends on zkryptium refusing a scalar field of `r` or more. A
-     test pins that refusal for `r`. These two exports are the only ones that read a
-     signature. Any export added later that reads one must use the same reader,
-     `read_signature_bytes`. The zero secret key is issue #47.
+     test pins that refusal for `r`. All four exports that read a signature, including
+     holder-binding signature verification and proof derivation, use `read_signature_bytes`.
+     The zero secret key is issue #47.
    - **Proof-scalar parser observation** (issue #41). zkryptium 0.9.0 still decodes zero proof
      scalars excluded by draft-10 §4.2.4.5 step 14. The audit zeroed each scalar position in
      an otherwise valid proof and `VerifyProof` returned `false` each time. The proof parser
      is unchanged by #52. [Issue #41 audit](tasks/todo20261128-issue41-bbs-proof-trailing-bytes.md)
-   - With ABI-valid buffers, the six baseline BBS exports report input-validation
-     errors through `-1` without writing to stderr (#42). The wrapper checks
+   - With ABI-valid buffers, all twelve BBS exports report input-validation errors
+     without writing to stderr (#42). The general return code is `-1`. Holder-binding
+     signing returns `-2` for an invalid commitment or its proof and `-3` for an invalid
+     issuer secret scalar. The wrapper checks
      that the input buffer can hold the declared item prefixes before reserving
      storage. The crate requires the unwind panic strategy and retains its own
      panic diagnostics so unexpected internal faults can be investigated. The
@@ -345,10 +347,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       issuer-proof header and a verifier presentation header are distinct inputs. The header and
       an empty issuer-message list are supported independently.
     - An opaque holder handle stores a generated 32-byte secret. Each issuance has a separate
-      disposable opaque handle for its blinding factor. These handles are in memory and expose only
-      the public commitment; callers needing persistent custody or an external secure backend can
-      implement the provider and handle interfaces together. The built-in implementation wipes its
-      own pinned and temporary secret buffers. The Rust backend manages copies in its operations.
+      disposable opaque handle for its blinding factor. The built-in handles expose only the
+      public commitment and live for a single process. The built-in provider requires both handles
+      to present a credential, so a process restart makes previously issued credentials unusable
+      with it. The built-in implementation wipes its pinned and temporary secret buffers. The Rust
+      backend manages copies in its operations. [Durable holder state](https://github.com/moisesja/crypto-dotnet/issues/141)
     - The profile caps issuer messages at 4096, including verification before native generator
       work. The built-in verifier also accepts a lower `MaxProofMessageCount`. It infers the
       issuer count from the disclosed indexes and framed proof length, with both the holder
@@ -358,8 +361,9 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
     - `ICapableKeyStore.SignBbsBlindAsync` uses a stored BLS12-381 G2 key reference under the
       `bbs-blind-bls12381-sha256-draft05` algorithm. The reference store counts issuer messages,
       the header and the commitment against its advertised input limit. It advertises blind signing
-      with its trusted built-in producer because the holder's private state is required to verify
-      the blind signature. The holder performs that verification on receipt.
+      with its built-in producer. The store derives the public key from the stored private key
+      before signing and returns `KeyStoreError.Unavailable` if it cannot confirm the advertised
+      identity (NFR-6.2). The holder uses its private state to verify the signature on receipt.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -1368,10 +1372,16 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 
 ### FR-9 — Dependency-injection registration
 
-New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` and (issue #32) `IRandomSource → DefaultRandomSource` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5). `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
+New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` and (issue #32) `IRandomSource → DefaultRandomSource` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5). The optional
+`IBbsHolderBindingProvider` service resolves to the default BBS singleton or a compatible
+instance registered as the BBS service. Custom types and factories can register the
+holder-binding service separately. `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
 
 **Acceptance criteria:**
-- [ ] `AddNetCrypto()` then resolve: all four interfaces yield the defaults.
+- [ ] `AddNetCrypto()` then resolve: the provider interfaces yield their defaults.
+  Both BBS interfaces resolve to the same default singleton. A compatible preconfigured
+  instance resolves through both interfaces and remains caller-owned. A plain custom BBS
+  provider leaves the optional holder-binding service absent.
 - [ ] For each provider interface, register a consumer instance before `AddNetCrypto()`. Resolving that interface returns the consumer instance, and the consumer instance is the sole registration for that interface. Overriding a provider preserves the other defaults.
 - [ ] No key store is registered: neither `ICapableKeyStore` nor `CapableInMemoryKeyStore`
   resolves. Where private keys live is the application's decision, and the reference store is for
@@ -1992,10 +2002,10 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   candidate count or a changed loop over the candidates fails them. They do not show how many of
   the sixteen candidates `Generate` fills with random bytes: that rests on its single whole-buffer
   call to the source.
-- [ ] `AddNetCrypto()` on an **empty** collection adds exactly four registrations, each a
-  singleton registered by implementation type (no factory, no instance). What a non-empty
-  collection gets is covered only for `ICryptoProvider` and `IRandomSource` (the "registered
-  first wins" tests above).
+- [ ] `AddNetCrypto()` on an empty collection registers each provider singleton once.
+  The two BBS interface registrations alias the default BBS singleton. The key
+  generator and random source are registered by implementation type. See FR-9
+  for the consumer registration acceptance criteria.
 - [ ] No file under `samples/` references `RandomNumberGenerator` (a review-time `grep`; no test).
 - [ ] **No swappable code on the key-generation path** (IL, following every call the
   generator's `Generate*` methods make inside the assembly): none of the code reached invokes a

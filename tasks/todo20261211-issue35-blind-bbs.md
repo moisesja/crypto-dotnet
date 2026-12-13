@@ -31,6 +31,9 @@ The owner selected draft -05 on 2026-12-11 and approved revising downstream acce
 
 ## Verification
 
+The following results describe the original implementation before the rebase. See the
+[PR #136 review follow-up](todo20261212-pr136-review-fixes.md) for current evidence.
+
 - `cargo test --release --locked --offline` passed seven tests. Draft-05 §§10.1.4.4 and 10.1.5.4 pin the general primitive's exact issuer output and proof verification. The native one-holder signing entry point also reproduced the W3C published issuance signature from its exact commitment and messages.
 - The warnings-as-errors Release solution build passed. Native-enabled tests passed 2,836 core and 49 external-store cases. Thirteen no-native cases passed in an isolated test directory. The BBS sample and the complete API coverage check passed. Local NuGet audit metadata was unavailable. The invocation used `-p:NuGetAudit=false` and the repo's audit workflow is unchanged.
 - The BBS sample also ran with a baseline-only native binary. Ordinary signing and proof checks passed, and the holder capability reported unavailable. The built-in managed RNG wiring tests passed after delegating the new holder secret draw to the Rust backend's CSPRNG.
@@ -44,4 +47,4 @@ The owner selected draft -05 on 2026-12-11 and approved revising downstream acce
 | Holder signature verification | Wrong public key length names the parameter. Wrong signature length returns false. | Incorrect commitment state, holder secret or issuer inputs produce false. |
 | Holder proof derivation | Wrong key or signature length and out-of-range or descending indices name the parameter. | The Rust decoder checks encoded shape before use. The checked output length matches framing and disclosure count. |
 | Holder proof verification | Null lists and wrong key length name the parameter. Mismatched counts and over-limit framing return false. | Truncated proof, incorrect challenge, wrong message, or out-of-range disclosure returns false. |
-| Issuer store route | The algorithm and reference follow the existing capability and instance gates. | Invalid commitment is a request fault. The reference store uses only the built-in trusted producer for blind issuance. |
+| Issuer store route | The algorithm and reference follow the existing capability and instance gates. | Invalid commitment is a request fault. A mismatch with the advertised public key prevents signing. |
