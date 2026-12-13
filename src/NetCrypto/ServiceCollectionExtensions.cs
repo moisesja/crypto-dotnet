@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// All registrations use <c>TryAddSingleton</c>, which is the Posture-1 swap seam:
+    /// Default provider registrations use <c>TryAddSingleton</c>, which is the Posture-1 swap seam:
     /// a consumer registration for any of these interfaces made <b>before</b> calling
     /// <see cref="AddNetCrypto"/> wins, replacing the default implementation without
     /// any change to NetCrypto itself (e.g. a FIPS-validated or HSM-backed
@@ -27,11 +27,13 @@ public static class ServiceCollectionExtensions
     /// handle-aware <see cref="ICapableKeyStore"/>.
     /// </para>
     /// <para>
-    /// <see cref="IBbsHolderBindingProvider"/> resolves to the default BBS singleton or to a
-    /// preconfigured <see cref="IBbsCryptoProvider"/> instance that implements holder binding.
-    /// When supplying a BBS implementation by type or factory, register the holder-binding
-    /// service explicitly if it is supported. Resolve it with <c>GetService</c> when support
-    /// is optional, then check native availability.
+    /// <see cref="IBbsHolderBindingProvider"/> uses the <see cref="IBbsCryptoProvider"/>
+    /// resolved in the current scope, including registrations added after <see cref="AddNetCrypto"/>.
+    /// Check <see cref="IBbsHolderBindingProvider.IsHolderBindingAvailable"/> before using
+    /// holder binding. If the configured provider offers only plain BBS, the inherited BBS
+    /// operations remain available according to that provider's capabilities and the holder
+    /// operations throw <see cref="BbsUnavailableException"/>. An explicit holder-binding
+    /// registration takes precedence.
     /// </para>
     /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
@@ -58,19 +60,15 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton<ICryptoProvider, DefaultCryptoProvider>();
-        var registeredBbs = services.LastOrDefault(descriptor =>
-            descriptor.ServiceType == typeof(IBbsCryptoProvider) && !descriptor.IsKeyedService);
-        if (registeredBbs is null)
+        services.TryAddSingleton<IBbsCryptoProvider, DefaultBbsCryptoProvider>();
+        services.TryAddTransient<IBbsHolderBindingProvider>(static provider =>
         {
-            services.TryAddSingleton<DefaultBbsCryptoProvider>();
-            services.TryAddSingleton<IBbsCryptoProvider>(provider => provider.GetRequiredService<DefaultBbsCryptoProvider>());
-            services.TryAddSingleton<IBbsHolderBindingProvider>(provider => provider.GetRequiredService<DefaultBbsCryptoProvider>());
-        }
-        else if (registeredBbs.ImplementationInstance is IBbsHolderBindingProvider holderBinding)
-        {
-            // Register the supplied instance directly so the container does not take ownership.
-            services.TryAddSingleton(holderBinding);
-        }
+            var bbs = provider.GetRequiredService<IBbsCryptoProvider>();
+            // Returning a disposable provider from a second factory would make DI own it twice.
+            return bbs is IBbsHolderBindingProvider holder && bbs is not (IDisposable or IAsyncDisposable)
+                ? holder
+                : new BbsHolderBindingService(bbs);
+        });
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 

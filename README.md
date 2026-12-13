@@ -434,10 +434,12 @@ stays hidden in every presentation. The profile supports disclosing issuer messa
 each operation to 4096 issuer messages. The verifier also applies a lower configured
 `MaxProofMessageCount`. [Blind BBS draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-blind-signatures-05.html)
 
-`AddNetCrypto()` exposes the default BBS provider and compatible providers registered
-as instances through `IBbsHolderBindingProvider`. Register the holder service explicitly
-when supplying a custom BBS provider by type or factory. Resolve the optional service with
-`GetService<IBbsHolderBindingProvider>()` and check `IsHolderBindingAvailable` before use.
+By default, `AddNetCrypto()` resolves `IBbsHolderBindingProvider` through the configured
+`IBbsCryptoProvider` in the current scope. This includes a custom BBS registration made
+before or after `AddNetCrypto()`, so both interfaces use the configured proof limit.
+Check `IsHolderBindingAvailable` before using holder operations. A provider that offers
+only plain BBS reports holder binding as unavailable. Applications can register a separate
+holder-binding provider explicitly.
 
 The built-in holder secret and each issuance's blinding factor live only in the current process.
 Keep both handles live for verification and presentation, and dispose them when finished.

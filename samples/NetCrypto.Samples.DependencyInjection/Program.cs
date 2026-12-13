@@ -96,10 +96,8 @@ Console.WriteLine();
 // -------------------------------------------------------
 Console.WriteLine("=== 3. Posture-1 swap seam — overriding the default ===");
 
-// AddNetCrypto registers everything with TryAddSingleton: it only
-// fills in interfaces that are NOT already registered. So if you
-// register your own ICryptoProvider BEFORE calling AddNetCrypto,
-// the default silently steps aside — no NetCrypto change required.
+// AddNetCrypto uses TryAddSingleton for the default providers.
+// Registering ICryptoProvider before AddNetCrypto preserves that provider.
 //
 // Why would you? Typical reasons:
 //   - a FIPS-validated provider for regulated deployments,
@@ -107,8 +105,14 @@ Console.WriteLine("=== 3. Posture-1 swap seam — overriding the default ===");
 //   - a decorator adding audit logging or metrics (shown here).
 var custom = new ServiceCollection();
 custom.AddSingleton<ICryptoProvider>(new AuditingCryptoProvider(new DefaultCryptoProvider()));
-custom.AddNetCrypto(); // TryAdd sees ICryptoProvider taken; skips it
+custom.AddNetCrypto(); // TryAdd preserves the consumer's ICryptoProvider.
+
+// The holder-binding service follows the final BBS provider registration.
+var boundedBbs = new DefaultBbsCryptoProvider { MaxProofMessageCount = 64 };
+custom.AddSingleton<IBbsCryptoProvider>(boundedBbs);
 using var customProvider = custom.BuildServiceProvider();
+Check(ReferenceEquals(customProvider.GetRequiredService<IBbsHolderBindingProvider>(), boundedBbs),
+    "holder binding uses the configured BBS provider and its proof limit");
 
 var swapped = customProvider.GetRequiredService<ICryptoProvider>();
 Console.WriteLine($"  ICryptoProvider    -> {swapped.GetType().Name} (your registration won)");

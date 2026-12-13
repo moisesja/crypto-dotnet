@@ -1372,16 +1372,18 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 
 ### FR-9 — Dependency-injection registration
 
-New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` and (issue #32) `IRandomSource → DefaultRandomSource` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5). The optional
-`IBbsHolderBindingProvider` service resolves to the default BBS singleton or a compatible
-instance registered as the BBS service. Custom types and factories can register the
-holder-binding service separately. `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
+New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public static class ServiceCollectionExtensions { public static IServiceCollection AddNetCrypto(this IServiceCollection services); }` registering `ICryptoProvider → DefaultCryptoProvider`, `IBbsCryptoProvider → DefaultBbsCryptoProvider`, `IKeyGenerator → DefaultKeyGenerator` and (issue #32) `IRandomSource → DefaultRandomSource` as singletons, all via `TryAdd` so consumer registrations win (this is the Posture-1 swap seam — concept §5). The
+`IBbsHolderBindingProvider` service uses the final `IBbsCryptoProvider` resolved in the
+current scope unless the application registers a holder-binding service explicitly.
+Holder binding reports unavailable when the configured provider offers only plain BBS. `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
 
 **Acceptance criteria:**
 - [ ] `AddNetCrypto()` then resolve: the provider interfaces yield their defaults.
-  Both BBS interfaces resolve to the same default singleton. A compatible preconfigured
-  instance resolves through both interfaces and remains caller-owned. A plain custom BBS
-  provider leaves the optional holder-binding service absent.
+  Both BBS interfaces use the configured BBS provider, including a registration added
+  after `AddNetCrypto()` or a replacement. Its proof limit applies through both interfaces.
+  The holder-binding service preserves the BBS provider's lifetime and disposal ownership.
+  A plain BBS provider remains usable through the inherited methods and reports holder
+  binding unavailable.
 - [ ] For each provider interface, register a consumer instance before `AddNetCrypto()`. Resolving that interface returns the consumer instance, and the consumer instance is the sole registration for that interface. Overriding a provider preserves the other defaults.
 - [ ] No key store is registered: neither `ICapableKeyStore` nor `CapableInMemoryKeyStore`
   resolves. Where private keys live is the application's decision, and the reference store is for
@@ -2002,10 +2004,9 @@ Windows, OpenSSL on Linux, CommonCrypto on macOS.
   candidate count or a changed loop over the candidates fails them. They do not show how many of
   the sixteen candidates `Generate` fills with random bytes: that rests on its single whole-buffer
   call to the source.
-- [ ] `AddNetCrypto()` on an empty collection registers each provider singleton once.
-  The two BBS interface registrations alias the default BBS singleton. The key
-  generator and random source are registered by implementation type. See FR-9
-  for the consumer registration acceptance criteria.
+- [ ] `AddNetCrypto()` on an empty collection registers the default providers by
+  implementation type as singletons. The holder-binding service resolves the configured
+  BBS provider in the current scope. See FR-9 for the consumer registration acceptance criteria.
 - [ ] No file under `samples/` references `RandomNumberGenerator` (a review-time `grep`; no test).
 - [ ] **No swappable code on the key-generation path** (IL, following every call the
   generator's `Generate*` methods make inside the assembly): none of the code reached invokes a
