@@ -491,6 +491,35 @@ The repository itself is source-only — every shipped binary is cross-compiled 
 tag-triggered release workflow from pinned sources, with SHA-256 checksums published
 as release assets.
 
+### Releasing NetCrypto
+
+Wait for the `build.yml` push run on `main` to succeed for the commit you intend to release, then
+tag that commit. GitHub loads `release.yml` from the tagged commit. When that version includes
+the admission check, it blocks native builds unless the exact tagged commit is on `origin/main`
+and has a successful `build.yml` push run on `main`. The metadata check also runs before the
+native build. These checks catch tagging mistakes only on commits that carry them.
+
+`moisesja` owns the publishing process and the NuGet account for `NetCrypto`. The GitHub `v*`
+tag ruleset names `moisesja` as the sole account allowed to create, update or delete those tags.
+The `nuget-release` environment admits `v*` tags and names `moisesja` as its reviewer. The owner
+can approve deployments they start, and administrator bypass is enabled. `main` currently has
+no branch protection, and the CI result comes from the `build.yml` at the release commit. A
+compromised owner credential that can change workflows, create tags and approve deployments
+can still publish.
+
+The NuGet Trusted Publishing policy is what enforces the environment requirement across tagged
+commits. Before releasing, confirm the policy matches owner `moisesja`, repository `crypto-dotnet`,
+workflow `release.yml` and environment `nuget-release`, with the exact package pattern `NetCrypto`
+for updates to the existing package. Confirm there is no broader matching policy and revoke any
+long-lived API keys for the package that predate Trusted Publishing.
+[NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+
+Before approving the deployment, verify that the run's head SHA is the intended release commit
+on `main` and that `release-metadata` succeeded. The workflow pushes to NuGet before creating the
+GitHub release and attaching its checksums. If a retry finds an existing GitHub release or draft,
+verify its tag and assets before completing it manually.
+[GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+
 ## Architecture notes
 
 - **Single provider, swappable via DI (Posture 1).** `DefaultCryptoProvider` implements

@@ -1071,3 +1071,15 @@ control with `e = 1`, built the same way, verifies. When a rule rejects an encod
 the input so that every other check passes, show a control that is accepted, and remove the
 rule at each call site in turn to confirm the test fails there.
 See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313534660).
+
+## L55 — Check release admission where publishing credentials are issued
+
+The #135 review identified a gap between the tagged workflow's admission checks and
+the NuGet policy that controls credential issuance. It also found that the tests
+exercised the Python guard without checking that the workflow required it.
+
+Document which repository and publisher settings enforce access across workflow
+revisions. Verify the workflow wiring separately from the guard, and attach the
+runner evidence used to claim each control works.
+See [FR-21](../netcrypto-prd.md#fr-21--releaseyml-on-tag-v) and
+[the PR review](https://github.com/moisesja/crypto-dotnet/pull/135#pullrequestreview-6314254489).

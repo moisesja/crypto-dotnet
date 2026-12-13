@@ -261,6 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   different public key. `NormalizeToCompressed` now checks the complete affine point before
   compression and reports invalid uncompressed input as `ArgumentException(publicKey)`.
   `ToUncompressed` validates the same NIST point bytes it returns. (#129)
+- The release workflow checks main ancestry and CI for the exact tagged commit before native
+  builds. The publish job uses `nuget-release` and pushes to NuGet before creating the GitHub
+  release. The NuGet policy must require that environment. (#66)
 - The alias-only `CapableInMemoryKeyStore.GenerateAsync(alias, keyType)` and
   `InMemoryKeyStore.GenerateAsync`, which could leave a generated private key unwiped in memory
   when they failed after generating it, are removed (see Changed). The request-based generate runs
