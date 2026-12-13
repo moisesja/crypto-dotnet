@@ -33,7 +33,7 @@ PR #137 uses the same branch as its base.
   with and without the native library, and the baseline-only control. Sweep input
   validation and request an independent defensive review of the changes.
 - [x] Record the review lessons and commit the native/provider and store fixes separately.
-- [ ] Update PR #136 with the verified results and check the effect of its new head on PR #137.
+- [x] Update PR #136 with the verified results and check the effect of its new head on PR #137.
   GitHub tracks the new hosted checks on the PR.
 
 ## Review
@@ -75,5 +75,9 @@ PR #137 uses the same branch as its base.
 - The isolated sample loaded a baseline-only binary built from `40b1232`. Ordinary BBS
   completed, the holder capability reported unavailable, and a holder call reported the
   missing-export cause. The Ubuntu CI leg now exercises the same case.
-- The native/provider changes are in `be4a46c`, followed by the store identity check,
-  store tests, and this verification record.
+- The native/provider changes are in `be4a46c` and the store identity check and tests
+  are in `4d32c81`. Both commits were pushed to PR #136, and its description reflects
+  the verified results and the process-local scope.
+- PR #137 still has head `d1600c7`. GitHub marks it as conflicting with the updated
+  base. A local merge simulation identified conflicts in the changelog, PRD, store,
+  and capability tests. This task updated PR #136.
