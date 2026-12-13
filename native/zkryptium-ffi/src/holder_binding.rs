@@ -1,6 +1,6 @@
 //! Blind BBS draft-05 holder binding: one hashed, undisclosed holder message.
 
-use super::{as_slice, decode_indices, decode_messages, ffi_call};
+use super::{as_slice, decode_indices, decode_messages, ffi_call, read_signature_bytes};
 use std::ptr;
 use zeroize::{Zeroize, Zeroizing};
 use zkryptium::{
@@ -156,23 +156,26 @@ pub unsafe extern "C" fn bbs_holder_binding_sign(
     issuer_messages_len: usize,
     signature_out: *mut u8,
 ) -> i32 {
-    let mut invalid_commitment = false;
+    let mut error_code = -1;
     let result = ffi_call(|| {
         if signature_out.is_null() || commitment_len != COMMITMENT_BYTES {
             return None;
         }
         let secret = unsafe { as_slice(sk, SECRET_BYTES)? };
-        if secret.iter().all(|byte| *byte == 0) {
-            return None;
-        }
-        let sk = BBSplusSecretKey::from_bytes(secret).ok()?;
+        let sk = match BBSplusSecretKey::from_bytes(secret) {
+            Ok(key) if secret.iter().any(|byte| *byte != 0) => key,
+            _ => {
+                error_code = -3;
+                return None;
+            }
+        };
         let commitment = unsafe { as_slice(commitment, commitment_len)? };
         let header = unsafe { as_slice(header, header_len)? };
         let issuer = unsafe { messages(issuer_messages, issuer_messages_len)? };
         let signature = match sign(&sk, commitment, header, &issuer) {
             Ok(signature) => signature,
             Err(Error::InvalidCommitment | Error::InvalidCommitmentProof) => {
-                invalid_commitment = true;
+                error_code = -2;
                 return None;
             }
             Err(_) => return None,
@@ -186,10 +189,10 @@ pub unsafe extern "C" fn bbs_holder_binding_sign(
         };
         Some(())
     });
-    if invalid_commitment {
-        -2
+    if result == 0 {
+        0
     } else {
-        result
+        error_code
     }
 }
 
@@ -207,9 +210,8 @@ pub unsafe extern "C" fn bbs_holder_binding_verify_signature(
 ) -> i32 {
     ffi_call(|| {
         let pk = BBSplusPublicKey::from_bytes(unsafe { as_slice(pk, PUBLIC_KEY_BYTES)? }).ok()?;
-        let signature = unsafe { as_slice(signature, SIGNATURE_BYTES)? };
-        let signature =
-            BlindSignature::<BbsBls12381Sha256>::from_bytes(signature.try_into().ok()?).ok()?;
+        let signature = unsafe { read_signature_bytes(signature)? };
+        let signature = BlindSignature::<BbsBls12381Sha256>::from_bytes(&signature).ok()?;
         let holder = unsafe { HolderMessage::read(holder_secret)? };
         let blind = unsafe { blind_factor(prover_blind)? };
         let header = unsafe { as_slice(header, header_len)? };
@@ -250,7 +252,7 @@ pub unsafe extern "C" fn bbs_holder_binding_proof_gen(
             return None;
         }
         let pk = BBSplusPublicKey::from_bytes(unsafe { as_slice(pk, PUBLIC_KEY_BYTES)? }).ok()?;
-        let signature = unsafe { as_slice(signature, SIGNATURE_BYTES)? };
+        let signature = unsafe { read_signature_bytes(signature)? };
         let holder = unsafe { HolderMessage::read(holder_secret)? };
         let blind = unsafe { blind_factor(prover_blind)? };
         let header = unsafe { as_slice(header, header_len)? };
@@ -260,7 +262,7 @@ pub unsafe extern "C" fn bbs_holder_binding_proof_gen(
         let disclosures = disclosures(issuer.len(), &indices)?;
         let (proof, _) = BlindPoKSignature::<BbsBls12381Sha256>::blind_proof_gen(
             &pk,
-            signature,
+            &signature,
             BlindProofGenInput {
                 header: Some(header),
                 ph: Some(ph),

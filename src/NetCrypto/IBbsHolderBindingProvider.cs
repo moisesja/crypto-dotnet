@@ -28,7 +28,7 @@ public interface IBbsHolderBindingProvider : IBbsCryptoProvider
     /// <param name="messages">The ordered issuer messages. May be empty.</param>
     /// <param name="header">The signature header, fixed by the issuer.</param>
     /// <returns>The 80-byte blind signature.</returns>
-    /// <exception cref="ArgumentException">An input has the wrong shape or the commitment proof is invalid.</exception>
+    /// <exception cref="ArgumentException">An input has the wrong shape, the private key is invalid, or the commitment proof is invalid.</exception>
     /// <exception cref="System.Security.Cryptography.CryptographicException">Signing failed.</exception>
     byte[] SignHolderBinding(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> commitmentWithProof,
         IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default);

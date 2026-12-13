@@ -18,13 +18,14 @@ using NetCrypto;
 // second BBS implementation can verify them. Without the switch the
 // sample behaves exactly as before and writes nothing.
 string? interopOutput = null;
+var expectBaselineOnly = args is ["--expect-baseline-only"];
 if (args.Length == 2 && args[0] == "--interop-output")
 {
     interopOutput = args[1];
 }
-else if (args.Length != 0)
+else if (args.Length != 0 && !expectBaselineOnly)
 {
-    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file>]");
+    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file> | --expect-baseline-only]");
     return 2;
 }
 
@@ -50,6 +51,21 @@ Console.WriteLine();
 // throw BbsUnavailableException when the binary is missing.
 Console.WriteLine("=== 1. Capability probe (IsAvailable) ===");
 Console.WriteLine($"  IsAvailable: {bbs.IsAvailable}");
+
+if (expectBaselineOnly)
+{
+    Check(bbs.IsAvailable, "the baseline BBS ABI is available");
+    Check(!bbs.IsHolderBindingAvailable, "holder binding reports unavailable with a baseline-only library");
+    try
+    {
+        using var holder = bbs.CreateHolderBindingSecret();
+        Check(false, "holder operations throw when the holder-binding ABI is missing");
+    }
+    catch (BbsUnavailableException ex)
+    {
+        Check(ex.InnerException is EntryPointNotFoundException, "the missing export is reported as the cause");
+    }
+}
 
 if (!bbs.IsAvailable)
 {

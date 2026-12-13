@@ -6,9 +6,10 @@ This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto 
 
 ## Error reporting
 
-With ABI-valid buffers, the six baseline BBS exports return `-1` for
-input-validation errors without writing to stderr. Discard the outputs after any
-error. The crate requires the unwind panic strategy at compile time. It keeps its
+With ABI-valid buffers, all twelve BBS exports return input-validation errors
+without writing to stderr. The return value is `-1` for a general input error.
+Holder-binding signing uses `-2` for an invalid commitment or commitment proof and
+`-3` for an invalid issuer secret scalar. Discard the outputs after any error. The crate requires the unwind panic strategy at compile time. It keeps its
 default Rust panic hook to retain diagnostics for unexpected faults in the native
 library. Such a panic can therefore print to the host's stderr before the FFI
 wrapper catches the unwind.
@@ -83,7 +84,7 @@ The local `build-all.sh --all` uses the GNU Windows cross toolchain
 ## Exported functions
 
 Functions return `0` on success and `-1` on error. The holder-binding signing export also
-uses `-2` to distinguish an invalid commitment or commitment proof.
+uses `-2` for an invalid commitment or commitment proof and `-3` for an invalid issuer secret scalar.
 
 | Function | Description |
 |----------|-------------|
@@ -96,8 +97,8 @@ uses `-2` to distinguish an invalid commitment or commitment proof.
 | `bbs_holder_binding_secret_gen` | Generate a private holder message with the backend CSPRNG |
 | `bbs_holder_binding_commit` | Create a 144-byte holder commitment and a private 32-byte blinding factor |
 | `bbs_holder_binding_sign` | Validate and sign a holder commitment alongside the ordered issuer messages |
-| `bbs_holder_binding_verify_signature` | Verify issuance using the holder secret and blinding factor |
-| `bbs_holder_binding_proof_gen` | Derive a draft-05 presentation proof that always hides the holder message |
+| `bbs_holder_binding_verify_signature` | Verify issuance using the holder secret and blinding factor. Rejects a zero signature scalar. |
+| `bbs_holder_binding_proof_gen` | Derive a draft-05 presentation proof that always hides the holder message. Rejects a zero signature scalar. |
 | `bbs_holder_binding_proof_verify` | Verify a draft-05 presentation and the disclosed issuer messages |
 
 Holder binding uses one HASH holder message and allows up to 4096 HASH issuer messages.

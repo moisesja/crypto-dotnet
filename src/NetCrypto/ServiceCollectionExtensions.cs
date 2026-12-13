@@ -27,6 +27,13 @@ public static class ServiceCollectionExtensions
     /// handle-aware <see cref="ICapableKeyStore"/>.
     /// </para>
     /// <para>
+    /// <see cref="IBbsHolderBindingProvider"/> resolves to the default BBS singleton or to a
+    /// preconfigured <see cref="IBbsCryptoProvider"/> instance that implements holder binding.
+    /// When supplying a BBS implementation by type or factory, register the holder-binding
+    /// service explicitly if it is supported. Resolve it with <c>GetService</c> when support
+    /// is optional, then check native availability.
+    /// </para>
+    /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
     /// resolve it for the salts and nonces they draw. NetCrypto's own providers do not consume
     /// it: replacing the registration does not change how <see cref="DefaultKeyGenerator"/>
@@ -51,7 +58,19 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton<ICryptoProvider, DefaultCryptoProvider>();
-        services.TryAddSingleton<IBbsCryptoProvider, DefaultBbsCryptoProvider>();
+        var registeredBbs = services.LastOrDefault(descriptor =>
+            descriptor.ServiceType == typeof(IBbsCryptoProvider) && !descriptor.IsKeyedService);
+        if (registeredBbs is null)
+        {
+            services.TryAddSingleton<DefaultBbsCryptoProvider>();
+            services.TryAddSingleton<IBbsCryptoProvider>(provider => provider.GetRequiredService<DefaultBbsCryptoProvider>());
+            services.TryAddSingleton<IBbsHolderBindingProvider>(provider => provider.GetRequiredService<DefaultBbsCryptoProvider>());
+        }
+        else if (registeredBbs.ImplementationInstance is IBbsHolderBindingProvider holderBinding)
+        {
+            // Register the supplied instance directly so the container does not take ownership.
+            services.TryAddSingleton(holderBinding);
+        }
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 

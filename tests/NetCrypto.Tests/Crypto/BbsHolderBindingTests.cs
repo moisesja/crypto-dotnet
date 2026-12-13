@@ -64,6 +64,11 @@ public sealed class BbsHolderBindingTests
         var proof = _provider.DeriveHolderBindingProof(issuer.PublicKey, signature, original, [], []);
         proof.Should().HaveCount(344);
         _provider.VerifyHolderBindingProof(issuer.PublicKey, proof, [], []).Should().BeTrue();
+        foreach (var wrongState in new[] { repeated, other })
+        {
+            var wrongProof = _provider.DeriveHolderBindingProof(issuer.PublicKey, signature, wrongState, [], []);
+            _provider.VerifyHolderBindingProof(issuer.PublicKey, wrongProof, [], []).Should().BeFalse();
+        }
 
         var altered = original.CommitmentWithProof;
         altered[^1] ^= 1;
@@ -77,6 +82,29 @@ public sealed class BbsHolderBindingTests
         holder.Dispose();
         FluentActions.Invoking(() => _provider.CreateHolderBindingCommitment(holder))
             .Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public void HolderBindingMessageCountAccepts4096AndRejects4097()
+    {
+        using var issuer = new DefaultKeyGenerator().Generate(KeyType.Bls12381G2);
+        using var secret = _provider.CreateHolderBindingSecret();
+        using var commitment = _provider.CreateHolderBindingCommitment(secret);
+        var atLimit = Enumerable.Repeat(Array.Empty<byte>(), 4096).ToArray();
+        var overLimit = Enumerable.Repeat(Array.Empty<byte>(), 4097).ToArray();
+        var signature = issuer.WithPrivateKey(key =>
+            _provider.SignHolderBinding(key, commitment.CommitmentWithProof, atLimit));
+        signature.Should().HaveCount(80);
+
+        FluentActions.Invoking(() => issuer.WithPrivateKey(key =>
+                _provider.SignHolderBinding(key, commitment.CommitmentWithProof, overLimit)))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("messages");
+        FluentActions.Invoking(() =>
+                _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, commitment, overLimit))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("messages");
+        FluentActions.Invoking(() =>
+                _provider.DeriveHolderBindingProof(issuer.PublicKey, signature, commitment, overLimit, []))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("messages");
     }
 
     [Fact]
@@ -95,6 +123,9 @@ public sealed class BbsHolderBindingTests
                 _provider.SignHolderBinding(secret, commitment.CommitmentWithProof, null!)))
             .Should().Throw<ArgumentNullException>().WithParameterName("messages");
         FluentActions.Invoking(() => _provider.SignHolderBinding(new byte[31], commitment.CommitmentWithProof, Messages))
+            .Should().Throw<ArgumentException>().WithParameterName("privateKey");
+        var outOfRangeScalar = Enumerable.Repeat(byte.MaxValue, 32).ToArray();
+        FluentActions.Invoking(() => _provider.SignHolderBinding(outOfRangeScalar, commitment.CommitmentWithProof, Messages))
             .Should().Throw<ArgumentException>().WithParameterName("privateKey");
         FluentActions.Invoking(() => issuer.WithPrivateKey(secret => _provider.SignHolderBinding(secret, new byte[143], Messages)))
             .Should().Throw<ArgumentException>().WithParameterName("commitmentWithProof");

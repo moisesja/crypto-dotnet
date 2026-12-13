@@ -68,6 +68,8 @@ public sealed partial class DefaultBbsCryptoProvider
             header, (nuint)header.Length, encodedMessages, (nuint)encodedMessages.Length, signature);
         if (result == -2)
             throw new ArgumentException("The holder commitment or its proof is invalid.", nameof(commitmentWithProof));
+        if (result == -3)
+            throw new ArgumentException("The BBS issuer secret key is not a valid scalar.", nameof(privateKey));
         if (result != 0)
             throw new CryptographicException("BBS holder-binding signing failed.");
         return signature;

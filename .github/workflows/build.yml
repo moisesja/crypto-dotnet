@@ -62,6 +62,20 @@ jobs:
             dotnet run --project "${proj}" --configuration Release --no-build
           done
 
+      - name: Test managed BBS with a baseline-only native library
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=40b123268814a280664ddab708cffae6428c911d
+          scratch=$(mktemp -d "$RUNNER_TEMP/bbs-baseline.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$baseline"
+          git archive "$baseline" native/zkryptium-ffi | tar -x -C "$scratch"
+          (cd "$scratch/native/zkryptium-ffi" && cargo build --release --locked)
+          cp -R samples/NetCrypto.Samples.Bbs/bin/Release/net10.0 "$scratch/sample"
+          cp "$scratch/native/zkryptium-ffi/target/release/libzkryptium_ffi.so" "$scratch/sample/"
+          dotnet "$scratch/sample/NetCrypto.Samples.Bbs.dll" --expect-baseline-only
+
       # FR-17 coverage check: every public type/member name must appear in samples/.
       - name: API coverage check
         shell: bash

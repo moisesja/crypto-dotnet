@@ -130,22 +130,22 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddNetCrypto_OnAnEmptyCollection_RegistersEachProviderOnce_ByImplementationType_AsASingleton()
+    public void AddNetCrypto_OnAnEmptyCollection_RegistersEachProviderOnce_AsASingleton()
     {
-        // Read the registrations themselves: resolving twice from the root provider cannot tell a
-        // singleton from a scoped service. A registration by implementation type leaves the
-        // container nothing to give a provider but what its constructors ask for —
-        // DefaultKeyGenerator's asks for nothing — where a factory or a pre-built instance could
-        // build the provider any way it liked. This reads an empty collection only; it says
-        // nothing about what is added when registrations are already present.
         var services = new ServiceCollection().AddNetCrypto();
+        var bbsAliases = new[] { typeof(IBbsCryptoProvider), typeof(IBbsHolderBindingProvider) };
 
-        services.Select(descriptor => descriptor.ServiceType).Should().BeEquivalentTo(DefaultProviderTypes.Keys);
+        services.Select(descriptor => descriptor.ServiceType).Should().BeEquivalentTo(
+            DefaultProviderTypes.Keys.Append(typeof(IBbsHolderBindingProvider)).Append(typeof(DefaultBbsCryptoProvider)));
         foreach (var descriptor in services)
         {
-            descriptor.ImplementationType.Should().Be(DefaultProviderTypes[descriptor.ServiceType],
-                $"{descriptor.ServiceType.Name} must be registered by implementation type, not by factory or instance");
             descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
+            if (bbsAliases.Contains(descriptor.ServiceType))
+                descriptor.ImplementationFactory.Should().NotBeNull();
+            else if (descriptor.ServiceType == typeof(DefaultBbsCryptoProvider))
+                descriptor.ImplementationType.Should().Be(typeof(DefaultBbsCryptoProvider));
+            else
+                descriptor.ImplementationType.Should().Be(DefaultProviderTypes[descriptor.ServiceType]);
         }
     }
 
@@ -180,7 +180,10 @@ public class ServiceCollectionExtensionsTests
                 .Which.Should().BeOfType(implementationType);
 
             var descriptor = services.Single(candidate => candidate.ServiceType == otherServiceType);
-            descriptor.ImplementationType.Should().Be(implementationType);
+            if (otherServiceType == typeof(IBbsCryptoProvider))
+                descriptor.ImplementationFactory.Should().NotBeNull();
+            else
+                descriptor.ImplementationType.Should().Be(implementationType);
             descriptor.Lifetime.Should().Be(ServiceLifetime.Singleton);
         }
     }
@@ -200,7 +203,46 @@ public class ServiceCollectionExtensionsTests
         var resolved = provider.GetRequiredService<IBbsCryptoProvider>();
         resolved.Should().BeSameAs(configured);
         ((DefaultBbsCryptoProvider)resolved).MaxProofMessageCount.Should().Be(64);
+        provider.GetRequiredService<IBbsHolderBindingProvider>().Should().BeSameAs(configured);
         provider.GetServices<IBbsCryptoProvider>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void AddNetCrypto_ResolvesDefaultHolderBindingAsTheSameProvider()
+    {
+        using var provider = new ServiceCollection().AddNetCrypto().BuildServiceProvider();
+
+        provider.GetRequiredService<IBbsHolderBindingProvider>()
+            .Should().BeSameAs(provider.GetRequiredService<IBbsCryptoProvider>());
+    }
+
+    [Fact]
+    public void AddNetCrypto_DoesNotReplaceAPlainBbsProviderWithHolderBinding()
+    {
+        var configured = Substitute.For<IBbsCryptoProvider>();
+        using var provider = new ServiceCollection()
+            .AddSingleton(configured)
+            .AddNetCrypto()
+            .BuildServiceProvider();
+
+        provider.GetRequiredService<IBbsCryptoProvider>().Should().BeSameAs(configured);
+        provider.GetService<IBbsHolderBindingProvider>().Should().BeNull();
+        provider.GetServices<IBbsHolderBindingProvider>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void AddNetCrypto_DoesNotDisposeAConfiguredHolderBindingInstance()
+    {
+        var configured = Substitute.For([typeof(IBbsCryptoProvider), typeof(IBbsHolderBindingProvider), typeof(IDisposable)], []);
+        using (var provider = new ServiceCollection()
+            .AddSingleton((IBbsCryptoProvider)configured)
+            .AddNetCrypto()
+            .BuildServiceProvider())
+        {
+            provider.GetRequiredService<IBbsHolderBindingProvider>().Should().BeSameAs(configured);
+        }
+
+        ((IDisposable)configured).DidNotReceive().Dispose();
     }
 
     [Fact]
