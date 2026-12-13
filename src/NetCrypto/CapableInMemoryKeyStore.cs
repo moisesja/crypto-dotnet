@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using NetCrypto.Native;
 
 namespace NetCrypto;
 
@@ -919,10 +918,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             var signature = RouteToProvider(entry.KeyPair, KeyStoreOperation.BbsBlindSign,
                 privateKey =>
                 {
-                    var advertisedKey = entry.Info.PublicKey;
-                    Span<byte> issuerKey = stackalloc byte[DefaultBbsCryptoProvider.PublicKeySize];
-                    if (ZkryptiumNative.bbs_sk_to_pk(privateKey, issuerKey) != 0 ||
-                        !CryptographicOperations.FixedTimeEquals(issuerKey, advertisedKey))
+                    if (!DefaultBbsCryptoProvider.MatchesHolderBindingIssuerKey(privateKey, entry.Info.PublicKey))
                     {
                         throw new CryptographicException(
                             $"The stored BBS private key does not match the public key advertised for alias '{entry.Info.Alias}'.");

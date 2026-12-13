@@ -1085,7 +1085,7 @@ See [FR-21](../netcrypto-prd.md#fr-21--releaseyml-on-tag-v) and
 [the PR review](https://github.com/moisesja/crypto-dotnet/pull/135#pullrequestreview-6314254489).
 
 
-## L55 — Follow shared decode and identity rules into new operations
+## L56 — Follow shared decode and identity rules into new operations
 
 During the PR #136 review, the baseline BBS exports rejected a zero signature scalar
 while new holder-binding exports read the same encoding without the shared reader.
@@ -1098,3 +1098,20 @@ exports. When reviewing a delegated signer, distinguish issuer key identity from
 holder-side signature verification and identify where the store can validate each
 trust boundary. See [the PR #136 review](https://github.com/moisesja/crypto-dotnet/pull/136#pullrequestreview-6316703824),
 the [FR-5 rules and NFR-6](../netcrypto-prd.md), and [[L54]].
+
+## L57 — Resolve capability interfaces from the final provider registration
+
+PR #136's first fix selected the holder-binding source while adding the default
+services. A caller who registered a BBS provider with a lower proof limit later
+got the intended instance through the base service and a second provider through
+holder binding. Treat a capability interface as a view of the provider selected by
+the final container. Exercise registration in both orders, replacement, and scope
+disposal. Aliasing a disposable object through a second service factory can change
+its ownership, so the holder service forwards to the scoped instance without
+claiming ownership.
+
+The review also exposed a verify test whose result was the same at two rejection
+points. When the decode rule is the subject of the test, observe the next boundary
+and use a valid input to prove the observation works. A malformed input should
+never reach the backend. See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/136#pullrequestreview-6316919550),
+[FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration), and [[L54]].

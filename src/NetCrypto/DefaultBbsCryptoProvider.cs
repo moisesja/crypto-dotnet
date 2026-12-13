@@ -16,7 +16,7 @@ namespace NetCrypto;
 public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
 {
     private const int SecretKeySize = 32;
-    internal const int PublicKeySize = 96;
+    private const int PublicKeySize = 96;
     private const int SignatureSize = 80;
 
     // BLS12-381-SHA-256 proof size (IETF draft-10):
@@ -350,6 +350,9 @@ public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
                 NativeLoadError);
     }
 
+    private static bool TryDerivePublicKey(ReadOnlySpan<byte> privateKey, Span<byte> publicKey) =>
+        ZkryptiumNative.bbs_sk_to_pk(privateKey, publicKey) == 0;
+
     /// <inheritdoc />
     public byte[] Sign(ReadOnlySpan<byte> privateKey, IReadOnlyList<byte[]> messages,
         ReadOnlySpan<byte> header = default)
@@ -367,14 +370,13 @@ public sealed partial class DefaultBbsCryptoProvider : IBbsHolderBindingProvider
 
         // Derive the public key from the secret key
         Span<byte> pk = stackalloc byte[PublicKeySize];
-        var rc = ZkryptiumNative.bbs_sk_to_pk(privateKey, pk);
-        if (rc != 0)
+        if (!TryDerivePublicKey(privateKey, pk))
             throw new CryptographicException("Failed to derive BBS+ public key from secret key.");
 
         var encodedMessages = ZkryptiumNative.EncodeMessages(snapshot, encodedSize);
         Span<byte> signature = stackalloc byte[SignatureSize];
 
-        rc = ZkryptiumNative.bbs_sign(
+        var rc = ZkryptiumNative.bbs_sign(
             privateKey, pk,
             header, (nuint)header.Length,
             encodedMessages, (nuint)encodedMessages.Length,
