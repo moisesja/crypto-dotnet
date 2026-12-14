@@ -31,7 +31,9 @@ public static class Hkdf
     /// §2.2 this is equivalent to a string of HashLen zero bytes.</param>
     /// <returns>The pseudorandom key, HashLen bytes long.</returns>
     /// <exception cref="ArgumentException">If <paramref name="hashAlgorithm"/> is not
-    /// SHA-256, SHA-384, or SHA-512.</exception>
+    /// <see cref="HashAlgorithmName.SHA256"/>, <see cref="HashAlgorithmName.SHA384"/> or
+    /// <see cref="HashAlgorithmName.SHA512"/> (compared by <see cref="HashAlgorithmName.Name"/>, so a
+    /// name spelled <c>"SHA-256"</c> is refused).</exception>
     public static byte[] Extract(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> salt = default)
     {
         var hashLen = GetHashLength(hashAlgorithm);
@@ -56,8 +58,11 @@ public static class Hkdf
     /// (the default) for absent — per RFC 5869 §2.3 this is equivalent to the empty string.</param>
     /// <returns><paramref name="outputLength"/> bytes of output keying material.</returns>
     /// <exception cref="ArgumentException">If <paramref name="hashAlgorithm"/> is not
-    /// SHA-256, SHA-384, or SHA-512; if <paramref name="outputLength"/> is non-positive or
-    /// exceeds <c>255 × HashLen</c>; or if <paramref name="prk"/> is shorter than HashLen.</exception>
+    /// <see cref="HashAlgorithmName.SHA256"/>, <see cref="HashAlgorithmName.SHA384"/> or
+    /// <see cref="HashAlgorithmName.SHA512"/> (compared by <see cref="HashAlgorithmName.Name"/>, so a
+    /// name spelled <c>"SHA-256"</c> is refused); if <paramref name="outputLength"/> is
+    /// non-positive or exceeds <c>255 × HashLen</c>; or if <paramref name="prk"/> is shorter than
+    /// HashLen.</exception>
     public static byte[] Expand(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> prk, int outputLength, ReadOnlySpan<byte> info = default)
     {
         var hashLen = GetHashLength(hashAlgorithm);
@@ -82,8 +87,10 @@ public static class Hkdf
     /// (the default) for absent — per RFC 5869 §2.3 this is equivalent to the empty string.</param>
     /// <returns><paramref name="outputLength"/> bytes of output keying material.</returns>
     /// <exception cref="ArgumentException">If <paramref name="hashAlgorithm"/> is not
-    /// SHA-256, SHA-384, or SHA-512, or if <paramref name="outputLength"/> is non-positive
-    /// or exceeds <c>255 × HashLen</c>.</exception>
+    /// <see cref="HashAlgorithmName.SHA256"/>, <see cref="HashAlgorithmName.SHA384"/> or
+    /// <see cref="HashAlgorithmName.SHA512"/> (compared by <see cref="HashAlgorithmName.Name"/>, so a
+    /// name spelled <c>"SHA-256"</c> is refused), or if <paramref name="outputLength"/> is
+    /// non-positive or exceeds <c>255 × HashLen</c>.</exception>
     public static byte[] DeriveKey(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> ikm, int outputLength, ReadOnlySpan<byte> salt = default, ReadOnlySpan<byte> info = default)
     {
         var hashLen = GetHashLength(hashAlgorithm);

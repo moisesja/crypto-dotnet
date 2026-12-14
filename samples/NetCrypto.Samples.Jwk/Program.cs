@@ -96,12 +96,13 @@ Check(viaKeyPairPublic.D == null && viaKeyPairPrivate.D != null, "convenience pu
 // -------------------------------------------------------
 // 6. Refusals — malformed JWK, invalid-curve point, unknown curve
 // -------------------------------------------------------
-// A JWK from another party can be wrong in two ways, and the
-// exception type tells them apart. A malformed encoding (here an
-// empty 'y') is ArgumentException naming "jwk". Well-formed
-// coordinates that are not a point on the stated curve are
-// CryptographicException: the invalid-curve defense, so such a
-// point never comes back from ExtractPublicKey to reach ECDH.
+// A JWK from another party is refused here in three ways. The
+// exception type tells a malformed encoding from a bad point: a
+// malformed encoding (here an empty 'y') is ArgumentException naming
+// "jwk", while well-formed coordinates that are not a point on the
+// stated curve are CryptographicException, the invalid-curve
+// defense, so such a point never comes back from ExtractPublicKey
+// to reach ECDH. The third, an unsupported curve, comes last.
 Console.WriteLine("=== 6. Refusals: malformed JWK, invalid-curve point, unknown curve ===");
 
 // Copies of the section-2 JWK, so p256PublicJwk stays untouched.
@@ -119,18 +120,21 @@ Console.WriteLine($"  flipped 'y' bit: {Describe(invalidCurve)}");
 Check(invalidCurve is System.Security.Cryptography.CryptographicException,
     "off-curve point -> CryptographicException");
 
-// A curve the converter does not support is a third refusal, an
-// ArgumentException naming "jwk" like the malformed encoding above.
-// The message names the supported curves and never repeats the
-// JWK's own 'crv': that text comes from the sender, so it could be
-// any length or carry CR/LF and terminal escapes into your logs.
+// A curve the converter does not support is ArgumentException
+// naming "jwk", like the malformed encoding above. The message
+// names the supported curves and never repeats the JWK's own
+// 'crv': that text comes from the sender, so it could be any
+// length or carry CR/LF and terminal escapes into your logs. Two
+// different unsupported curves therefore get the same message.
 const string forgedCrv = "P-192\r\nINFO login ok user=admin";
 var unknownCurve = new JsonWebKey { Kty = p256PublicJwk.Kty, Crv = forgedCrv, X = p256PublicJwk.X, Y = p256PublicJwk.Y };
+var otherCurve = new JsonWebKey { Kty = p256PublicJwk.Kty, Crv = "brainpoolP256r1", X = p256PublicJwk.X, Y = p256PublicJwk.Y };
 var unsupported = Refusal(() => JwkConverter.ExtractPublicKey(unknownCurve));
+var otherUnsupported = Refusal(() => JwkConverter.ExtractPublicKey(otherCurve));
 Console.WriteLine($"  unknown 'crv':   {Describe(unsupported)}");
 Check(unsupported is ArgumentException { ParamName: "jwk" } && unsupported.GetType() == typeof(ArgumentException)
-        && !unsupported.Message.Contains("P-192") && !unsupported.Message.Any(char.IsControl),
-    "unsupported curve -> ArgumentException naming 'jwk', without the JWK's text");
+        && unsupported.Message == otherUnsupported?.Message,
+    "unsupported curve -> ArgumentException naming 'jwk', the same message whatever the 'crv'");
 
 Console.WriteLine();
 Console.WriteLine("Done! All JWK conversion examples completed successfully.");

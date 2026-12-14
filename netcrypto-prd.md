@@ -2147,17 +2147,18 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
 
 **Caller text in exception messages (issue #139).** A message NetCrypto builds never repeats
-caller-supplied text that the method has not matched against a supported name or validated.
-Caller text the method does not support, such as a JWK's `kty` or `crv` or an HKDF
-`HashAlgorithmName`, is reported by naming the supported values. It is never repeated, and there
-is no truncate-and-escape sanitizer. Such text often comes from another party (a JWE `epk`, a DID
-document, a JWKS): repeated, it would let the sender choose the length of every log entry that
-records the exception and put CR, LF, NUL or ESC into it. A message may carry fixed text, a name
-the input matched, lengths, counts, and enum or codec values. Key-store identifiers may appear in
-store messages because they are validated first: at most 512 characters (an alias in
-`CapableInMemoryKeyStore`: 512 UTF-8 bytes), with no control characters and no unpaired
-surrogates (FR-7b rule 12 gives the reason for the surrogate rule). An exception raised by caller-supplied code, such as an injected store
-or provider, keeps that code's own message when NetCrypto passes it on or wraps it as
+caller-supplied text that the method has not matched against a supported name or validated. An
+unsupported JWK `kty` or `crv`, or an unsupported HKDF `HashAlgorithmName`, is reported by naming
+the supported values, never by repeating it, and there is no truncate-and-escape sanitizer. Such
+text often comes from another party (a JWE `epk`, a DID document, a JWKS): repeated, it would let
+the sender choose the length of every log entry that records the exception and put CR, LF, NUL or
+ESC into it. A message may carry fixed text, a name the input matched, lengths, counts, and enum
+or codec values. Key-store identifiers (aliases, instance, operation and algorithm ids) may appear
+in messages, including an algorithm id the store does not support, because they are validated
+before any message repeats them: at most 512 characters (an alias in `CapableInMemoryKeyStore`: 512
+UTF-8 bytes), with no control characters and no unpaired surrogates (FR-7b rule 12 gives the reason
+for the surrogate rule). An exception raised by caller-supplied code, such as an injected store or
+provider, keeps that code's own message when NetCrypto passes it on or wraps it as
 `InnerException`.
 
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
