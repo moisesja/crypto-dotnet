@@ -2,7 +2,7 @@
 
 Branch `fix/secp256k1-hybrid-predicate-issue-138`, worktree `/private/tmp/netcrypto-2.0.0-issue-138`,
 base `main` @ `196d19d`. First of five stacked issues in
-[`todo20261213-milestone-2.0.0-round-2.md`](todo20261213-milestone-2.0.0-round-2.md) (owner approved
+the milestone plan `tasks/todo20261213-milestone-2.0.0-round-2.md` (not yet in the repository; owner approved
 that plan on 2026-12-13, so this issue has no separate plan gate). PR targets `main`.
 
 ## Contract
@@ -80,7 +80,7 @@ flipped between the `when` check and the parse).
       samples that touch keys. Record counts and revision.
 - [x] Gate: `adversarial-pass` (fresh blocking agent), two rounds.
 - [x] Gate: `input-validation-sweep` (fresh blocking agent), two rounds.
-- [ ] Commit, push, open PR (no closing keywords), confirm `closingIssuesReferences` is empty.
+- [x] Commit, push, open PR (no closing keywords), confirm `closingIssuesReferences` is empty: PR #142, `[]`.
 
 ## Hand-off note for #83
 
@@ -204,3 +204,73 @@ other point under a byte-0 writer at base (5,964/58,836) and not at head (0/60,4
 not explain because `VerifySecp256k1` did not change (likely the same JIT dependence as M3).
 Routing it through the helper fixes both. Update the CHANGELOG sentence that `Verify` still
 accepts hybrid keys.
+
+## External review 1 (PR #142, `PRR_kwDOS2cu2s8AAAABePRLDg`, moisesja, COMMENTED on `12a6535`)
+
+The reviewer confirmed the fix: they reran the matching-parity test against `196d19d` and exactly
+the two secp256k1 rows failed; all six GitHub checks passed; the NIST change was accepted as in
+scope. Two items:
+
+| # | Finding | Verdict | Evidence |
+|---|---|---|---|
+| R1 | The copy bypass (gate parses the caller's span) is caught only by race tests, which missed it in default full runs; CI runs the full suite with default JIT settings. Run the two secp256k1 race tests with `DOTNET_TieredPGO=0` on one runner, or add a deterministic check of which buffer reaches the parser. | **Valid**, reproduced before changing anything. | With the copy bypassed at `12a6535` the reviewer's command failed 3/3 (both race rows, 1–34 ms); a default full run passed 3070/3070, so default runs missed it 0/5 in total. |
+| R2 | Line 5 links to the milestone plan, which is not in this commit. | **Valid.** | The file exists only in the main checkout, untracked. |
+
+**R1 fix: the deterministic route, not a CI step.**
+- `d278899`: `TryParseSecp256k1PublicKey`'s parse step became an internal delegate parameter. The
+  two-argument overload, which every caller uses, forwards with NBitcoin's parser. Nothing public
+  changed (PublicAPI files unchanged).
+- New `Secp256k1PublicKeyGateTests` checks the following:
+  - T1: the parser gets a span that does not overlap the caller's array, and the caller's bytes as
+    they were before the call, even when the parser writes a refused prefix into the caller's
+    array before parsing.
+  - T2: input outside the grammar never reaches the parser.
+  - T3: both overloads agree on input that does not change.
+- A scoped adversarial check of `d278899` (fresh blocking agent, `scratchpad/138-review1-adv/`,
+  ~13 min) found no `src/` defect. It ran 371,097 inputs through 5 public methods: outputs
+  byte-identical to `12a6535`, no new public surface, the same bytes per call. Its findings:
+  - Main test gap: the tests drove only the three-argument overload, so a forwarder regressed to
+    the original bug (mutant E) was seen only by the race rows.
+  - Two mutants not visible through the public API.
+  - The compiler's cached delegate is a writable static. It is not a trust boundary, since private
+    reflection can already rewrite `CodeByKeyType`.
+  - Four wording items.
+- `0785011` applies them:
+  - Two IL tripwires, built on `RandomSourceWiringTests`' reader:
+    - NBitcoin's seven public-key parse entry points are called only from `ParseWithNBitcoin` and
+      `VerifySecp256k1` (#83 removes the latter).
+    - The two-argument overload references only the parse-step field and the three-argument gate,
+      and only the field initializer refers to `ParseWithNBitcoin`.
+  - The parse step moved to a `static readonly` field.
+  - Doc and test wording now say what each assertion shows.
+
+**Revert proofs.** Each mutant was restored and checked with `cmp`. CI's command is
+`dotnet test NetCrypto.sln --configuration Release --no-build --filter "Category!=BbsAbsent"`,
+default settings.
+
+| Mutant | Run | Result |
+|---|---|---|
+| M3: gate parses `publicKey`, not its copy | CI's command, final tree | 5 failed / 3104: the three T1 rows ("Expected overlapped to be False … but found True") plus both secp256k1 race rows. The subagent saw the same at `d278899` in 4 of 4 runs. |
+| M3 | the reviewer's `--environment DOTNET_TieredPGO=0` command, at `d278899` | both tests failed |
+| E: forwarder checks and calls `ECPubKey.TryCreate(publicKey)` | gate tests | both IL tests failed |
+| E | full suite, CI's command (subagent, before the second IL test) | the parse-site IL test failed; the race rows did not |
+| E2: forwarder checks, then `ParseWithNBitcoin(publicKey)` | gate tests | the wiring test failed, naming `KeyTypeExtensions.ParseWithNBitcoin(2 parameters)` |
+| E3: forwarder checks, then `NBitcoinParser(publicKey)` | gate tests | the wiring test failed, naming the field and `Secp256k1PublicKeyParser.Invoke` |
+| D: extra `ECPubKey.TryCreate` in `DecompressSecp256k1Point` | (subagent) | the parse-site IL test failed, naming the method |
+| G: `wellFormed = true` | (subagent, at `d278899`) | all 7 T2 grammar rows failed on the call counter, plus the existing hybrid tests |
+
+Survivors listed (L23):
+- Checking the grammar on the caller's span while parsing the copy, and re-reading byte 0 from
+  the caller after the check. Neither is visible through the public API, because NBitcoin then
+  refuses or decodes the same point.
+- The IL tests pin call edges, not what the code computes.
+
+**Final tree `0785011`:**
+- `dotnet build NetCrypto.sln -c Release -warnaserror`: 0 warnings, 0 errors.
+- CI's command: NetCrypto.Tests 3104 passed, NetCrypto.ExternalStore.Tests 49 passed, 0 failed.
+  The PRD sentence was edited after this run; it is documentation only.
+- `ApiCoverageCheck`: OK.
+
+**Convergence (L43):** R1 was a test gap with a behaviour-identical internal refactor, not a
+`src/` defect or a false claim, so there was no new full round. The scoped adversarial check on
+the refactor ran because the seam sits on every secp256k1 parse.
