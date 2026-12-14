@@ -1586,12 +1586,15 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 $"the public key this store advertises for alias '{entry.Info.Alias}'.", ex);
         }
 
+        // As in KeyInstanceSigner: the DER cause is named for the DER identifiers only.
         if (!verified)
             throw new KeyStoreException(
                 KeyStoreError.Unavailable,
                 "The cryptographic provider returned a signature that does not verify under the public " +
-                $"key this store advertises for alias '{entry.Info.Alias}'. The provider may have signed " +
-                "with a different key or returned a non-canonical DER encoding.");
+                $"key this store advertises for alias '{entry.Info.Alias}'. " +
+                (KeyStoreAlgorithmTable.IsNistDerSignature(spec)
+                    ? "The provider may have signed with a different key or returned a non-canonical DER encoding."
+                    : "The provider may have signed with a different key."));
     }
 
     /// <summary>

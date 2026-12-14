@@ -176,6 +176,22 @@ internal static class KeyStoreAlgorithmTable
     };
 
     /// <summary>
+    /// Whether <paramref name="spec"/> is one of the three NIST-curve DER signing identifiers,
+    /// <c>es256-der</c>, <c>es384-der</c> and <c>es512-der</c>: the only identifiers whose
+    /// signatures <see cref="DefaultCryptoProvider"/> can refuse for being a DER spelling of a
+    /// valid <c>(r, s)</c> other than the canonical one (issue #83). Read by identifier, not by
+    /// <see cref="KeyStoreAlgorithmSpec.Format"/>, which this table also sets to
+    /// <see cref="EcdsaSignatureFormat.Der"/> for Ed25519 and BLS, whose providers ignore it.
+    /// <see cref="CapableInMemoryKeyStore"/> and <see cref="KeyInstanceSigner"/> both read it, so
+    /// their messages for a signature that does not verify name a DER cause for the same
+    /// identifiers and for no others.
+    /// </summary>
+    internal static bool IsNistDerSignature(KeyStoreAlgorithmSpec spec) =>
+        spec.Algorithm == KeyStoreAlgorithms.Es256Der
+        || spec.Algorithm == KeyStoreAlgorithms.Es384Der
+        || spec.Algorithm == KeyStoreAlgorithms.Es512Der;
+
+    /// <summary>
     /// The length of the raw shared secret Z under one of this table's
     /// <see cref="KeyStoreOperation.KeyAgreement"/> identifiers: the curve's field size in bytes.
     /// <see cref="CapableInMemoryKeyStore"/> checks a shared secret it did not produce against it

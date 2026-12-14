@@ -573,6 +573,48 @@ public class CapableKeyStoreBoundaryTests
         crypto.SignCalls.Should().Be(1);
     }
 
+    [Theory]
+    [MemberData(nameof(KeyInstanceSignerTests.SignAlgorithmsAndWhetherTheyAreNistDer), MemberType = typeof(KeyInstanceSignerTests))]
+    public async Task AProviderSignatureUnderAnotherKey_NamesDerAsACause_OnlyForTheNistDerAlgorithms(
+        string id, KeyType keyType, bool isNistDer)
+    {
+        // The provider returns a well-formed signature in the algorithm's own encoding, made by
+        // another key of the same type, so verification fails on the key alone. The message may
+        // name a non-canonical DER encoding as a cause only where the algorithm's encoding is DER.
+        var data = "x"u8.ToArray();
+        using var other = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
+        var format = isNistDer ? EcdsaSignatureFormat.Der : EcdsaSignatureFormat.IeeeP1363;
+        var byOther = other.WithPrivateKey(privateKey => CapableStoreTestSupport.CryptoProvider.Sign(
+            keyType, privateKey, data, format));
+        CapableStoreTestSupport.CryptoProvider.Verify(keyType, other.PublicKey, data, byOther, format)
+            .Should().BeTrue("precondition: the signature is valid, in the algorithm's encoding, under the other key");
+        var crypto = new HostileCryptoProvider { SignReturns = () => (byte[])byOther.Clone() };
+        using var backend = new InMemoryKeyStoreBackend();
+        using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+        var (alias, instanceId) = await store.SeedAsync("k", keyType);
+        var request = new KeySignRequest(alias, instanceId, new KeyStoreAlgorithmId(id), data);
+
+        var thrown = (await FluentActions.Awaiting(() => store.SignAsync(request))
+            .Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+
+        thrown.Error.Should().Be(KeyStoreError.Unavailable);
+        thrown.InnerException.Should().BeNull("a signature that simply does not verify carries no inner exception");
+        crypto.SignCalls.Should().Be(1);
+        thrown.Message.Should().Contain("does not verify");
+        const string cause = "The cryptographic provider returned a signature that does not verify under the public " +
+            "key this store advertises for alias 'k'. The provider may have signed with a different key";
+        if (isNistDer)
+        {
+            thrown.Message.Should().Contain("non-canonical DER encoding", $"'{id}' signatures are DER");
+            thrown.Message.Should().Be(cause + " or returned a non-canonical DER encoding.");
+        }
+        else
+        {
+            thrown.Message.Should().NotContain("DER", $"'{id}' signatures are not DER");
+            thrown.Message.Should().Be(cause + ".");
+        }
+    }
+
     [Fact]
     public async Task AWronglySizedSharedSecret_IsRejected()
     {

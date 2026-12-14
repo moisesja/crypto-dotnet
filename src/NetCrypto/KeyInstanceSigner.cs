@@ -284,8 +284,10 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// <exception cref="CryptographicException">
     /// This signer's own check refused what the store returned: a <c>null</c> task; a <c>null</c>
     /// or empty signature; one of a length the algorithm does not allow; one the verifier cannot
-    /// process; or one that does not verify under this signer's public key, which includes a DER
-    /// signature that is not the canonical encoding of its <c>(r, s)</c> (see
+    /// process; or one that does not verify under this signer's public key, which for
+    /// <see cref="KeyStoreAlgorithms.Es256Der"/>, <see cref="KeyStoreAlgorithms.Es384Der"/> and
+    /// <see cref="KeyStoreAlgorithms.Es512Der"/> includes a signature that is not the canonical DER
+    /// encoding of its <c>(r, s)</c> (see
     /// <see cref="ICryptoProvider.Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>).
     /// A signature the store itself refuses reaches the caller as the store's
     /// <see cref="KeyStoreException"/> instead (see the class remarks).
@@ -389,10 +391,14 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
                 "The key store returned a signature that could not be checked against this signer's public key.", ex);
         }
 
+        // The DER cause is named for the three DER identifiers only: for any other identifier it
+        // would name an encoding the algorithm does not use.
         if (!verified)
             throw new CryptographicException(
                 "The key store returned a signature that does not verify under this signer's public key; " +
-                "the store may have signed with a different key or returned a non-canonical DER encoding.");
+                (KeyStoreAlgorithmTable.IsNistDerSignature(_spec)
+                    ? "the store may have signed with a different key or returned a non-canonical DER encoding."
+                    : "the store may have signed with a different key."));
 
         return copy;
     }
