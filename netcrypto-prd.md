@@ -107,6 +107,28 @@ Migrate `KeyType` (enum: Ed25519, X25519, P256, P384, Secp256k1, Bls12381G1, Bls
 - [ ] `MultibasePublicKey` on `KeyPair`/`PublicKeyReference`/`StoredKeyInfo` produces output identical to net-did for the same inputs (parity test: fixed Ed25519 key → expected `z6Mk…` string captured from net-did before migration).
 - [ ] Round-trip test per key type: `GetMulticodec` → `FromMulticodec` is identity for all 8 members; `FromMulticodec(unknown)` throws `ArgumentException` naming `codec` (issue #113).
 
+**Key-type dispatch (issue #78, 2.0.0).** A switch over `KeyType` in `src/` gives each member it can
+receive an explicit arm, and its default arm throws: an `ArgumentException` naming the parameter that
+carries the key type (NFR-3). The reference store's internal per-algorithm lookups
+(`KeyStoreAlgorithmTable.SignatureLengthOf` and `SharedSecretLengthOf`, the store's capability bound
+per operation) throw `ArgumentOutOfRangeException` for an entry they do not know. No default arm
+answers "valid", "nothing to check" or a key length for a value it does not know, so a member appended
+to the enum (ML-KEM and ML-DSA, #72) is refused until each switch handles it, instead of passing as a
+curve-less 32-byte key. `CapableInMemoryKeyStore` advertises Generate and Import for an
+explicit list of members, not for every value of the enum. Every member keeps the answers it had
+before #78; only values outside the enum, and arms that became explicit, changed.
+
+**The enum is not renumbered (owner decision D5, 2026-12-13).** No `Unspecified = 0` member is
+reserved, as #78 item 5 suggested, because renumbering would silently change the meaning of every
+persisted or serialized integer key type downstream. `default(KeyType)` stays `Ed25519`, so a record
+cannot tell an unset key type from Ed25519; a caller that needs that distinction carries it itself.
+
+- [ ] One test, driven by `Enum.GetValues<KeyType>()` and three values outside the enum (−1, one past
+  the largest member, `int.MaxValue`), runs every dispatcher. Each member gets the answers its
+  expectation row states, cross-checked against `DefaultKeyGenerator` output; each value outside the
+  enum is refused with the contracted parameter name; and a member with no row fails the test, listing
+  what every dispatcher did with it (shown by appending a temporary member, issue #78).
+
 ### FR-2 — Core crypto interfaces
 
 Migrate `ICryptoProvider` (both `Sign`/`Verify` overload pairs, `KeyAgreement`, `DeriveSharedSecret`) and `IKeyGenerator`, with XML docs intact.
@@ -124,7 +146,7 @@ Migrate verbatim, including: Ed25519 (NSec, 32-byte seed private keys), NIST ECD
 - [ ] Both BLS `Verify` overloads require compressed keys and signatures. G1 keys take a 48-byte public key and 96-byte signature, G2 keys a 96-byte public key and 48-byte signature. Uncompressed inputs return `false`. Decode private snapshots so both the managed length and flag checks and the native decoder see the same bytes.
 - [ ] Cross-format test: P-256 signature produced as DER verifies as DER and fails (returns `false`, no throw) when verified as IeeeP1363, and vice versa.
 - [ ] Two-party agreement test per ECDH-capable type (X25519, P-256, P-384, P-521): independently generated pairs derive byte-identical shared secrets from both sides; a non-ECDH key type (e.g. Ed25519) throws `ArgumentException` naming `keyType`.
-- [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. The overloads that take a format check it first, so an undefined format is named `format` whatever else is wrong. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113).
+- [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. The overloads that take a format check it first, so an undefined format is named `format` whatever else is wrong. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113). For a value outside the enum it does so before invoking any provider, since such a value has no key length (issue #78); a 32-byte X25519 key still reaches the provider, which refuses it.
 - [ ] Ed25519 sign/verify validated against RFC 8032 §7.1 test vectors (TEST 1–3 minimum: secret key, public key, message, expected signature).
 - [ ] secp256k1 signing emits low-S; verification accepts both a valid low-S compact signature and its high-S `(R, n-S)` equivalent through both overloads. Zero/out-of-range scalars, malformed lengths, wrong data, and wrong keys still return `false` without leaking backend exceptions (issue #23).
 - [ ] No type from NSec/NBitcoin/Nethermind appears in any public signature (NFR-1).
@@ -589,7 +611,13 @@ implements this interface's, and its other alias-only members belong to no inter
 - Requests: `KeyGenerateRequest`, `KeyImportRequest`, `KeyDeleteRequest`, `KeySignRequest`,
   `KeyBbsSignRequest`, `KeyAgreementRequest`, and (2.0.0, issue #117)
   `KeySignDigestRequest(Alias, InstanceId, Digest32)`. Like `KeySignRequest`, it validates nothing
-  itself; the store validates every field at entry and names `request`.
+  itself; the store validates every field at entry and names `request`. Two request records check
+  their enum property themselves (2.0.0, issue #78): `KeyGenerateRequest.KeyType` and
+  `KeyBbsPseudonymSignRequest.Profile` refuse a value outside their enum on the `init` accessor, so
+  the constructor, an object initializer and a `with` expression each throw an `ArgumentException`
+  naming the property, and a refused `with` leaves its source unchanged. They validate no other
+  field. The reference store still checks both values at entry, naming `request`, for a request
+  built around the accessor.
 - Results and receipts: `KeyMutationResult(Info, Replayed)`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
   `KeyDeletionOutcome`. Closed means closed to other assemblies except a friend assembly named in
@@ -886,7 +914,9 @@ shared `InMemoryKeyStoreBackend` (keys keyed by `(namespace, alias)`, mutation l
 receipt durability testable at all — over separate dictionaries both claims are vacuous. Of the
 taxonomy it produces `Unsupported`, `IdempotencyConflict`, and `Unavailable`; it never produces
 `AccessDenied`, `Throttled`, or `OutcomeUnknown`, because it has no remote call to be denied,
-throttled, or lost and its commit is a single locked write.
+throttled, or lost and its commit is a single locked write. It advertises Generate and Import for
+an explicit list of the eight key types, not for every value of the enum, so a member appended to
+`KeyType` is `Unsupported` there until it is listed (issue #78, FR-1).
 
 Request-based digest signing (issue #117) reports every failure inside its producer as
 `Unavailable` (rule 11), and the key-type refusal as `Unsupported`. A stored public key whose
@@ -1841,6 +1871,10 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   Other encodings, including compressed input and the one-byte SEC1 infinity encoding, pass
   through as the caller's original array. Strict import and decompression reject the infinity
   encoding (issue #129).
+- [ ] For Ed25519, X25519, BLS12-381 G1 and G2, which have no SEC1 point, `NormalizeToCompressed`
+  returns the caller's array and `EcPointValidator.EnsureOnCurve` does nothing, as before. For a key
+  type outside the enum, both throw `ArgumentException(keyType)`, as `ToUncompressed` does;
+  `NormalizeToCompressed` checks `publicKey` for `null` first (issue #78, FR-1).
 - [ ] For the four EC key types, `ToUncompressed` and `IsValidEcPoint` accept one SEC1 grammar:
   compressed (`0x02`/`0x03`; 33, 49 or 67 bytes for P-256, P-384 or P-521, and 33 for secp256k1)
   or uncompressed (`0x04`; 65, 97 or 133 bytes, and 65 for secp256k1). They
@@ -2096,7 +2130,10 @@ uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129)
 inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
 branches treat null as a failed point check, preserving their existing predicate contract
 (FR-6, FR-19 and issues #54 and #59). For the SEC1 types the predicate accepts only FR-19's
-grammar, so a hybrid encoding is `false` (issue #138).
+grammar, so a hybrid encoding is `false` (issue #138). A key type outside the enum is a fault in
+the call, not an answer about the bytes: `IsValidEcPoint` and `IsValidKeyLength` throw
+`ArgumentException(keyType)` for it, never `false` or `true`. `IsValidEcPoint` checks the key type
+before it reads `rawKey`, so this holds for a `null` key too (issue #78, FR-1).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
