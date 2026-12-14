@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using NBitcoin.Secp256k1;
 using NetCid;
@@ -90,14 +91,8 @@ public static class KeyTypeExtensions
             case KeyType.P521 when publicKey.Length == 133:
                 return NormalizeNistPoint(keyType, publicKey, 66);
 
-            case KeyType.Secp256k1 when publicKey.Length == 65 && publicKey[0] == 0x04:
-            {
-                if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
-                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
-                var compressed = new byte[33];
-                pubKey.WriteToSpan(compressed: true, compressed, out _);
-                return compressed;
-            }
+            case KeyType.Secp256k1 when publicKey.Length == 65:
+                return NormalizeSecp256k1Point(publicKey);
 
             default:
                 return publicKey;
@@ -137,8 +132,12 @@ public static class KeyTypeExtensions
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
-    /// <item><description>P-256, P-384, P-521 and secp256k1: a compressed or uncompressed SEC1
-    /// point on the curve.</description></item>
+    /// <item><description>P-256, P-384, P-521 and secp256k1: a SEC1 point on the curve, either
+    /// compressed (prefix <c>0x02</c> or <c>0x03</c>; 33, 49 or 67 bytes for P-256, P-384 or
+    /// P-521, and 33 for secp256k1) or uncompressed (prefix <c>0x04</c>; 65, 97 or 133 bytes, and
+    /// 65 for secp256k1), the grammar <see cref="ToUncompressed"/> accepts. A hybrid encoding
+    /// (prefix <c>0x06</c> or <c>0x07</c>) returns <c>false</c> even when it encodes a point on the
+    /// curve.</description></item>
     /// <item><description><see cref="KeyType.Bls12381G1"/> (48 bytes) and
     /// <see cref="KeyType.Bls12381G2"/> (96 bytes): the canonical compressed encoding of a point in
     /// the prime-order subgroup other than the identity, as draft-irtf-cfrg-bbs-signatures-10
@@ -181,7 +180,7 @@ public static class KeyTypeExtensions
                 case KeyType.P521:
                     return ValidateNistPoint(rawKey, ECCurve.NamedCurves.nistP521);
                 case KeyType.Secp256k1:
-                    return ECPubKey.TryCreate(rawKey, null, out _, out _);
+                    return TryParseSecp256k1PublicKey(rawKey, out _);
                 default:
                     return true; // Undefined values have no point check.
             }
@@ -208,6 +207,22 @@ public static class KeyTypeExtensions
         return compressed;
     }
 
+    private static byte[] NormalizeSecp256k1Point(byte[] publicKey)
+    {
+        // Validate and compress the same bytes even if the source array is later modified.
+        Span<byte> uncompressed = stackalloc byte[65];
+        publicKey.AsSpan().CopyTo(uncompressed);
+        if (uncompressed[0] != 0x04)
+            return publicKey;
+
+        if (!TryParseSecp256k1PublicKey(uncompressed, out var pubKey))
+            throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
+
+        var compressed = new byte[33];
+        pubKey.WriteToSpan(compressed: true, compressed, out _);
+        return compressed;
+    }
+
     private static void EnsureValidUncompressedNistPoint(KeyType keyType, ReadOnlySpan<byte> publicKey, int coordLen)
     {
         try
@@ -222,19 +237,65 @@ public static class KeyTypeExtensions
         }
     }
 
+    /// <summary>
+    /// The parse step of the secp256k1 gate, which receives the gate's checked copy and is a
+    /// parameter so tests can observe which buffer reaches it.
+    /// </summary>
+    internal delegate bool Secp256k1PublicKeyParser(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey);
+
+    /// <summary>
+    /// Applies the gate of
+    /// <see cref="TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, Secp256k1PublicKeyParser, out ECPubKey)"/>
+    /// and parses the checked copy with NBitcoin, which also checks that the point is on the curve.
+    /// </summary>
+    internal static bool TryParseSecp256k1PublicKey(
+        ReadOnlySpan<byte> publicKey, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        TryParseSecp256k1PublicKey(publicKey, NBitcoinParser, out pubKey);
+
+    /// <summary>
+    /// Applies the grammar of the secp256k1 gate, a SEC1 point either compressed (33 bytes, prefix
+    /// <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes, prefix <c>0x04</c>), and hands a copy
+    /// of the key that passes it to <paramref name="parse"/>. This gate exists because NBitcoin's
+    /// parser also accepts the SEC1 hybrid encodings (<c>0x06</c> or <c>0x07</c> ‖ X ‖ Y), which
+    /// this grammar excludes.
+    /// </summary>
+    /// <param name="publicKey">The encoded key.</param>
+    /// <param name="parse">The parse step, which receives the checked copy. Production code passes
+    /// NBitcoin's parser through
+    /// <see cref="TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, out ECPubKey)"/>.</param>
+    /// <param name="pubKey">When this method returns <see langword="true"/>, the key
+    /// <paramref name="parse"/> returned.</param>
+    /// <remarks>
+    /// The input is copied first, and the copy is both checked and parsed, so the prefix that was
+    /// checked is the prefix that is parsed even if the caller's array changes during the call.
+    /// </remarks>
+    internal static bool TryParseSecp256k1PublicKey(
+        ReadOnlySpan<byte> publicKey, Secp256k1PublicKeyParser parse, [NotNullWhen(true)] out ECPubKey? pubKey)
+    {
+        pubKey = null;
+        if (publicKey.Length is not (33 or 65))
+            return false;
+
+        Span<byte> copy = stackalloc byte[65];
+        copy = copy[..publicKey.Length];
+        publicKey.CopyTo(copy);
+
+        var wellFormed = copy.Length == 33 ? copy[0] is 0x02 or 0x03 : copy[0] == 0x04;
+        return wellFormed && parse(copy, out pubKey);
+    }
+
+    private static readonly Secp256k1PublicKeyParser NBitcoinParser = ParseWithNBitcoin;
+
+    private static bool ParseWithNBitcoin(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        ECPubKey.TryCreate(encoded, null, out _, out pubKey);
+
     private static byte[] ToUncompressedSecp256k1(byte[] publicKey)
     {
-        // Explicit length/prefix gate so a malformed buffer gets the contractual ArgumentException
-        // (NFR-3) and so the accepted grammar stays exactly the documented one — NBitcoin's parser
-        // would also take SEC1 *hybrid* encodings (0x06/0x07), which the NIST path rejects.
-        // TryCreate then both validates the point is on the curve and canonically re-encodes.
-        var wellFormed = publicKey.Length switch
-        {
-            33 => publicKey[0] is 0x02 or 0x03,
-            65 => publicKey[0] == 0x04,
-            _ => false,
-        };
-        if (!wellFormed || !ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
+        // TryParseSecp256k1PublicKey applies NetCrypto's grammar before NBitcoin's parser, so a
+        // malformed buffer or a hybrid encoding gets the contractual ArgumentException (NFR-3), as
+        // on the NIST path. Parsing validates that the point is on the curve, and the parsed key
+        // is re-encoded canonically.
+        if (!TryParseSecp256k1PublicKey(publicKey, out var pubKey))
         {
             throw new ArgumentException("Invalid secp256k1 public key: expected a valid 33-byte " +
                 "compressed or 65-byte uncompressed SEC1 point.", nameof(publicKey));
@@ -258,9 +319,11 @@ public static class KeyTypeExtensions
             }
             catch (CryptographicException ex)
             {
-                // X with no square-root solution (off-curve). Surface the NFR-3 contract type.
+                // X with no square-root solution (off-curve), or a prefix outside 0x02/0x03 that the
+                // decoder read after the caller's array changed during the call. Surface the NFR-3
+                // contract type.
                 throw new ArgumentException(
-                    $"Invalid compressed {keyType} public key: not a point on the curve.",
+                    $"Invalid compressed {keyType} public key: not a compressed SEC1 point on the curve.",
                     nameof(publicKey), ex);
             }
 

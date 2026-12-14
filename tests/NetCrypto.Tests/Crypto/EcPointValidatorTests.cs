@@ -235,7 +235,61 @@ public class EcPointValidatorTests
         act.Should().NotThrow();
     }
 
+    public static TheoryData<KeyType, byte> NistCurvesByNonCompressedPrefix
+    {
+        get
+        {
+            var data = new TheoryData<KeyType, byte>();
+            foreach (var keyType in new[] { KeyType.P256, KeyType.P384, KeyType.P521 })
+            {
+                foreach (var prefix in new byte[] { 0x00, 0x01, 0x04, 0x05, 0x06, 0x07, 0xFF })
+                    data.Add(keyType, prefix);
+            }
+
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(NistCurvesByNonCompressedPrefix))]
+    public void DecompressEcPoint_PrefixOutsideCompressedGrammar_ThrowsCryptographicException(KeyType keyType, byte prefix)
+    {
+        // Issue #138, adversarial round 1: the decoder read the prefix itself and took any byte
+        // other than 0x02 as odd Y. Its callers check the prefix on the caller's array first, so a
+        // writer changing byte 0 in between got the negated point. The decoder now refuses any
+        // prefix it would otherwise have had to interpret as a parity.
+        var encoding = Sec1HybridInputs.Compressed(keyType, oddY: false);
+        encoding[0] = prefix;
+
+        var act = () => DefaultCryptoProvider.DecompressEcPoint(encoding, NistCurve(keyType));
+        act.Should().ThrowExactly<CryptographicException>();
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256)]
+    [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
+    public void DecompressEcPoint_CompressedPrefixes_DecodeOppositeYParities(KeyType keyType)
+    {
+        var curve = NistCurve(keyType);
+
+        var even = DefaultCryptoProvider.DecompressEcPoint(Sec1HybridInputs.Compressed(keyType, oddY: false), curve);
+        var odd = DefaultCryptoProvider.DecompressEcPoint(Sec1HybridInputs.Compressed(keyType, oddY: true), curve);
+
+        (even.Q.Y![^1] & 1).Should().Be(0, "0x02 selects the point with even Y");
+        (odd.Q.Y![^1] & 1).Should().Be(1, "0x03 selects the point with odd Y");
+        odd.Q.X.Should().Equal(even.Q.X);
+    }
+
     // -------- Helpers --------
+
+    private static ECCurve NistCurve(KeyType keyType) => keyType switch
+    {
+        KeyType.P256 => ECCurve.NamedCurves.nistP256,
+        KeyType.P384 => ECCurve.NamedCurves.nistP384,
+        KeyType.P521 => ECCurve.NamedCurves.nistP521,
+        _ => throw new ArgumentOutOfRangeException(nameof(keyType)),
+    };
 
     private static (byte[] X, byte[] Y) DecompressForValidation(KeyType keyType, byte[] compressed)
     {

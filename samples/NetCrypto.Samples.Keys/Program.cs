@@ -156,6 +156,12 @@ Console.WriteLine($"  Genuine point on curve:  {KeyType.P256.IsValidEcPoint(comp
 Console.WriteLine($"  Off-curve (1,1) point:   {KeyType.P256.IsValidEcPoint(offCurve)}");
 Check(KeyType.P256.IsValidEcPoint(compressed), "genuine P-256 point accepted");
 Check(!KeyType.P256.IsValidEcPoint(offCurve), "off-curve point rejected");
+// A SEC1 hybrid encoding (0x06/0x07 || X || Y) of a genuine point is refused:
+// only the compressed and uncompressed encodings are accepted.
+var hybrid = (byte[])ethUncompressed.Clone();
+hybrid[0] = (byte)((ethUncompressed[^1] & 1) == 0 ? 0x06 : 0x07); // the prefix states Y's parity
+Console.WriteLine($"  Hybrid (0x{hybrid[0]:X2}) secp256k1: {KeyType.Secp256k1.IsValidEcPoint(hybrid)}");
+Check(!KeyType.Secp256k1.IsValidEcPoint(hybrid), "hybrid secp256k1 encoding rejected");
 // BLS12-381 public keys are checked the way draft-10 §4.2.4.6 requires: a
 // canonical compressed point, in the prime-order subgroup, and not the identity
 // (0xC0 then zeros — the public key of the zero secret key, under which anyone

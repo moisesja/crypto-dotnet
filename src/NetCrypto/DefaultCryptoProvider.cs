@@ -365,11 +365,16 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
 
     /// <summary>
     /// Decompress a compressed SEC1 EC point using the curve equation y² = x³ - 3x + b (mod p).
-    /// Works for NIST P-256, P-384, and P-521 (all have p ≡ 3 mod 4).
+    /// Works for NIST P-256, P-384, and P-521 (all have p ≡ 3 mod 4). A prefix other than
+    /// <c>0x02</c> or <c>0x03</c> throws <see cref="CryptographicException"/>.
     /// </summary>
     internal static ECParameters DecompressEcPoint(ReadOnlySpan<byte> compressedPoint, ECCurve curve)
     {
+        // The prefix is read once and decoded as read, so a byte outside the compressed grammar is
+        // never decoded as a parity.
         var prefix = compressedPoint[0];
+        if (prefix is not (0x02 or 0x03))
+            throw new CryptographicException("Invalid compressed EC point prefix: expected 0x02 or 0x03.");
         var coordLen = compressedPoint.Length - 1;
         var xBytes = compressedPoint[1..].ToArray();
 
@@ -386,7 +391,7 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
         var y = BigInteger.ModPow(rhs, (p + 1) / 4, p);
 
         // 0x02 = even y, 0x03 = odd y
-        if ((prefix == 0x02) != y.IsEven)
+        if (y.IsEven == (prefix == 0x03))
             y = p - y;
 
         var yBytes = y.ToByteArray(isUnsigned: true, isBigEndian: true);
@@ -410,14 +415,17 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     }
 
     /// <summary>
-    /// Decompress a secp256k1 compressed point using NBitcoin and return (X, Y) coordinates.
+    /// Parse a secp256k1 point through
+    /// <see cref="KeyTypeExtensions.TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, out ECPubKey)"/>
+    /// (compressed or uncompressed SEC1) and return its (X, Y) coordinates. Its caller passes a
+    /// compressed point.
     /// </summary>
     /// <param name="compressedPoint">The point to decompress.</param>
     /// <param name="paramName">The caller's public parameter that carries the point, named by the
     /// <see cref="ArgumentException"/> for a point that is not on the curve (NFR-3).</param>
     internal static (byte[] X, byte[] Y) DecompressSecp256k1Point(ReadOnlySpan<byte> compressedPoint, string paramName)
     {
-        if (!ECPubKey.TryCreate(compressedPoint, null, out _, out var pubKey))
+        if (!KeyTypeExtensions.TryParseSecp256k1PublicKey(compressedPoint, out var pubKey))
             throw new ArgumentException("Invalid secp256k1 compressed point.", paramName);
         var uncompressed = new byte[65];
         pubKey.WriteToSpan(compressed: false, uncompressed, out _);
