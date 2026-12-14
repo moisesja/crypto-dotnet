@@ -106,6 +106,21 @@ Migrate `KeyType` (enum: Ed25519, X25519, P256, P384, Secp256k1, Bls12381G1, Bls
 - [ ] All six types compile in namespace `NetCrypto` with public surface byte-identical to source (verified by API-surface diff, NFR-1).
 - [ ] `MultibasePublicKey` on `KeyPair`/`PublicKeyReference`/`StoredKeyInfo` produces output identical to net-did for the same inputs (parity test: fixed Ed25519 key → expected `z6Mk…` string captured from net-did before migration).
 - [ ] Round-trip test per key type: `GetMulticodec` → `FromMulticodec` is identity for all 8 members; `FromMulticodec(unknown)` throws `ArgumentException` naming `codec` (issue #113).
+- [ ] **Reading a `MultibasePublicKey` back (issue #83, owner decision D4).** NetCrypto adds no
+  decoder: `NetCid.Multikey.TryDecode` is the strict inverse of `MultibasePublicKey`. For every
+  member of `Enum.GetValues<KeyType>()`, a generated key's `MultibasePublicKey` on `KeyPair`,
+  `KeyPairSigner`, `PublicKeyReference` and `StoredKeyInfo` decodes to `GetMulticodec()` and
+  `PublicKey`. For one fixed Ed25519 key, the same bytes in base32 (`b`, `B`), base36 (`k`, `K`) and
+  base64url (`u`) are read by `NetCid.Multibase.Decode` (control) and refused by
+  `Multikey.TryDecode`, as are mixed-case base32/base36 bodies, a non-minimal multicodec varint,
+  surrounding whitespace or a byte-order mark, a `Z` prefix and a leading zero byte. An uncompressed
+  EC key held by a `KeyPair`, `PublicKeyReference`, `StoredKeyInfo` or `KeyInstanceSigner` is
+  encoded as given and refused by `Multikey.TryDecode`. `Multikey.TryDecode` does not check the
+  point: a P-256 or secp256k1 `x` with no curve point and the BLS12-381 identity decode, and
+  `IKeyGenerator.FromPublicKey` refuses them, naming `publicKey`. The XML docs of every
+  `MultibasePublicKey` say to decode with `Multikey.TryDecode` or `Decode`, to follow it with
+  `FromPublicKey`, and not to read keys with `Multibase.Decode`. These tests pin NetCid 1.6.0's
+  behavior.
 
 **Key-type dispatch (issue #78, 2.0.0).** A switch over `KeyType` in `src/` gives each member it can
 receive an explicit arm, and its default arm throws: an `ArgumentException` naming the parameter that
@@ -150,6 +165,31 @@ Migrate verbatim, including: Ed25519 (NSec, 32-byte seed private keys), NIST ECD
 - [ ] A key type that cannot sign, X25519 or a value outside the enum, makes both `Sign` overloads and both `Verify` overloads throw `ArgumentException` naming `keyType`. The overloads that take a format check it first, so an undefined format is named `format` whatever else is wrong. `KeyPairSigner.SignAsync` over this provider reports the same exception for such a key pair, whatever the length of its private key (issue #113). For a value outside the enum it does so before invoking any provider, since such a value has no key length (issue #78); a 32-byte X25519 key still reaches the provider, which refuses it.
 - [ ] Ed25519 sign/verify validated against RFC 8032 §7.1 test vectors (TEST 1–3 minimum: secret key, public key, message, expected signature).
 - [ ] secp256k1 signing emits low-S; verification accepts both a valid low-S compact signature and its high-S `(R, n-S)` equivalent through both overloads. Zero/out-of-range scalars, malformed lengths, wrong data, and wrong keys still return `false` without leaking backend exceptions (issue #23).
+- [ ] secp256k1 `Verify`, through both overloads, accepts a public key only in FR-19's SEC1
+  grammar: compressed (33 bytes, `0x02`/`0x03`) or uncompressed (65 bytes, `0x04`). The hybrid
+  encoding (`0x06`/`0x07` ‖ X ‖ Y) of the signing key's own point, with the prefix parity matching
+  Y and a signature valid for that point, returns `false`, while the compressed and uncompressed
+  forms of the point verify the same signature. Tests cover both prefixes deterministically (G,
+  private scalar 1, and −G, private scalar n − 1). The key is checked and parsed on one private
+  copy through FR-19's shared gate (issue #83).
+- [ ] **Strict DER (issue #83, owner decision D3).** NIST-curve ECDSA verification with
+  `EcdsaSignatureFormat.Der`, and the four-argument `Verify`, accepts a signature only if it is the
+  DER encoding of `SEQUENCE { INTEGER r, INTEGER s }` with `r > 0` and `s > 0`, byte for byte, so
+  each `(r, s)` has one accepted spelling. The check runs after the public-key import, so a
+  malformed key is still `ArgumentException(publicKey)`, and before the platform verifier, on a
+  private copy of the signature, so the answer does not depend on the operating system. Each of the
+  following returns `false` and never throws, on P-256, P-384 and P-521 where the property exists:
+  the sign byte removed from `r` or `s`; an extra leading zero on `r` or `s`; a long-form `SEQUENCE`
+  or `INTEGER` length where the short form applies, and a two-octet length; trailing bytes (1, 2
+  and 16 bytes, all-zero and non-zero fills, and a 1 MiB tail); a third `INTEGER`. These rows are
+  built from the RFC 6979 A.2.5–A.2.7 published signatures, so their decoded `(r, s)` is the valid
+  pair and only the strictness rule can refuse them. Also refused: a single `INTEGER`, a negative
+  value, `r = 0`, `s = 0`, empty and one-byte input, 1 MiB of zeros. The canonical published
+  signature and its `(R, n − S)` twin verify. The strict reader agrees with a
+  `System.Formats.Asn1` oracle (decode in DER mode, require positive values, re-encode, compare
+  bytes). Signatures from `Sign` with `Der` verify, including sign-padded values and, on P-521,
+  values shorter than the field. The tests have no OS-specific skip or branch. IEEE P1363 is
+  unchanged.
 - [ ] No type from NSec/NBitcoin/Nethermind appears in any public signature (NFR-1).
 
 ### FR-4 — KDFs
@@ -1421,21 +1461,28 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
   `CryptographicException` for an off-curve / out-of-range / identity point whose coordinates pass the
-  length check in the next criterion. The guarantee is stated in the
+  exact-width check in the next criterion. The guarantee is stated in the
   method's XML doc and covered by a regression test using a *fabricated, self-consistent* (valid-length but
   off-curve) JWK — so consumers doing `ExtractPublicKey → DeriveSharedSecret` on an untrusted `epk` inherit
   the defense by default.
-- [ ] **EC coordinate encoding (issue #140).** `ExtractPublicKey` checks the decoded length of `x` and
-  `y` before the on-curve check. An empty coordinate, or one longer than the curve's coordinate width
-  (32 bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521), throws `ArgumentException(jwk)`. It is
-  a malformed encoding. It is never read as the integer zero and never reported as the invalid-curve
-  `CryptographicException`, which stays the answer for coordinates that pass this length check but are
-  out of range, off the curve or the identity.
-  **Short, non-empty coordinate (decision, with issue #83).** RFC 7518 §6.2.1.2–3 requires the full
-  coordinate width. Issue #83 requires exactly that width, so any other length, short or long, becomes
-  `ArgumentException(jwk)`. Until then a short non-empty coordinate is read as a big-endian value with
-  its leading zero bytes omitted: it is accepted when that value is a point on the curve, with `x`
-  restored to full width, and otherwise refused by the on-curve check with `CryptographicException`.
+- [ ] **EC coordinate encoding (issues #140, #83).** `ExtractPublicKey` checks the decoded length of
+  `x`, then `y`, before the on-curve check. Each must be exactly the curve's coordinate width: 32
+  bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521 (RFC 7518 §6.2.1.2–3: "MUST be the full
+  size of a coordinate for the curve"). A coordinate of any other length, empty, shorter or longer,
+  throws `ArgumentException(jwk)`: it is a malformed encoding. An empty coordinate is never read as
+  the integer zero, and a shorter one is never read as a value with its leading zero bytes left out,
+  even when that value is a point on the curve. Neither is reported as the invalid-curve
+  `CryptographicException`, which stays the answer for full-width coordinates that are out of
+  range, off the curve or the identity. Until #83 (2.0.0), a short non-empty coordinate was read as
+  such a value: accepted when it was a point on the curve, with `x` restored to full width, and
+  otherwise refused with `CryptographicException`. Tests drop the leading zero byte of a real key's
+  coordinate on all four curves, so the trimmed value is on the curve and only the width rule can
+  refuse it.
+- [ ] **Full-width export (issue #83).** `ToPublicJwk(KeyType, byte[])` (compressed or uncompressed
+  input), `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` convenience methods
+  write `x` and `y` at the curve's full coordinate width, including a coordinate whose first byte is
+  `0x00`, so `ExtractPublicKey` accepts every JWK they write. Tests with fixed keys whose `x` or `y`
+  starts with `0x00` cover all four curves and all six writers.
 - [ ] **BLS12-381 JWKs (issue #54):** for an OKP JWK with `crv` `BLS12381G1` or `BLS12381G2`, `ExtractPublicKey`
   applies FR-6's BLS import rule to `x` and throws `ArgumentException(jwk)` for a wrong length, the identity, an
   off-curve or outside-the-subgroup point, or a non-canonical encoding. (`ArgumentException`, not the EC
@@ -1901,18 +1948,19 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   or uncompressed (`0x04`; 65, 97 or 133 bytes, and 65 for secp256k1). They
   refuse a hybrid encoding (`0x06`/`0x07`) even when it is a point on the curve with matching
   parity: `ToUncompressed` throws `ArgumentException(publicKey)` and `IsValidEcPoint` returns
-  `false`. For secp256k1 both apply one shared internal gate before parsing, because NBitcoin's
-  parser also accepts hybrid encodings (issue #138). `NormalizeToCompressed` does not recognize a
+  `false`. For secp256k1 both, and `DefaultCryptoProvider.Verify` (issue #83, FR-3), apply one
+  shared internal gate before parsing, because NBitcoin's parser also accepts hybrid encodings
+  (issue #138). `NormalizeToCompressed` does not recognize a
   hybrid input and passes it through unchanged, like any other encoding it does not convert.
   These three methods never decode a prefix byte outside this grammar, even when the caller's
   array changes during the call: the NIST decompressor refuses any prefix but `0x02`/`0x03`, and
   the secp256k1 gate checks and parses one copy of the key. Tests cover both prefixes with
   matching parity on all four types. Race tests run a writer against byte 0 of the caller's array
-  during `ToUncompressed` (all four types), `JwkConverter.ToPublicJwk` (secp256k1 and P-256) and
-  `NormalizeToCompressed` (secp256k1). Deterministic tests cover the NIST decompressor and which
-  buffer the secp256k1 gate hands to its parse step. Tests of the compiled code check that
-  NBitcoin's public-key parser is called only from that step and from `VerifySecp256k1`
-  (issue #83), and that the overload production code calls hands the caller's span only to the
+  during `ToUncompressed` (all four types), `JwkConverter.ToPublicJwk` (secp256k1 and P-256),
+  `NormalizeToCompressed` (secp256k1) and `DefaultCryptoProvider.Verify` (secp256k1, issue #83).
+  Deterministic tests cover the NIST decompressor and which buffer the secp256k1 gate hands to its
+  parse step. Tests of the compiled code check that NBitcoin's public-key parser is called only
+  from that step, and that the overload production code calls hands the caller's span only to the
   gate.
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
@@ -2175,6 +2223,35 @@ the call, not an answer about the bytes: `IsValidEcPoint` and `IsValidKeyLength`
 `ArgumentException(keyType)` for it, never `false` or `true`. `IsValidEcPoint` checks the key type
 before it reads `rawKey`, so this holds for a `null` key too (issue #78, FR-1).
 
+**One accepted encoding, and what is still not unique (issue #83).** Code that compares keys or
+signatures as bytes or text (deny lists, key pinning, replay caches, deduplication, RFC 7638 JWK
+thumbprints) needs to know which inputs NetCrypto accepts in one spelling only. Since 2.0.0:
+
+- An EC JWK's `x` and `y` must be the curve's full coordinate width (FR-8), in unpadded base64url
+  whose unused bits are zero, so two EC JWKs that `ExtractPublicKey` accepts for the same point
+  carry the same `x` and `y` strings. `ToPublicJwk` writes that form.
+- A secp256k1 public key is decoded by `Verify`, `ToUncompressed` and `IsValidEcPoint` only as SEC1
+  compressed or uncompressed, never hybrid (FR-3, FR-19).
+- A NIST-curve DER signature is accepted by `Verify` only as the DER encoding of its `(r, s)`
+  (FR-3).
+- `MultibasePublicKey` writes one string per key, and `NetCid.Multikey.TryDecode` reads only that
+  string (FR-1).
+
+Still more than one accepted spelling, by specification or by design:
+
+- Every ECDSA key type accepts `(R, S)` and `(R, n − S)`, in both signature formats (FR-3).
+- A P-256, P-384, P-521 or secp256k1 public key is accepted both compressed and uncompressed by
+  `Verify`, `ToUncompressed` and `IsValidEcPoint`, and the NIST curves also by `DeriveSharedSecret`.
+- Ed25519 and X25519 public keys are checked for length only (above), and RFC 7748 masks bit 255 of
+  an X25519 public key, so two 32-byte strings give the same shared secret.
+- `NetCid.Multibase.Decode` reads one key from six bases, and base32 and base36 in any case.
+
+So replay protection binds to the signed message (a nonce, `jti` or digest), never to signature
+or key bytes, and keys are compared only after decoding to one canonical form: for an EC key,
+`NormalizeToCompressed` and then `IKeyGenerator.FromPublicKey`, which accepts only a valid
+compressed SEC1 point; for a multibase key, `Multikey.TryDecode` and then `FromPublicKey`; for a
+JWK, `ExtractPublicKey`, which returns the compressed point.
+
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
 `Sign` throw `DllNotFoundException` when they reach native key generation or scalar import.
@@ -2434,6 +2511,7 @@ Normative completeness check for concept §8 package-level criterion 6 ("surface
 | Primitive | Vector source |
 |---|---|
 | Ed25519 | RFC 8032 §7.1 (TEST 1–3) |
+| NIST ECDSA strict DER (P-256, P-384, P-521) | RFC 6979 Appendix A.2.5 (P-256, SHA-256), A.2.6 (P-384, SHA-384), A.2.7 (P-521, SHA-512), messages "sample" and "test": published public keys and `(r, s)`. The canonical DER is written by hand from the published hex and checked against the published numbers with `System.Formats.Asn1`; every non-canonical row is derived from it. Rows no published vector supports (P-521 `s` with a sign byte) use bounded signing loops (issue #83) |
 | HKDF | RFC 5869 Appendix A (cases 1, 3) |
 | SHA-2 | FIPS 180-4 known answers ("abc", "") |
 | Keccak-256 | Known answers in FR-11 + differential vs. test-only reference |
