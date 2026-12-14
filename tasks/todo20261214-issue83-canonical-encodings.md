@@ -141,7 +141,8 @@ draft-multiformats-multibase-08 Appendix D.1 Table 1; RFC 4648 §6 and §3.5; mu
 - [x] Round-1 wording and test-gap items applied (`9b60fae`, `605c10d`). No second round (L43).
 - [x] Merge `origin/main` after #145 merged (`db6099d`).
 - [x] Final build, full suite, samples, `ApiCoverageCheck`, sv-SE run on the head.
-- [ ] Push, open the PR against `main`, no closing keywords; `closingIssuesReferences` empty.
+- [x] Push, open the PR against `main`, no closing keywords: PR #146, opened at head `c073733`, base
+      `main` @ `5d004c0`; `gh pr view 146 --json closingIssuesReferences` → `[]`.
 
 ## Revert proofs
 
