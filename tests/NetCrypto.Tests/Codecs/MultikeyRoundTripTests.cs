@@ -9,7 +9,11 @@ namespace NetCrypto.Tests.Codecs;
 /// <c>MultibasePublicKey</c> (base58btc <c>z</c> + multicodec varint + raw key), so one key has one
 /// string. NetCrypto adds no decoder (owner decision D4); these tests pin the NetCid 1.6.0 behavior
 /// the XML docs rely on. Each refused input is a single change to a valid string, so a decoder
-/// that let that change through would accept it as the same key.
+/// that let that change through would accept it as the same key. The other-base and mixed-case
+/// rows are spellings <c>NetCid.Multibase.Decode</c> reads; most of the other second spellings
+/// (non-minimal varints, whitespace, a byte-order mark, a <c>Z</c> prefix) are refused by
+/// <c>Multibase.Decode</c> and <c>Multicodec.Decode</c> too, so those rows guard against a looser
+/// decoder, not against <c>Multibase.Decode</c>.
 /// </summary>
 public class MultikeyRoundTripTests
 {
