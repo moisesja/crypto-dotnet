@@ -292,9 +292,11 @@ public static class KeyTypeExtensions
             }
             catch (CryptographicException ex)
             {
-                // X with no square-root solution (off-curve). Surface the NFR-3 contract type.
+                // X with no square-root solution (off-curve), or a prefix outside 0x02/0x03 that the
+                // decoder read after the caller's array changed during the call. Surface the NFR-3
+                // contract type.
                 throw new ArgumentException(
-                    $"Invalid compressed {keyType} public key: not a point on the curve.",
+                    $"Invalid compressed {keyType} public key: not a compressed SEC1 point on the curve.",
                     nameof(publicKey), ex);
             }
 

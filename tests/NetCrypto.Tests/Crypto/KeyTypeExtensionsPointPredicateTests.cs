@@ -108,7 +108,8 @@ public class KeyTypeExtensionsPointPredicateTests
     public void IsValidEcPoint_RealPointInAWrongShape_ReturnsFalse(KeyType keyType, bool oddY, string shape)
     {
         // Each input is a genuine point's compressed or uncompressed encoding with only its length or
-        // its prefix/length pairing broken, so a false here is the shape check and not the curve check.
+        // its prefix/length pairing broken: the point itself is valid, and only the encoding's shape
+        // is wrong.
         var compressed = Sec1HybridInputs.Compressed(keyType, oddY);
         var uncompressed = keyType.ToUncompressed(compressed);
         keyType.IsValidEcPoint(compressed).Should().BeTrue("precondition: the compressed form of the point is valid");

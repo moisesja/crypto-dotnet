@@ -1842,7 +1842,8 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   through as the caller's original array. Strict import and decompression reject the infinity
   encoding (issue #129).
 - [ ] For the four EC key types, `ToUncompressed` and `IsValidEcPoint` accept one SEC1 grammar:
-  compressed (`0x02`/`0x03`, 33/49/67 bytes) or uncompressed (`0x04`, 65/97/133 bytes). They
+  compressed (`0x02`/`0x03`; 33, 49 or 67 bytes for P-256, P-384 or P-521, and 33 for secp256k1)
+  or uncompressed (`0x04`; 65, 97 or 133 bytes, and 65 for secp256k1). They
   refuse a hybrid encoding (`0x06`/`0x07`) even when it is a point on the curve with matching
   parity: `ToUncompressed` throws `ArgumentException(publicKey)` and `IsValidEcPoint` returns
   `false`. For secp256k1 both apply one shared internal gate before parsing, because NBitcoin's
@@ -1851,7 +1852,9 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   These three methods never decode a prefix byte outside this grammar, even when the caller's
   array changes during the call: the NIST decompressor refuses any prefix but `0x02`/`0x03`, and
   the secp256k1 gate checks and parses one copy of the key. Tests cover both prefixes with
-  matching parity on all four types, and race a writer against byte 0 of the caller's array.
+  matching parity on all four types. Race tests run a writer against byte 0 of the caller's array
+  during `ToUncompressed` (all four types), `JwkConverter.ToPublicJwk` (secp256k1 and P-256) and
+  `NormalizeToCompressed` (secp256k1), and a deterministic test covers the NIST decompressor.
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the

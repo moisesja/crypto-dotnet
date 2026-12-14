@@ -415,7 +415,9 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     }
 
     /// <summary>
-    /// Decompress a secp256k1 compressed point using NBitcoin and return (X, Y) coordinates.
+    /// Parse a secp256k1 point through <see cref="KeyTypeExtensions.TryParseSecp256k1PublicKey"/>
+    /// (compressed or uncompressed SEC1) and return its (X, Y) coordinates. Its caller passes a
+    /// compressed point.
     /// </summary>
     /// <param name="compressedPoint">The point to decompress.</param>
     /// <param name="paramName">The caller's public parameter that carries the point, named by the

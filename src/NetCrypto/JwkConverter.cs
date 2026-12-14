@@ -24,7 +24,8 @@ public static class JwkConverter
     /// <paramref name="publicKey"/>.</exception>
     /// <exception cref="CryptographicException">For an EC key type, an uncompressed point not on the
     /// curve; or, for P-256, P-384 or P-521, a compressed point whose x is not the x-coordinate of a
-    /// point on the curve.</exception>
+    /// point on the curve, or whose prefix changes during the call to a byte other than
+    /// <c>0x02</c>/<c>0x03</c>.</exception>
     public static JsonWebKey ToPublicJwk(KeyType keyType, byte[] publicKey)
     {
         ArgumentNullException.ThrowIfNull(publicKey);

@@ -10,8 +10,8 @@ namespace NetCrypto.Tests.Crypto;
 /// Issue #138, adversarial round 1: a prefix byte outside the SEC1 grammar must never be decoded,
 /// even when it is written to the caller's array during the call. Several paths checked the prefix
 /// on the caller's array and then let a decoder read it again
-/// (<c>DecompressEcPoint</c> for the NIST curves; NBitcoin, which reads it once for the grammar and
-/// again for the parity, for secp256k1). A writer changing byte 0 between the two reads got the
+/// (<c>DecompressEcPoint</c> for the NIST curves; for secp256k1, NBitcoin's parser, which can read it
+/// once for the grammar and again for the parity). A writer changing byte 0 between the two reads got the
 /// negated point, or a refusal of a valid key. The NIST decoder now refuses a prefix outside the
 /// compressed grammar, and the secp256k1 paths check and parse one private copy.
 /// </summary>
@@ -24,9 +24,16 @@ namespace NetCrypto.Tests.Crypto;
 /// never decodes that value, so these tests cannot fail spuriously; a refusal with the
 /// method's documented exception is an allowed outcome. They detect a regression only where the
 /// writer runs at the same time as the call, which needs two or more cores; on a single CPU the race
-/// is almost never hit and they pass against broken code too. The deterministic test of the NIST
-/// decoder is <c>EcPointValidatorTests.DecompressEcPoint_PrefixOutsideCompressedGrammar_…</c>.
+/// is almost never hit and they pass against broken code too. The class runs in a collection with
+/// parallelization disabled, so other test classes do not compete for the cores while it runs.
+/// Whether NBitcoin reads the secp256k1 prefix twice depends on how the JIT compiled its parser.
+/// With the secp256k1 gate parsing the caller's span instead of its copy, the two secp256k1 rows
+/// failed when this class ran alone, and in a full run with <c>DOTNET_TieredPGO=0</c>, but not in
+/// a full run with the default runtime settings; no other row depends on that copy. The
+/// deterministic test of the NIST decoder is
+/// <c>EcPointValidatorTests.DecompressEcPoint_PrefixOutsideCompressedGrammar_…</c>.
 /// </remarks>
+[Collection(nameof(Sec1PrefixChangingDuringCallTests))]
 public class Sec1PrefixChangingDuringCallTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);
@@ -119,8 +126,8 @@ public class Sec1PrefixChangingDuringCallTests
                 return JwkYParity(jwk) == 1 ? $"y = {jwk.Y}" : null;
             }
             // The converter's prefix check refuses 0x06 with ArgumentException; the NIST decoder
-            // refuses it with CryptographicException, which ToPublicJwk documents for its NIST
-            // compressed input.
+            // refuses it with CryptographicException, which ToPublicJwk documents for a NIST
+            // compressed key whose prefix changes during the call.
             catch (ArgumentException ex) when (IsDocumentedRefusal(ex))
             {
                 return null;
@@ -209,3 +216,10 @@ public class Sec1PrefixChangingDuringCallTests
 
     private static int JwkYParity(JsonWebKey jwk) => Multibase.Decode("u" + jwk.Y)[^1] & 1;
 }
+
+/// <summary>
+/// Runs <see cref="Sec1PrefixChangingDuringCallTests"/> with no other test class in parallel, so
+/// other tests do not compete with the writer thread and the call for the cores.
+/// </summary>
+[CollectionDefinition(nameof(Sec1PrefixChangingDuringCallTests), DisableParallelization = true)]
+public class Sec1PrefixChangingDuringCallCollection;
