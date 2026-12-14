@@ -11,7 +11,8 @@ namespace NetCrypto.Tests.Jwk;
 /// <c>crv</c> its <c>kty</c> does not support, by naming the supported values. A JWK usually comes from
 /// another party (a JWE <c>epk</c>, a DID document, a JWKS), so the message never repeats the JWK's text:
 /// not its length and not its control characters. The refusal of a malformed coordinate, and every message
-/// in its inner-exception chain, does not repeat the coordinate either. A later message that names the
+/// in its inner-exception chain, does not repeat the coordinate either: the chain is the same for another
+/// malformed coordinate, and no message in it carries control characters. A later message that names the
 /// curve names the supported curve <c>crv</c> matched. Each refusal still names <c>jwk</c> (#113).
 /// </summary>
 public class JwkConverterMessageTests
@@ -159,17 +160,14 @@ public class JwkConverterMessageTests
             ? string.Concat(Enumerable.Repeat("*" + Marker, (1 << 20) / (1 + Marker.Length)))
             : Marker + LogInjection;
 
-        var refusal = CoordinateRefusal(WithCoordinate(coordinate, value));
+        var chain = Chain(CoordinateRefusal(WithCoordinate(coordinate, value)));
 
-        refusal.Message.Should().Be(CoordinateRefusal(WithCoordinate(coordinate, AnotherMalformedCoordinate)).Message,
-            "the message must not depend on the value: another malformed value at this coordinate gets the same message");
-
-        // ToString() prints every message in the inner-exception chain (today the decoder's FormatException,
-        // whose message is fixed), so each one is held to the rules the refusal's own message meets.
-        for (Exception? exception = refusal; exception is not null; exception = exception.InnerException)
+        // ToString() prints every message in the inner-exception chain (today the refusal and the decoder's
+        // FormatException), so each one is held to the rules the refusal's own message meets: bounded, no
+        // control character, no marker.
+        foreach (var (type, message) in chain)
         {
-            var message = exception.Message;
-            var which = exception.GetType().Name;
+            var which = type.Name;
             message.Length.Should().BeLessThanOrEqualTo(MessageBound,
                 $"the {which} message must not grow with the coordinate");
             // Compared as chars, so the check is ordinal under any culture (a culture-aware search ignores NUL).
@@ -178,6 +176,15 @@ public class JwkConverterMessageTests
             message.Where(char.IsControl).Should().BeEmpty($"the {which} message carries no control character at all");
             message.Should().NotContain(Marker, $"the {which} message must not repeat the coordinate");
         }
+
+        // The marker check cannot see a piece of the coordinate shorter than the marker. So the chain is
+        // compared with the chain for another malformed coordinate: the same number of exceptions, in the same
+        // order, each of the same type with the same message. The items are tuples, whose equality compares
+        // the strings ordinally, so culture cannot make two messages equal. This checks that no message in the
+        // chain depends on the value; it does not fix the wording of any of them, the decoder's included.
+        chain.Should().Equal(Chain(CoordinateRefusal(WithCoordinate(coordinate, AnotherMalformedCoordinate))),
+            "no message in the chain may depend on the value: another malformed value at this coordinate gets " +
+            "the same exceptions with the same messages");
     }
 
     [Theory]
@@ -330,6 +337,15 @@ public class JwkConverterMessageTests
     private static ArgumentException CoordinateRefusal(JsonWebKey jwk) =>
         FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk").Which;
+
+    // Each exception in the chain, outermost first, as its type and its message.
+    private static List<(Type Type, string Message)> Chain(Exception exception)
+    {
+        var chain = new List<(Type Type, string Message)>();
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+            chain.Add((current.GetType(), current.Message));
+        return chain;
+    }
 
     // The refusal carries the fixed message only: no inner exception (which ToString() prints) and no Data
     // (which structured loggers may record), so neither can carry the JWK's text either.
