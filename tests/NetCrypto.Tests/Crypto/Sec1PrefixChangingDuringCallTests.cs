@@ -27,10 +27,12 @@ namespace NetCrypto.Tests.Crypto;
 /// is almost never hit and they pass against broken code too. The class runs in a collection with
 /// parallelization disabled, so other test classes do not compete for the cores while it runs.
 /// Whether NBitcoin reads the secp256k1 prefix twice depends on how the JIT compiled its parser, so
-/// the two secp256k1 rows can miss a gate that parses the caller's span instead of its copy;
+/// the three secp256k1 rows that hand the caller's array to the gate (<c>ToUncompressed</c>,
+/// <c>ToPublicJwk</c> and <c>Verify</c>) can miss a gate that parses the caller's span instead of its
+/// copy, or a call site that parses the caller's span without the gate;
 /// <see cref="Secp256k1PublicKeyGateTests"/> checks deterministically which buffer the gate hands to
-/// its parse step, and that NBitcoin's parser is called only from that step and from
-/// <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83). No other row here depends on that copy.
+/// its parse step, and that NBitcoin's parser is called only from that step. No other row here
+/// depends on that copy.
 /// The deterministic test of the NIST decoder is
 /// <c>EcPointValidatorTests.DecompressEcPoint_PrefixOutsideCompressedGrammar_…</c>.
 /// </remarks>
@@ -138,6 +140,30 @@ public class Sec1PrefixChangingDuringCallTests
                 return null;
             }
         });
+
+        forbidden.Should().BeNull("the prefix that was checked must be the prefix that selects Y");
+    }
+
+    [Fact]
+    public void Verify_Secp256k1PrefixChangingDuringCall_NeverVerifiesUnderTheEvenYPoint()
+    {
+        // The buffer holds 0x03 ‖ Gx, which is −G; the signature is G's (private scalar 1), so it
+        // never verifies under the key the buffer holds. 0x07 is outside the compressed grammar. A
+        // parse that checked 0x03 and then read 0x07 as the parity would decode G, under which the
+        // signature verifies (issue #83).
+        var crypto = new DefaultCryptoProvider();
+        var privateKey = new byte[32];
+        privateKey[^1] = 1;
+        var data = "issue 83: secp256k1 Verify with a prefix changing during the call"u8.ToArray();
+        var signature = crypto.Sign(KeyType.Secp256k1, privateKey, data);
+        var buffer = Sec1HybridInputs.Compressed(KeyType.Secp256k1, oddY: true);
+        crypto.Verify(KeyType.Secp256k1, Sec1HybridInputs.Compressed(KeyType.Secp256k1, oddY: false), data, signature)
+            .Should().BeTrue("precondition: the signature verifies under G, 0x02 ‖ Gx");
+        crypto.Verify(KeyType.Secp256k1, buffer, data, signature)
+            .Should().BeFalse("precondition: the signature does not verify under −G, 0x03 ‖ Gx");
+
+        var forbidden = FirstForbiddenOutcome(buffer, 0x03, 0x07, () =>
+            crypto.Verify(KeyType.Secp256k1, buffer, data, signature) ? "verified under G" : null);
 
         forbidden.Should().BeNull("the prefix that was checked must be the prefix that selects Y");
     }

@@ -1,5 +1,6 @@
 using System.Numerics;
 using FluentAssertions;
+using NBitcoin.Secp256k1;
 using NetCrypto;
 
 namespace NetCrypto.Tests.Crypto;
@@ -400,6 +401,57 @@ public class DefaultCryptoProviderTests
 
         verify.Should().NotThrow();
         verify().Should().BeFalse();
+    }
+
+    // -------- secp256k1 public-key grammar: compressed or uncompressed, never hybrid (issue #83) --------
+
+    // Each prefix through the four-argument overload (null) and through the overload that takes a
+    // format, which secp256k1 ignores, with both formats.
+    public static TheoryData<byte, EcdsaSignatureFormat?> Secp256k1HybridPrefixByVerifyOverload => new()
+    {
+        { 0x06, null }, { 0x06, EcdsaSignatureFormat.Der }, { 0x06, EcdsaSignatureFormat.IeeeP1363 },
+        { 0x07, null }, { 0x07, EcdsaSignatureFormat.Der }, { 0x07, EcdsaSignatureFormat.IeeeP1363 },
+    };
+
+    [Theory]
+    [MemberData(nameof(Secp256k1HybridPrefixByVerifyOverload))]
+    public void Verify_Secp256k1_HybridEncodingOfTheSigningKey_ReturnsFalse(byte prefix, EcdsaSignatureFormat? format)
+    {
+        // 0x02 ‖ Gx is the generator G (Gy is even), private scalar 1; 0x03 ‖ Gx is −G, private
+        // scalar n − 1. 0x06 is G's hybrid form and 0x07 is −G's, so the prefix parity matches Y.
+        // Signing is RFC 6979 deterministic, so every input here is fixed. The signature is valid
+        // for the point, and NBitcoin's own parser and verifier accept it with the hybrid bytes, so
+        // the only check that can return false is the SEC1 grammar (lesson L54).
+        var oddY = prefix == 0x07;
+        var privateKey = new byte[32];
+        WriteScalar(oddY ? Secp256k1Order - BigInteger.One : BigInteger.One, privateKey);
+        var compressed = Sec1HybridInputs.Compressed(KeyType.Secp256k1, oddY);
+        var uncompressed = KeyType.Secp256k1.ToUncompressed(compressed);
+        var hybrid = Sec1HybridInputs.MatchingParityHybrid(KeyType.Secp256k1, prefix);
+        var data = "issue 83: a hybrid secp256k1 public key"u8.ToArray();
+        using (var keyPair = _keyGen.FromPrivateKey(KeyType.Secp256k1, privateKey))
+        {
+            keyPair.PublicKey.Should().Equal(compressed,
+                "precondition: the signing key's public key is the point whose hybrid encoding is passed");
+        }
+
+        var signature = _crypto.Sign(KeyType.Secp256k1, privateKey, data);
+
+        ECPubKey.TryCreate(hybrid, null, out _, out var nbitcoinKey).Should().BeTrue(
+            "precondition: NBitcoin's parser accepts the hybrid bytes");
+        SecpECDSASignature.TryCreateFromCompact(signature, out var nbitcoinSignature).Should().BeTrue(
+            "precondition: the signature is a compact R‖S");
+        nbitcoinKey!.SigVerify(nbitcoinSignature!, System.Security.Cryptography.SHA256.HashData(data)).Should().BeTrue(
+            "precondition: NBitcoin verifies the signature under the hybrid bytes, so only NetCrypto's grammar can refuse them");
+        VerifyWith(compressed).Should().BeTrue("control: the compressed form of the same point verifies the signature");
+        VerifyWith(uncompressed).Should().BeTrue("control: the uncompressed form of the same point verifies the signature");
+
+        VerifyWith(hybrid).Should().BeFalse(
+            "a SEC1 hybrid encoding (0x06/0x07 ‖ X ‖ Y) is outside the secp256k1 public-key grammar, even for the signing key's point");
+
+        bool VerifyWith(byte[] publicKey) => format is { } explicitFormat
+            ? _crypto.Verify(KeyType.Secp256k1, publicKey, data, signature, explicitFormat)
+            : _crypto.Verify(KeyType.Secp256k1, publicKey, data, signature);
     }
 
     [Fact]

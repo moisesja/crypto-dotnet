@@ -590,7 +590,11 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
 
     private static bool VerifySecp256k1(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
     {
-        if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
+        // The shared gate accepts only the compressed (0x02/0x03, 33 bytes) and uncompressed
+        // (0x04, 65 bytes) SEC1 forms and parses a private copy of the key, so a hybrid encoding
+        // (0x06/0x07 ‖ X ‖ Y), which NBitcoin's parser would accept, is a key Verify cannot decode
+        // (FR-19).
+        if (!KeyTypeExtensions.TryParseSecp256k1PublicKey(publicKey, out var pubKey))
             return false;
 
         if (!SecpECDSASignature.TryCreateFromCompact(signature, out var sig))

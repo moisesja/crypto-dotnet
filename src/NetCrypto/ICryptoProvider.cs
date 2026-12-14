@@ -67,6 +67,13 @@ public interface ICryptoProvider
     /// that genuinely require BIP-62/EIP-2 canonical signatures must enforce <c>S ≤ n/2</c>
     /// themselves at their own boundary — as <see cref="KeyInstanceSigner"/> does for recoverable output.
     /// </para>
+    /// <para>
+    /// <b>secp256k1 public keys.</b> <see cref="DefaultCryptoProvider"/> decodes a secp256k1 key
+    /// only in the SEC1 grammar <see cref="KeyTypeExtensions.ToUncompressed"/> accepts: compressed
+    /// (33 bytes, prefix <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes, prefix <c>0x04</c>).
+    /// It returns <c>false</c> for a hybrid encoding (prefix <c>0x06</c> or <c>0x07</c>), even of
+    /// the signing key's own point (issue #83).
+    /// </para>
     /// </remarks>
     /// <exception cref="TypeInitializationException">The default BLS implementation cannot
     /// initialize its native point decoder, for example because blst is missing. A wrong length

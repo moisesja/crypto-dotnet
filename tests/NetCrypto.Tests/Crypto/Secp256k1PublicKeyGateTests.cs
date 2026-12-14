@@ -14,9 +14,9 @@ namespace NetCrypto.Tests.Crypto;
 /// <see cref="Sec1PrefixChangingDuringCallTests"/> covers the same property through the public
 /// methods, but only when its writer thread happens to run at the moment of the parse. Three read the
 /// compiled code instead: NBitcoin's public-key parser is called only from the parse step that
-/// production code passes in and from <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83), the
-/// two-argument overload that production code calls hands the caller's span only to the gate, and
-/// only that overload reads the parse step from its field.
+/// production code passes in (since issue #83, <c>DefaultCryptoProvider.VerifySecp256k1</c> parses
+/// through the gate too), the two-argument overload that production code calls hands the caller's
+/// span only to the gate, and only that overload reads the parse step from its field.
 /// </summary>
 public class Secp256k1PublicKeyGateTests
 {
@@ -100,7 +100,7 @@ public class Secp256k1PublicKeyGateTests
     }
 
     [Fact]
-    public void OnlyTheGateParseStepAndVerifySecp256k1_CallNBitcoinsPublicKeyParser()
+    public void OnlyTheGateParseStep_CallsNBitcoinsPublicKeyParser()
     {
         // The tests above pass their own parse step, so they cannot see a two-argument overload
         // that checks the caller's span and then parses that span with NBitcoin directly (the
@@ -124,9 +124,9 @@ public class Secp256k1PublicKeyGateTests
             .Distinct();
 
         callers.Should().BeEquivalentTo(
-            new[] { "NetCrypto.KeyTypeExtensions.ParseWithNBitcoin", "NetCrypto.DefaultCryptoProvider.VerifySecp256k1" },
-            "every other parse of a secp256k1 public key must go through the gate; VerifySecp256k1 parses " +
-            "the caller's key directly, which issue #83 tracks and will remove from this list");
+            new[] { "NetCrypto.KeyTypeExtensions.ParseWithNBitcoin" },
+            "every parse of a secp256k1 public key, DefaultCryptoProvider.VerifySecp256k1's included " +
+            "(issue #83), must go through the gate");
     }
 
     [Fact]
