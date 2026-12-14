@@ -162,3 +162,73 @@ NetCrypto.KeyBbsPseudonymSignRequest.Profile.get -> NetCrypto.BbsPseudonymProfil
 NetCrypto.KeyBbsPseudonymSignRequest.Profile.init -> void
 NetCrypto.KeyStoreOperation.BbsPseudonymSign = 7 -> NetCrypto.KeyStoreOperation
 static NetCrypto.KeyStoreAlgorithms.BbsPseudonymBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId
+NetCrypto.BbsHolderBindingSecretReference
+NetCrypto.BbsHolderBindingSecretReference.BbsHolderBindingSecretReference() -> void
+NetCrypto.BbsHolderBindingSecretReference.BbsHolderBindingSecretReference(string! Value) -> void
+NetCrypto.BbsHolderBindingSecretReference.Value.get -> string!
+NetCrypto.BbsHolderBindingSecretReference.Value.init -> void
+override NetCrypto.BbsHolderBindingSecretReference.ToString() -> string!
+NetCrypto.BbsHolderBindingIssuanceReference
+NetCrypto.BbsHolderBindingIssuanceReference.BbsHolderBindingIssuanceReference() -> void
+NetCrypto.BbsHolderBindingIssuanceReference.BbsHolderBindingIssuanceReference(string! Value) -> void
+NetCrypto.BbsHolderBindingIssuanceReference.Value.get -> string!
+NetCrypto.BbsHolderBindingIssuanceReference.Value.init -> void
+override NetCrypto.BbsHolderBindingIssuanceReference.ToString() -> string!
+NetCrypto.BbsPseudonymSecretReference
+NetCrypto.BbsPseudonymSecretReference.BbsPseudonymSecretReference() -> void
+NetCrypto.BbsPseudonymSecretReference.BbsPseudonymSecretReference(string! Value) -> void
+NetCrypto.BbsPseudonymSecretReference.Value.get -> string!
+NetCrypto.BbsPseudonymSecretReference.Value.init -> void
+override NetCrypto.BbsPseudonymSecretReference.ToString() -> string!
+NetCrypto.BbsPseudonymIssuanceReference
+NetCrypto.BbsPseudonymIssuanceReference.BbsPseudonymIssuanceReference() -> void
+NetCrypto.BbsPseudonymIssuanceReference.BbsPseudonymIssuanceReference(string! Value) -> void
+NetCrypto.BbsPseudonymIssuanceReference.Value.get -> string!
+NetCrypto.BbsPseudonymIssuanceReference.Value.init -> void
+override NetCrypto.BbsPseudonymIssuanceReference.ToString() -> string!
+NetCrypto.IBbsHolderStateStore
+NetCrypto.IBbsHolderStateStore.CreateAsync(string! id, System.ReadOnlyMemory<byte> record, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+NetCrypto.IBbsHolderStateStore.ReadAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
+NetCrypto.IBbsHolderStateStore.DeleteAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.InMemoryBbsHolderStateStore
+NetCrypto.InMemoryBbsHolderStateStore.InMemoryBbsHolderStateStore() -> void
+NetCrypto.InMemoryBbsHolderStateStore.Count.get -> int
+NetCrypto.InMemoryBbsHolderStateStore.CreateAsync(string! id, System.ReadOnlyMemory<byte> record, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+NetCrypto.InMemoryBbsHolderStateStore.ReadAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
+NetCrypto.InMemoryBbsHolderStateStore.DeleteAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.InMemoryBbsHolderStateStore.Dispose() -> void
+NetCrypto.IBbsStoredHolderBindingCommitment
+NetCrypto.IBbsStoredHolderBindingCommitment.Secret.get -> NetCrypto.BbsHolderBindingSecretReference
+NetCrypto.IBbsStoredHolderBindingCommitment.Reference.get -> NetCrypto.BbsHolderBindingIssuanceReference
+NetCrypto.IBbsStoredPseudonymCommitment
+NetCrypto.IBbsStoredPseudonymCommitment.Secret.get -> NetCrypto.BbsPseudonymSecretReference
+NetCrypto.IBbsStoredPseudonymCommitment.HolderBinding.get -> NetCrypto.BbsHolderBindingSecretReference?
+NetCrypto.IBbsStoredPseudonymCommitment.Reference.get -> NetCrypto.BbsPseudonymIssuanceReference
+NetCrypto.IBbsHolderBindingCustody
+NetCrypto.IBbsHolderBindingCustody.IsHolderBindingAvailable.get -> bool
+NetCrypto.IBbsHolderBindingCustody.CreateHolderBindingSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsHolderBindingSecretReference>!
+NetCrypto.IBbsHolderBindingCustody.CreateHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.IBbsHolderBindingCustody.OpenHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.IBbsHolderBindingCustody.DeleteHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsHolderBindingCustody.DeleteHolderBindingSecretAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsPseudonymCustody
+NetCrypto.IBbsPseudonymCustody.IsPseudonymAvailable.get -> bool
+NetCrypto.IBbsPseudonymCustody.CreatePseudonymSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsPseudonymSecretReference>!
+NetCrypto.IBbsPseudonymCustody.CreatePseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.IBbsPseudonymCustody.OpenPseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsPseudonymIssuanceReference issuance, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.IBbsPseudonymCustody.DeletePseudonymCommitmentAsync(NetCrypto.BbsPseudonymIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsPseudonymCustody.DeletePseudonymSecretAsync(NetCrypto.BbsPseudonymSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody
+NetCrypto.BbsHolderStateCustody.BbsHolderStateCustody(NetCrypto.IBbsHolderStateStore! store) -> void
+NetCrypto.BbsHolderStateCustody.IsHolderBindingAvailable.get -> bool
+NetCrypto.BbsHolderStateCustody.CreateHolderBindingSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsHolderBindingSecretReference>!
+NetCrypto.BbsHolderStateCustody.CreateHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.BbsHolderStateCustody.OpenHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.BbsHolderStateCustody.DeleteHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.DeleteHolderBindingSecretAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.IsPseudonymAvailable.get -> bool
+NetCrypto.BbsHolderStateCustody.CreatePseudonymSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsPseudonymSecretReference>!
+NetCrypto.BbsHolderStateCustody.CreatePseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.BbsHolderStateCustody.OpenPseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsPseudonymIssuanceReference issuance, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.BbsHolderStateCustody.DeletePseudonymCommitmentAsync(NetCrypto.BbsPseudonymIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.DeletePseudonymSecretAsync(NetCrypto.BbsPseudonymSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!

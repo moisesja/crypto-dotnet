@@ -1210,3 +1210,17 @@ it. Proposed for the [`adversarial-pass`](../.claude/skills/adversarial-pass/SKI
 "for each message or doc sentence the change adds, list the inputs that reach it and check that it
 holds for each". See [[L43]] and
 [the review](https://github.com/moisesja/crypto-dotnet/pull/146#pullrequestreview-6338468474).
+
+## L63 — A limitation two features share is one contract, even when the issue names one
+
+The #141 plan left pseudonym state durability (#36) out of scope. The issue named the holder-binding
+handles, the pseudonym state lives in different types, and I read [[L42]]'s "same contract" test as
+"same type family". The owner moved it into the PR at approval. Both features shipped in 2.0.0 with
+the same documented limitation, "private state lives for one process", and a holder-binding
+pseudonym credential commits the same holder secret the issue makes durable. Fixing one and filing the
+other would have shipped the durable holder secret alongside a pseudonym credential that still dies at
+restart.
+
+→ Rule: when an issue removes a documented limitation, search the PRD and README for every feature
+that states the same limitation. Plan them together, or name each one you leave out and say why, so
+the owner can decide at the approval gate. See [[L42]].

@@ -53,6 +53,44 @@ public class BbsUnavailableTests
     }
 
     [Fact]
+    public async Task HolderStateCustodyWithoutNativeLibraryReportsUnavailableAndStillDeletes()
+    {
+        using var store = new InMemoryBbsHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        custody.IsHolderBindingAvailable.Should().BeFalse();
+        custody.IsPseudonymAvailable.Should().BeFalse();
+        var holder = new BbsHolderBindingSecretReference("hbs-" + new string('0', 32));
+        var issuance = new BbsHolderBindingIssuanceReference("hbi-" + new string('0', 32));
+        var nym = new BbsPseudonymSecretReference("pns-" + new string('0', 32));
+        var nymIssuance = new BbsPseudonymIssuanceReference("pni-" + new string('0', 32));
+        await store.CreateAsync(issuance.Value, new byte[] { 1 });
+        await store.CreateAsync(nym.Value, new byte[] { 1 });
+
+        foreach (var call in new Func<Task>[]
+        {
+            () => custody.CreateHolderBindingSecretAsync(),
+            () => custody.CreateHolderBindingCommitmentAsync(holder),
+            () => custody.OpenHolderBindingCommitmentAsync(holder, issuance),
+            () => custody.CreatePseudonymSecretAsync(),
+            () => custody.CreatePseudonymCommitmentAsync(nym, holder),
+            () => custody.OpenPseudonymCommitmentAsync(nym, nymIssuance, holder),
+        })
+        {
+            (await FluentActions.Awaiting(call).Should().ThrowAsync<BbsUnavailableException>())
+                .Which.InnerException.Should().NotBeNull();
+        }
+
+        // Arguments are checked first, as on the provider; deletion needs no native library.
+        await FluentActions.Awaiting(() => custody.OpenHolderBindingCommitmentAsync(holder, default))
+            .Should().ThrowAsync<ArgumentException>().WithParameterName("issuance");
+        (await custody.DeleteHolderBindingCommitmentAsync(issuance)).Should().BeTrue();
+        (await custody.DeletePseudonymSecretAsync(nym)).Should().BeTrue();
+        (await custody.DeleteHolderBindingSecretAsync(holder)).Should().BeFalse();
+        (await custody.DeletePseudonymCommitmentAsync(nymIssuance)).Should().BeFalse();
+        store.Count.Should().Be(0);
+    }
+
+    [Fact]
     public void Sign_WithoutNativeLibrary_ThrowsBbsUnavailableExceptionWithInnerException()
     {
         var act = () => _bbs.Sign(WellFormedSecretKey, OneMessage);
@@ -183,6 +221,41 @@ public sealed class BbsPseudonymUnavailableTests
         Unavailable(() => bbs.VerifyAndFinalizePseudonym(key, signature, commitment, scalar, []));
         Unavailable(() => bbs.DerivePseudonymProof(credential, "A"u8, []));
         Unavailable(() => bbs.VerifyPseudonymProof(key, profile, new byte[344], new byte[48], "A"u8, [], []));
+    }
+
+    [Fact]
+    public async Task PseudonymCustodyPreservesTheLoadErrorWhileHolderBindingCustodyFollowsTheLibrary()
+    {
+        var expectBlindOnly = Environment.GetEnvironmentVariable("NETCRYPTO_EXPECT_BLIND_ONLY") == "1";
+        using var store = new InMemoryBbsHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        custody.IsHolderBindingAvailable.Should().Be(expectBlindOnly, "the test host must load the intended native library");
+        custody.IsPseudonymAvailable.Should().BeFalse();
+        var nym = new BbsPseudonymSecretReference("pns-" + new string('0', 32));
+        var issuance = new BbsPseudonymIssuanceReference("pni-" + new string('0', 32));
+
+        foreach (var call in new Func<Task>[]
+        {
+            () => custody.CreatePseudonymSecretAsync(),
+            () => custody.CreatePseudonymCommitmentAsync(nym),
+            () => custody.OpenPseudonymCommitmentAsync(nym, issuance),
+        })
+        {
+            (await FluentActions.Awaiting(call).Should().ThrowAsync<BbsUnavailableException>())
+                .Which.InnerException.Should().NotBeNull();
+        }
+        store.Count.Should().Be(0);
+
+        if (!expectBlindOnly)
+            return;
+        // The blind-only library keeps durable holder binding working.
+        var provider = new DefaultBbsCryptoProvider();
+        var secret = await custody.CreateHolderBindingSecretAsync();
+        using var commitment = await custody.CreateHolderBindingCommitmentAsync(secret);
+        using var reopened = await new BbsHolderStateCustody(store).OpenHolderBindingCommitmentAsync(secret, commitment.Reference);
+        using var issuer = new DefaultKeyGenerator().Generate(KeyType.Bls12381G2);
+        var signature = issuer.WithPrivateKey(key => provider.SignHolderBinding(key, commitment.CommitmentWithProof, []));
+        provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, reopened, []).Should().BeTrue();
     }
 
     [Fact]

@@ -9,7 +9,9 @@ public sealed partial class DefaultBbsCryptoProvider
     private const int PseudonymSize = 48;
 
     /// <inheritdoc />
-    public bool IsPseudonymAvailable => IsHolderBindingAvailable && PseudonymNative.LoadError is null;
+    public bool IsPseudonymAvailable => PseudonymSupported;
+
+    internal static bool PseudonymSupported => HolderBindingSupported && PseudonymNative.LoadError is null;
 
     /// <inheritdoc />
     public IBbsPseudonymSecret CreatePseudonymSecret()
@@ -237,7 +239,7 @@ public sealed partial class DefaultBbsCryptoProvider
             throw new CryptographicException("BBS pseudonym scalar generation failed.");
     }
 
-    private static void EnsurePseudonymAvailable()
+    internal static void EnsurePseudonymAvailable()
     {
         EnsureHolderBindingAvailable();
         if (PseudonymNative.LoadError is { } error)

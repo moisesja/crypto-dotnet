@@ -36,6 +36,15 @@ public static class ServiceCollectionExtensions
     /// registration takes precedence.
     /// </para>
     /// <para>
+    /// <see cref="IBbsPseudonymCustody"/> → <see cref="BbsHolderStateCustody"/> is registered as transient, over the
+    /// <see cref="IBbsHolderStateStore"/> resolved in the current scope. <see cref="IBbsHolderBindingCustody"/>
+    /// resolves to the same registration. NetCrypto registers no store: the application supplies the persistence
+    /// backend by registering one, before or after <see cref="AddNetCrypto"/>. Without a store, resolving either
+    /// custody interface throws <see cref="InvalidOperationException"/>. Custody does not own the store, so the
+    /// container disposes the store according to its own registration. An explicit registration of either custody
+    /// interface takes precedence.
+    /// </para>
+    /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
     /// resolve it for the salts and nonces they draw. NetCrypto's own providers do not consume
     /// it: replacing the registration does not change how <see cref="DefaultKeyGenerator"/>
@@ -69,6 +78,10 @@ public static class ServiceCollectionExtensions
                 ? holder
                 : new BbsHolderBindingService(bbs);
         });
+        services.TryAddTransient<IBbsPseudonymCustody>(static provider =>
+            new BbsHolderStateCustody(provider.GetRequiredService<IBbsHolderStateStore>()));
+        services.TryAddTransient<IBbsHolderBindingCustody>(static provider =>
+            provider.GetRequiredService<IBbsPseudonymCustody>());
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 

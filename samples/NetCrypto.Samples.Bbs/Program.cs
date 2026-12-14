@@ -425,6 +425,132 @@ else
 }
 Console.WriteLine();
 
+// -------------------------------------------------------
+// 13. Durable holder state — custody by reference across restarts
+// -------------------------------------------------------
+// The handles in sections 11 and 12 live only in this process. BbsHolderStateCustody keeps the
+// holder's secrets in a persistence backend the APPLICATION supplies (an IBbsHolderStateStore) and
+// hands back opaque reference strings. The wallet stores those strings next to its credentials and
+// never sees a secret byte. NetCrypto gives the store plaintext records, so protecting them at rest
+// is the store's job: SealedHolderStateStore (in this project) encrypts each one with AES-256-GCM.
+Console.WriteLine("=== 13. Durable holder state (custody by reference) ===");
+using (var records = new InMemoryBbsHolderStateStore())
+{
+    var vault = new SealedHolderStateStore(records, System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+    IBbsPseudonymCustody custody = new BbsHolderStateCustody(vault);
+    IBbsHolderBindingCustody holderCustody = custody;
+    if (expectBaselineOnly)
+    {
+        Check(!holderCustody.IsHolderBindingAvailable, "durable holder state also needs the holder-binding ABI");
+        try
+        {
+            await holderCustody.CreateHolderBindingSecretAsync();
+            Check(false, "custody throws when the holder-binding ABI is missing");
+        }
+        catch (BbsUnavailableException ex)
+        {
+            Check(ex.InnerException is EntryPointNotFoundException, "the missing export is reported as the cause");
+        }
+    }
+    else if (holderCustody.IsHolderBindingAvailable)
+    {
+        using var issuerStore = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider(), bbs);
+        var issuer = (await issuerStore.GenerateAsync(new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")),
+            "durable-issuer", KeyType.Bls12381G2))).Info;
+        var issuerMessages = messages.Select(message => (ReadOnlyMemory<byte>)message).ToArray();
+
+        // Once per wallet: a holder-binding secret. Per issuance: a commitment with its own blinding factor.
+        BbsHolderBindingSecretReference holderSecret = await holderCustody.CreateHolderBindingSecretAsync();
+        string savedSecret;
+        string savedIssuance;
+        byte[] credentialSignature;
+        using (IBbsStoredHolderBindingCommitment issuance = await holderCustody.CreateHolderBindingCommitmentAsync(holderSecret))
+        {
+            credentialSignature = await issuerStore.SignBbsBlindAsync(new KeyBbsBlindSignRequest(issuer.Alias, issuer.InstanceId,
+                KeyStoreAlgorithms.BbsBlindBls12381Sha256, issuerMessages, header, issuance.CommitmentWithProof));
+            Check(binding.VerifyHolderBindingSignature(issuer.PublicKey, credentialSignature, issuance, messages, header),
+                "the holder verifies the blind signature on receipt");
+            savedSecret = issuance.Secret.Value;
+            savedIssuance = issuance.Reference.ToString();
+        }
+        Console.WriteLine($"  The wallet keeps two strings: {savedSecret[..8]}… and {savedIssuance[..8]}…");
+        Check(records.Count == 2, "the store holds the secret and the issuance, sealed");
+
+        // After a restart. Stand-in: every handle is disposed and a new service runs over the same store.
+        IBbsHolderBindingCustody restarted = new BbsHolderStateCustody(vault);
+        using IBbsStoredHolderBindingCommitment reopened = await restarted.OpenHolderBindingCommitmentAsync(
+            new BbsHolderBindingSecretReference(savedSecret), new BbsHolderBindingIssuanceReference(savedIssuance));
+        Check(binding.VerifyHolderBindingSignature(issuer.PublicKey, credentialSignature, reopened, messages, header),
+            "the reopened issuance still verifies the stored credential");
+        var durableProof = binding.DeriveHolderBindingProof(issuer.PublicKey, credentialSignature, reopened, messages,
+            revealedIndices, nonce, header);
+        Check(binding.VerifyHolderBindingProof(issuer.PublicKey, durableProof, revealedMessages, revealedIndices, nonce, header),
+            "the verifier accepts a presentation derived after the restart");
+
+        // An issuance belongs to the holder secret it was created under.
+        var stranger = await restarted.CreateHolderBindingSecretAsync();
+        try
+        {
+            using var stolen = await restarted.OpenHolderBindingCommitmentAsync(stranger, reopened.Reference);
+            Check(false, "another holder secret must not open the issuance");
+        }
+        catch (KeyNotFoundException)
+        {
+            Check(true, "another holder secret cannot open the issuance");
+        }
+
+        if (custody.IsPseudonymAvailable)
+        {
+            // Pseudonym state is durable the same way. NetCrypto stores the nym secret and the issuance's
+            // commitment; after a restart, finalize again from the public issuance data and the issuer entropy.
+            BbsPseudonymSecretReference nymSecret = await custody.CreatePseudonymSecretAsync();
+            var entropy = nym.CreatePseudonymIssuerEntropy();
+            BbsPseudonymIssuanceReference nymIssuance;
+            byte[] nymSignature;
+            byte[] pseudonymBefore;
+            using (IBbsStoredPseudonymCommitment pending = await custody.CreatePseudonymCommitmentAsync(nymSecret, holderSecret))
+            {
+                Check(pending.Secret == nymSecret && pending.HolderBinding == holderSecret,
+                    "the pseudonym issuance names both secrets it belongs to");
+                nymIssuance = pending.Reference;
+                nymSignature = await issuerStore.SignBbsPseudonymAsync(new KeyBbsPseudonymSignRequest(issuer.Alias,
+                    issuer.InstanceId, KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, issuerMessages, header,
+                    pending.Profile, pending.CommitmentWithProof, entropy));
+                using var credential = nym.VerifyAndFinalizePseudonym(issuer.PublicKey, nymSignature, pending, entropy,
+                    messages, header) ?? throw new InvalidOperationException("The holder could not verify the signature.");
+                pseudonymBefore = nym.DerivePseudonymProof(credential, "example verifier"u8, revealedIndices).Pseudonym;
+            }
+            var restartedNyms = new BbsHolderStateCustody(vault);
+            using (var reopenedNym = await restartedNyms.OpenPseudonymCommitmentAsync(
+                new BbsPseudonymSecretReference(nymSecret.Value), new BbsPseudonymIssuanceReference(nymIssuance.Value), holderSecret))
+            using (var credential = nym.VerifyAndFinalizePseudonym(issuer.PublicKey, nymSignature, reopenedNym, entropy,
+                messages, header) ?? throw new InvalidOperationException("The reopened issuance did not finalize."))
+            {
+                var pseudonymAfter = nym.DerivePseudonymProof(credential, "example verifier"u8, revealedIndices).Pseudonym;
+                Check(pseudonymAfter.AsSpan().SequenceEqual(pseudonymBefore),
+                    "the verifier sees the same pseudonym after the restart");
+            }
+            Check(await restartedNyms.DeletePseudonymCommitmentAsync(nymIssuance), "the pseudonym issuance is deleted");
+            Check(await restartedNyms.DeletePseudonymSecretAsync(nymSecret), "the nym secret is deleted");
+        }
+        else
+        {
+            Console.WriteLine("  This native library does not provide the pseudonym profiles.");
+        }
+
+        // Deleting removes the persisted record. Delete each issuance by its own reference, then the secret.
+        Check(await restarted.DeleteHolderBindingCommitmentAsync(reopened.Reference), "the issuance is deleted");
+        Check(await restarted.DeleteHolderBindingSecretAsync(holderSecret), "the holder secret is deleted");
+        Check(await restarted.DeleteHolderBindingSecretAsync(stranger), "the other secret is deleted");
+        Check(records.Count == 0, "no holder state remains in the store");
+    }
+    else
+    {
+        Console.WriteLine("  This native library does not provide the holder-binding profile.");
+    }
+}
+Console.WriteLine();
+
 Console.WriteLine("Done! All BBS examples completed successfully.");
 return 0;
 
