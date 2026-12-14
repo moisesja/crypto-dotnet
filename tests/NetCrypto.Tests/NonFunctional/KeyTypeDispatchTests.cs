@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using FluentAssertions;
 using NetCid;
 using NetCrypto.Tests.KeyStore;
@@ -9,9 +10,12 @@ namespace NetCrypto.Tests.NonFunctional;
 /// <summary>
 /// Issue #78: every dispatcher on <see cref="KeyType"/> answers each member of the enum from an
 /// explicit arm, and refuses a value outside the enum instead of answering for it from a default
-/// arm. The theory runs every dispatcher over every member and over three values outside the
-/// enum, and reports every dispatcher that disagrees in one run. A member appended to the enum
-/// without an expectation row here fails it, listing what each dispatcher did with the new member.
+/// arm. The theory runs every dispatcher, and every public path that reads the key type from an
+/// object (<see cref="KeyPair"/>, <see cref="PublicKeyReference"/>, <see cref="StoredKeyInfo"/>,
+/// the JWK conversions, <see cref="TransferableKeyMaterial.FromKeyPair"/> and the store's import),
+/// over every member and over three values outside the enum, and reports every one that disagrees
+/// in one run. A member appended to the enum without an expectation row here fails it, listing
+/// what each of them did with the new member.
 /// None of it needs the zkryptium native library: nothing here signs or verifies BBS.
 /// </summary>
 public class KeyTypeDispatchTests
@@ -30,6 +34,20 @@ public class KeyTypeDispatchTests
 
     // Non-zero, so no row depends on a zero buffer taking some other path (L52).
     private static byte[] Key32() => Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+
+    // A pair the generator would not make: whatever key type, with 32-byte non-zero halves.
+    private static KeyPair PairOf(KeyType keyType) => new() { KeyType = keyType, PrivateKey = Key32(), PublicKey = Key32() };
+
+    private static void WithPairOf(KeyType keyType, Action<KeyPair> use)
+    {
+        using var pair = PairOf(keyType);
+        use(pair);
+    }
+
+    private static StoredKeyInfo StoredKeyInfoOf(KeyType keyType) => new()
+    {
+        Alias = "info", KeyType = keyType, PublicKey = Key32(), InstanceId = new KeyInstanceId("instance"),
+    };
 
     private static byte[] MakeCompressedP256()
     {
@@ -249,6 +267,38 @@ public class KeyTypeDispatchTests
                 material.KeyType.Should().Be(keyType);
             });
 
+            // ── Paths that read the key type from the KeyPair ──
+            findings.Check("TransferableKeyMaterial.FromKeyPair", () =>
+            {
+                using var material = TransferableKeyMaterial.FromKeyPair(pair);
+                material.KeyType.Should().Be(keyType);
+            });
+            findings.Check("JwkConverter.ToPublicJwk(KeyPair) / KeyPair.ToPublicJwk", () =>
+            {
+                foreach (var jwk in new[] { JwkConverter.ToPublicJwk(pair), pair.ToPublicJwk() })
+                {
+                    var (extractedType, extractedKey) = JwkConverter.ExtractPublicKey(jwk);
+                    extractedType.Should().Be(keyType);
+                    extractedKey.Should().Equal(publicKey);
+                }
+            });
+            findings.Check("JwkConverter.ToPrivateJwk(KeyPair) / KeyPair.ToPrivateJwk", () =>
+            {
+                foreach (var jwk in new[] { JwkConverter.ToPrivateJwk(pair), pair.ToPrivateJwk() })
+                {
+                    var d = Base64Url.Decode(jwk.D);
+                    try
+                    {
+                        d.Should().HaveCount(row.PrivateKeyLength).And.Equal(privateKey);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(d);
+                    }
+                    JwkConverter.ExtractPublicKey(jwk).PublicKey.Should().Equal(publicKey);
+                }
+            });
+
             // ── Request and capability records ──
             findings.Check("KeyGenerateRequest", () =>
             {
@@ -274,6 +324,37 @@ public class KeyTypeDispatchTests
                     new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "dispatch", keyType));
                 result.Info.KeyType.Should().Be(keyType);
                 info = result.Info;
+            });
+            StoredKeyInfo? imported = null;
+            await findings.CheckAsync("CapableInMemoryKeyStore.ImportAsync (TransferableKeyMaterial.FromKeyPair)", async () =>
+            {
+                using var material = TransferableKeyMaterial.FromKeyPair(pair);
+                var result = await store.ImportAsync(
+                    new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "imported", material));
+                result.Info.KeyType.Should().Be(keyType);
+                result.Info.PublicKey.Should().Equal(publicKey);
+                imported = result.Info;
+            });
+
+            // ── MultibasePublicKey: KeyPair, KeyPairSigner, PublicKeyReference, StoredKeyInfo ──
+            findings.Check("MultibasePublicKey", () =>
+            {
+                var multibase = pair.MultibasePublicKey;
+                Multikey.TryDecode(multibase, out var codec, out var decoded).Should().BeTrue();
+                codec.Should().Be(row.Multicodec);
+                decoded.Should().Equal(publicKey);
+
+                using (var signer = new KeyPairSigner(pair, Crypto, ownsKeyPair: false))
+                    signer.MultibasePublicKey.Should().Be(multibase, "KeyPairSigner's");
+                Generator.FromPublicKey(keyType, publicKey).MultibasePublicKey.Should().Be(multibase, "PublicKeyReference's");
+                imported.Should().NotBeNull("ImportAsync must have succeeded");
+                imported!.MultibasePublicKey.Should().Be(multibase, "the imported StoredKeyInfo's");
+
+                // The generated key is another key: its info encodes its own public key.
+                info.Should().NotBeNull("GenerateAsync must have succeeded");
+                Multikey.TryDecode(info!.MultibasePublicKey, out var generatedCodec, out var generatedKey).Should().BeTrue();
+                generatedCodec.Should().Be(row.Multicodec);
+                generatedKey.Should().Equal(info.PublicKey);
             });
 
             // ── KeyPairSigner ──
@@ -315,7 +396,9 @@ public class KeyTypeDispatchTests
                         info.Should().NotBeNull("GenerateAsync must have succeeded");
                         var capability = capabilities.Find(keyType, KeyStoreOperation.Sign, spec.Algorithm);
                         capability.Should().NotBeNull();
-                        new KeyInstanceSigner(store, info!, capability!).KeyType.Should().Be(keyType);
+                        var signer = new KeyInstanceSigner(store, info!, capability!);
+                        signer.KeyType.Should().Be(keyType);
+                        signer.MultibasePublicKey.Should().Be(info!.MultibasePublicKey);
                     });
                 }
                 else if (spec.Operation == KeyStoreOperation.KeyAgreement)
@@ -358,6 +441,24 @@ public class KeyTypeDispatchTests
         // ── JwkConverter, TransferableKeyMaterial ──
         findings.Refuses<ArgumentException>("JwkConverter.ToPublicJwk", () => JwkConverter.ToPublicJwk(keyType, Key32()), "keyType");
         findings.Refuses<ArgumentException>("TransferableKeyMaterial.FromRawKey", () => TransferableKeyMaterial.FromRawKey(keyType, Key32(), Key32()).Dispose(), "keyType");
+
+        // ── Paths that read the key type from an object: 32-byte non-zero halves (L52), so only the
+        // key type is at fault for every one of them ──
+        findings.Refuses<ArgumentException>("KeyPair.MultibasePublicKey", () => WithPairOf(keyType, pair => _ = pair.MultibasePublicKey), "keyType");
+        findings.Refuses<ArgumentException>("KeyPairSigner.MultibasePublicKey", () => WithPairOf(keyType, pair =>
+        {
+            using var signer = new KeyPairSigner(pair, Crypto, ownsKeyPair: false);
+            _ = signer.MultibasePublicKey;
+        }), "keyType");
+        findings.Refuses<ArgumentException>("JwkConverter.ToPublicJwk(KeyPair)", () => WithPairOf(keyType, pair => JwkConverter.ToPublicJwk(pair)), "keyType");
+        findings.Refuses<ArgumentException>("JwkConverter.ToPrivateJwk(KeyPair)", () => WithPairOf(keyType, pair => JwkConverter.ToPrivateJwk(pair)), "keyType");
+        findings.Refuses<ArgumentException>("KeyPair.ToPublicJwk", () => WithPairOf(keyType, pair => pair.ToPublicJwk()), "keyType");
+        findings.Refuses<ArgumentException>("KeyPair.ToPrivateJwk", () => WithPairOf(keyType, pair => pair.ToPrivateJwk()), "keyType");
+        findings.Refuses<ArgumentException>("TransferableKeyMaterial.FromKeyPair", () => WithPairOf(keyType, pair => TransferableKeyMaterial.FromKeyPair(pair).Dispose()), "keyType");
+        findings.Refuses<ArgumentException>("PublicKeyReference.MultibasePublicKey", () =>
+            _ = new PublicKeyReference { KeyType = keyType, PublicKey = Key32() }.MultibasePublicKey, "keyType");
+        findings.Refuses<ArgumentException>("StoredKeyInfo.MultibasePublicKey", () =>
+            _ = StoredKeyInfoOf(keyType).MultibasePublicKey, "keyType");
 
         // ── Request and capability records ──
         var valid = new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "a", KeyType.Ed25519);
@@ -440,6 +541,24 @@ public class KeyTypeDispatchTests
                 using var material = TransferableKeyMaterial.FromRawKey(keyType, Key32(), Key32());
                 return material.KeyType;
             }),
+            DescribeWithPair(keyType, "KeyPair.MultibasePublicKey", pair => pair.MultibasePublicKey),
+            DescribeWithPair(keyType, "KeyPairSigner.MultibasePublicKey", pair =>
+            {
+                using var signer = new KeyPairSigner(pair, Crypto, ownsKeyPair: false);
+                return signer.MultibasePublicKey;
+            }),
+            DescribeWithPair(keyType, "JwkConverter.ToPublicJwk(KeyPair)", pair => JwkConverter.ToPublicJwk(pair).Kty),
+            DescribeWithPair(keyType, "JwkConverter.ToPrivateJwk(KeyPair)", pair => JwkConverter.ToPrivateJwk(pair).Kty),
+            DescribeWithPair(keyType, "KeyPair.ToPublicJwk", pair => pair.ToPublicJwk().Kty),
+            DescribeWithPair(keyType, "KeyPair.ToPrivateJwk", pair => pair.ToPrivateJwk().Kty),
+            DescribeWithPair(keyType, "TransferableKeyMaterial.FromKeyPair", pair =>
+            {
+                using var material = TransferableKeyMaterial.FromKeyPair(pair);
+                return material.KeyType;
+            }),
+            Describe("PublicKeyReference.MultibasePublicKey(32 bytes)", () =>
+                new PublicKeyReference { KeyType = keyType, PublicKey = Key32() }.MultibasePublicKey),
+            Describe("StoredKeyInfo.MultibasePublicKey(32 bytes)", () => StoredKeyInfoOf(keyType).MultibasePublicKey),
             Describe("new KeyGenerateRequest", () => new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "a", keyType).KeyType),
             Describe("new KeyStoreCapability(Generate)", () => new KeyStoreCapability(keyType, KeyStoreOperation.Generate, null, 1).KeyType),
             Describe("KeyStoreAlgorithmTable entries", () =>
@@ -456,6 +575,13 @@ public class KeyTypeDispatchTests
         observed.Add(Describe("CapableInMemoryKeyStore Find(Import)", () => capabilities.Find(keyType, KeyStoreOperation.Import)));
         observed.Add(await DescribeAsync("CapableInMemoryKeyStore.GenerateAsync", async () =>
             (await store.GenerateAsync(new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "probe", keyType))).Info.PublicKey));
+        observed.Add(await DescribeAsync("CapableInMemoryKeyStore.ImportAsync(FromKeyPair, 32-byte halves)", async () =>
+        {
+            using var pair = PairOf(keyType);
+            using var material = TransferableKeyMaterial.FromKeyPair(pair);
+            return (await store.ImportAsync(
+                new KeyImportRequest(CapableStoreTestSupport.NewOperationId(), "probe-import", material))).Info.KeyType;
+        }));
         observed.Add(await DescribeAsync("KeyPairSigner.SignAsync(32-byte key)", async () =>
         {
             using var pair = new KeyPair { KeyType = keyType, PrivateKey = Key32(), PublicKey = Key32() };
@@ -476,6 +602,14 @@ public class KeyTypeDispatchTests
             return $"{dispatcher}: {Format(ex)}";
         }
     }
+
+    // Over a pair of the key type with 32-byte non-zero halves.
+    private static string DescribeWithPair(KeyType keyType, string dispatcher, Func<KeyPair, object?> call) =>
+        Describe(dispatcher + "(32-byte halves)", () =>
+        {
+            using var pair = PairOf(keyType);
+            return call(pair);
+        });
 
     private static async Task<string> DescribeAsync(string dispatcher, Func<Task<object?>> call)
     {
@@ -570,6 +704,32 @@ public class KeyTypeDispatchTests
         // The null check stays first, as for every member.
         FluentActions.Invoking(() => keyType.NormalizeToCompressed(null!))
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("publicKey");
+    }
+
+    [Theory]
+    [MemberData(nameof(OutsideTheEnum))]
+    public void ToUncompressed_KeyTypeOutsideTheEnum_NullKey_NamesPublicKey(KeyType keyType)
+    {
+        // The null check stays first, as for every member and as the XML doc says.
+        FluentActions.Invoking(() => keyType.ToUncompressed(null!))
+            .Should().ThrowExactly<ArgumentNullException>().WithParameterName("publicKey");
+    }
+
+    [Theory]
+    [MemberData(nameof(OutsideTheEnum))]
+    public void ToUncompressed_KeyTypeOutsideTheEnum_NamesKeyType_WithTheUnsupportedKeyTypeMessage(KeyType keyType)
+    {
+        // A valid compressed P-256 point, so only the key type is at fault.
+        KeyType.P256.ToUncompressed(CompressedP256).Should().HaveCount(65);
+
+        FluentActions.Invoking(() => keyType.ToUncompressed(CompressedP256))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("keyType")
+            .Which.Message.Should().Be($"Unsupported key type: {(int)keyType} (Parameter 'keyType')");
+
+        // Control: a member with no SEC1 point keeps the message it always had.
+        FluentActions.Invoking(() => KeyType.Ed25519.ToUncompressed(Key32()))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("keyType")
+            .Which.Message.Should().Be("Key type Ed25519 has no SEC1 point encoding to decompress. (Parameter 'keyType')");
     }
 
     [Theory]
@@ -729,7 +889,8 @@ public class KeyTypeDispatchTests
         var changed = request with { KeyType = other };
         changed.KeyType.Should().Be(other);
         changed.Should().NotBe(request, "the key type takes part in equality");
-        request.ToString().Should().Contain($"KeyType = {keyType}");
+        request.ToString().Should().StartWith("KeyGenerateRequest { OperationId = ")
+            .And.EndWith($", Alias = a, KeyType = {keyType} }}");
     }
 
     public static TheoryData<BbsPseudonymProfile> ProfilesOutsideTheEnum()
@@ -795,6 +956,83 @@ public class KeyTypeDispatchTests
         var changed = request with { Profile = other };
         changed.Profile.Should().Be(other);
         changed.Should().NotBe(request, "the profile takes part in equality");
-        request.ToString().Should().Contain($"Profile = {profile}");
+
+        // In its positional place, between Header and CommitmentWithProof. The whole text is pinned
+        // by KeyBbsPseudonymSignRequest_ToStringAndJson_KeepThePositionalMemberOrder.
+        request.ToString().Should().Contain(
+            $", Header = System.ReadOnlyMemory<Byte>[6], Profile = {profile}, CommitmentWithProof = System.ReadOnlyMemory<Byte>[144], ");
+    }
+
+    // ------------------------------------------------------------------ request records keep their member order
+
+    // Declaring a positional member in a record's body (Profile, KeyType, so that its init accessor
+    // validates) places it after the compiler's synthesized members unless every member after it is
+    // declared there too. ToString, equality, reflection and serializers all follow that order. The
+    // expected strings are what 12a6535, before #78 declared either member in a body, produces for
+    // these inputs.
+
+    // Fixed inputs, so the text is deterministic, and shared arrays, so a request rebuilt over them
+    // equals the original.
+    private static readonly ReadOnlyMemory<byte>[] PinnedMessages = ["m1"u8.ToArray(), "m2"u8.ToArray()];
+    private static readonly byte[] PinnedHeader = "hdr"u8.ToArray();
+    private static readonly byte[] PinnedCommitment = [0x01, 0x02, 0x03];
+    private static readonly byte[] PinnedEntropy = [0xFE, 0xFF];
+
+    private static KeyBbsPseudonymSignRequest PinnedPseudonymRequest(BbsPseudonymProfile profile) =>
+        new("issuer", new KeyInstanceId("instance"), KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, PinnedMessages,
+            PinnedHeader, profile, PinnedCommitment, PinnedEntropy);
+
+    private static IEnumerable<string> PositionalParameterNames<T>() =>
+        typeof(T).GetConstructors().Single().GetParameters().Select(parameter => parameter.Name!);
+
+    [Theory]
+    [InlineData(BbsPseudonymProfile.Pseudonym,
+        "KeyBbsPseudonymSignRequest { Alias = issuer, InstanceId = instance, Algorithm = bbs-nym-bls12381-sha256-draft05, Messages = System.ReadOnlyMemory`1[System.Byte][], Header = System.ReadOnlyMemory<Byte>[3], Profile = Pseudonym, CommitmentWithProof = System.ReadOnlyMemory<Byte>[3], IssuerEntropy = System.ReadOnlyMemory<Byte>[2] }",
+        """{"Alias":"issuer","InstanceId":{"Value":"instance"},"Algorithm":{"Value":"bbs-nym-bls12381-sha256-draft05"},"Messages":["bTE=","bTI="],"Header":"aGRy","Profile":0,"CommitmentWithProof":"AQID","IssuerEntropy":"/v8="}""")]
+    [InlineData(BbsPseudonymProfile.HolderBindingPseudonym,
+        "KeyBbsPseudonymSignRequest { Alias = issuer, InstanceId = instance, Algorithm = bbs-nym-bls12381-sha256-draft05, Messages = System.ReadOnlyMemory`1[System.Byte][], Header = System.ReadOnlyMemory<Byte>[3], Profile = HolderBindingPseudonym, CommitmentWithProof = System.ReadOnlyMemory<Byte>[3], IssuerEntropy = System.ReadOnlyMemory<Byte>[2] }",
+        """{"Alias":"issuer","InstanceId":{"Value":"instance"},"Algorithm":{"Value":"bbs-nym-bls12381-sha256-draft05"},"Messages":["bTE=","bTI="],"Header":"aGRy","Profile":1,"CommitmentWithProof":"AQID","IssuerEntropy":"/v8="}""")]
+    public void KeyBbsPseudonymSignRequest_ToStringAndJson_KeepThePositionalMemberOrder(
+        BbsPseudonymProfile profile, string expectedText, string expectedJson)
+    {
+        var request = PinnedPseudonymRequest(profile);
+
+        request.ToString().Should().Be(expectedText);
+        JsonSerializer.Serialize(request).Should().Be(expectedJson);
+        typeof(KeyBbsPseudonymSignRequest).GetProperties().Select(property => property.Name)
+            .Should().Equal(PositionalParameterNames<KeyBbsPseudonymSignRequest>());
+
+        // Deserialized through the constructor, so the profile passes its accessor.
+        var restored = JsonSerializer.Deserialize<KeyBbsPseudonymSignRequest>(expectedJson)!;
+        restored.Alias.Should().Be("issuer");
+        restored.InstanceId.Should().Be(new KeyInstanceId("instance"));
+        restored.Algorithm.Should().Be(KeyStoreAlgorithms.BbsPseudonymBls12381Sha256);
+        restored.Messages.Select(message => message.ToArray()).Should().BeEquivalentTo(
+            PinnedMessages.Select(message => message.ToArray()), options => options.WithStrictOrdering());
+        restored.Header.ToArray().Should().Equal(PinnedHeader);
+        restored.Profile.Should().Be(profile);
+        restored.CommitmentWithProof.ToArray().Should().Equal(PinnedCommitment);
+        restored.IssuerEntropy.ToArray().Should().Equal(PinnedEntropy);
+        JsonSerializer.Serialize(restored).Should().Be(expectedJson);
+
+        // Rebuilt over the original arrays, it equals the original: equality sees every field.
+        (restored with
+        {
+            Messages = PinnedMessages, Header = PinnedHeader, CommitmentWithProof = PinnedCommitment, IssuerEntropy = PinnedEntropy,
+        }).Should().Be(request);
+    }
+
+    [Fact]
+    public void KeyGenerateRequest_ToStringAndJson_KeepThePositionalMemberOrder()
+    {
+        var request = new KeyGenerateRequest(new KeyOperationId("op-78"), "alias", KeyType.P256);
+
+        request.ToString().Should().Be("KeyGenerateRequest { OperationId = op-78, Alias = alias, KeyType = P256 }");
+        JsonSerializer.Serialize(request).Should().Be("""{"OperationId":{"Value":"op-78"},"Alias":"alias","KeyType":2}""");
+        typeof(KeyGenerateRequest).GetProperties().Select(property => property.Name)
+            .Should().Equal(PositionalParameterNames<KeyGenerateRequest>());
+
+        var restored = JsonSerializer.Deserialize<KeyGenerateRequest>(JsonSerializer.Serialize(request));
+        restored.Should().Be(request);
     }
 }

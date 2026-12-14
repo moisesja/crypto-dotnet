@@ -230,6 +230,17 @@ public sealed record KeyBbsPseudonymSignRequest(
         init => _profile = RequireDefined(value);
     }
 
+    // Declared here, after Profile, only to keep the positional member order. The compiler places
+    // members declared in the body after the synthesized positional ones, so declaring Profile alone
+    // moved it last in ToString (PrintMembers), equality, reflection and serializers. These two
+    // validate nothing: a with expression copying their fields is the intended behavior.
+
+    /// <summary>The holder's public issuance commitment.</summary>
+    public ReadOnlyMemory<byte> CommitmentWithProof { get; init; } = CommitmentWithProof;
+
+    /// <summary>The issuer's 32-byte contribution, sent to the holder alongside the signature.</summary>
+    public ReadOnlyMemory<byte> IssuerEntropy { get; init; } = IssuerEntropy;
+
     private static BbsPseudonymProfile RequireDefined(BbsPseudonymProfile profile) => Enum.IsDefined(profile)
         ? profile
         : throw new ArgumentException(
