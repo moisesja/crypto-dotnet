@@ -525,15 +525,23 @@ public class DerSignatureCanonicalityTests
     /// <summary>
     /// The definition the reader implements, built on <c>System.Formats.Asn1</c>: decode in DER
     /// mode, require <c>0 &lt; r, s</c>, re-encode with <c>AsnWriter</c> and compare bytes. The
-    /// reader also refuses values of <c>2^1015</c> and more (an <c>INTEGER</c> of 128 content bytes
-    /// or more needs a long-form length it does not read), far above every curve's order, so the
-    /// oracle carries that bound too.
+    /// reader also has the two size bounds its documentation states: each <c>INTEGER</c> takes at
+    /// most 127 content bytes, so a value of <c>2^1015</c> or more is refused (it needs a
+    /// long-form <c>INTEGER</c> length, which the reader does not read), and the <c>SEQUENCE</c>
+    /// takes at most 255 content bytes (more needs the two-octet length form <c>0x82</c>). Neither
+    /// bound changes a verification result, because a value that reaches either one is far above
+    /// every curve's order (P-521's order takes 66 content bytes). They do change what the reader
+    /// returns, so the oracle checks both against its own decode: the values for the first and
+    /// the <c>SEQUENCE</c>'s content length for the second. Neither bound implies the other:
+    /// two 126-byte values pass the first and fail the second, and a 128-byte value next to a
+    /// 1-byte value does the opposite.
     /// </summary>
     private static bool Oracle(byte[] input)
     {
         try
         {
             var reader = new AsnReader(input, AsnEncodingRules.DER);
+            var sequenceContentLength = reader.PeekContentBytes().Length;
             var pair = reader.ReadSequence();
             if (reader.HasData)
                 return false;
@@ -544,19 +552,42 @@ public class DerSignatureCanonicalityTests
             var limit = BigInteger.One << 1015;
             if (r.Sign <= 0 || s.Sign <= 0 || r >= limit || s >= limit)
                 return false;
+            if (sequenceContentLength > 255)
+                return false;
 
-            var writer = new AsnWriter(AsnEncodingRules.DER);
-            using (writer.PushSequence())
-            {
-                writer.WriteInteger(r);
-                writer.WriteInteger(s);
-            }
-            return writer.EncodedValueEquals(input);
+            return AsnWriterDer(r, s).AsSpan().SequenceEqual(input);
         }
         catch (AsnContentException)
         {
             return false;
         }
+    }
+
+    // The oracle's encoder: the DER of SEQUENCE { INTEGER r, INTEGER s } through System.Formats.Asn1.
+    // The size sweep below uses it too: the hand Der encoder writes short-form INTEGER lengths and a
+    // SEQUENCE length of at most one octet, and the sweep needs the 0x81 INTEGER form for 128
+    // content bytes and the 0x82 SEQUENCE form above 255.
+    private static byte[] AsnWriterDer(BigInteger r, BigInteger s)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            writer.WriteInteger(r);
+            writer.WriteInteger(s);
+        }
+        return writer.Encode();
+    }
+
+    // Positive values whose minimal DER INTEGER content is exactly length bytes: the smallest
+    // (00 80 00.., or 01 for one byte), 01 00.. and the largest (7F FF..).
+    private static BigInteger[] ValuesWithContentLength(int length)
+    {
+        BigInteger[] values = length == 1
+            ? [BigInteger.One, new BigInteger(0x7F)]
+            : [BigInteger.One << (8 * length - 9), BigInteger.One << (8 * (length - 1)), (BigInteger.One << (8 * length - 1)) - 1];
+        foreach (var value in values)
+            Content(value).Length.Should().Be(length, "each value in the size sweep has the content length it is listed under");
+        return values;
     }
 
     [Fact]
@@ -587,6 +618,23 @@ public class DerSignatureCanonicalityTests
                     break;
                 inputs.Add(Der(Content(r), Content(s)));
                 inputs.Add(Der(Content(s), Content(r)));
+            }
+        }
+
+        // Canonical encodings at the reader's two size bounds: every pair of INTEGER content
+        // lengths 1 and 123 to 128, so the INTEGERs fall on both sides of 127 bytes and the
+        // SEQUENCE content on both sides of 255 (the two lengths plus 4, plus 1 for each
+        // 128-byte INTEGER's 0x81 length octet).
+        int[] contentLengths = [1, 123, 124, 125, 126, 127, 128];
+        foreach (var rLength in contentLengths)
+        {
+            foreach (var sLength in contentLengths)
+            {
+                foreach (var r in ValuesWithContentLength(rLength))
+                {
+                    foreach (var s in ValuesWithContentLength(sLength))
+                        inputs.Add(AsnWriterDer(r, s));
+                }
             }
         }
 
@@ -627,6 +675,39 @@ public class DerSignatureCanonicalityTests
         // changed value byte leaves a canonical encoding of another pair), so the comparison is
         // not all "false".
         accepted.Should().BeGreaterThan(500);
+    }
+
+    [Theory]
+    [InlineData(125, 126, "3081FF", 258, true)]
+    [InlineData(126, 126, "30820100", 260, false)]
+    public void ReaderAndOracle_AgreeOnEachSideOfTheSequenceBound(
+        int rLength, int sLength, string sequenceHeaderHex, int encodedLength, bool accepted)
+    {
+        // The reader takes at most 255 SEQUENCE content bytes. r = 2^(8(rLength-1)) and
+        // s = 2^(8(sLength-1)) have contents 01 00.. of rLength and sLength bytes, each within the
+        // 127-byte INTEGER bound, so only the SEQUENCE bound separates the rows: 2 + 125 + 2 + 126
+        // = 255 content bytes in the one-octet long form, and 2 + 126 + 2 + 126 = 256, which needs
+        // the two-octet form. The header is written by hand and the INTEGERs come from the hand
+        // encoder; AsnWriter then confirms the bytes are the DER of (r, s), so the refused row is
+        // refused for its size and not for a spelling error.
+        var r = BigInteger.One << (8 * (rLength - 1));
+        var s = BigInteger.One << (8 * (sLength - 1));
+        byte[] signature = [.. Convert.FromHexString(sequenceHeaderHex), .. Integer(Content(r)), .. Integer(Content(s))];
+
+        signature.Length.Should().Be(encodedLength);
+        signature.Should().Equal(AsnWriterDer(r, s), "the row is the DER encoding of (r, s)");
+
+        Oracle(signature).Should().Be(accepted, "the oracle carries the reader's 255-byte SEQUENCE bound");
+        IsCanonical(signature).Should().Be(accepted, "the reader takes at most 255 SEQUENCE content bytes");
+
+        // Through the public API: both values are far above the P-256 order, so the answer is
+        // false, without an exception, whether the reader refuses the row or passes it to the
+        // platform (258 bytes is the longest input the platform can receive).
+        var vector = VectorNamed("P256-sample");
+        Func<bool> verify = () => Crypto.Verify(KeyType.P256, vector.PublicKey, vector.Data, signature, EcdsaSignatureFormat.Der);
+        Func<bool> verifyDefault = () => Crypto.Verify(KeyType.P256, vector.PublicKey, vector.Data, signature);
+        verify.Should().NotThrow().Which.Should().BeFalse("both values exceed the P-256 order");
+        verifyDefault.Should().NotThrow().Which.Should().BeFalse("the four-argument Verify defaults to DER");
     }
 
     [Fact]
