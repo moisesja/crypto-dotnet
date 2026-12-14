@@ -420,6 +420,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the secp256k1 paths check and parse one copy of the key. This affects only a caller whose array
   changes during the call. (#138)
 
+- Methods that dispatch on `KeyType` no longer answer for a value outside the enum from a default
+  arm. Each member now has an explicit arm, and a value outside the enum is refused with an
+  `ArgumentException`; the methods below name `keyType` unless stated. Every member keeps its
+  previous answers. Before, some of these methods treated
+  `(KeyType)99`, and would have treated a member appended later such as ML-KEM or ML-DSA, as a valid
+  key with no curve to check and a 32-byte private key. (#78)
+  - `KeyTypeExtensions.IsValidEcPoint` returned `true` for such a value. It now throws, whatever
+    `rawKey` is, `null` included. `IsValidKeyLength` returned `false` and now throws too.
+  - `NormalizeToCompressed` returned its input and `EcPointValidator.EnsureOnCurve` did nothing. Both
+    now throw. For Ed25519, X25519 and the BLS12-381 types they still return the input and do
+    nothing. `ToUncompressed` already threw, and its message for such a value is now
+    `Unsupported key type`.
+  - `KeyPairSigner.SignAsync` over a `KeyPair` of such a type, with a 32-byte private key, used to
+    pass the key to the provider. It now throws the same `ArgumentException(keyType)` before invoking
+    the provider, whatever the key length.
+  - `KeyGenerateRequest.KeyType` and `KeyBbsPseudonymSignRequest.Profile` refuse a value outside
+    their enum when the request is constructed, or when an object initializer or a `with` expression
+    sets the property. The exception is
+    an `ArgumentException` naming the property. Before, only `CapableInMemoryKeyStore` refused it, on
+    arrival, naming `request`, and it still does. System.Text.Json builds both records through their
+    constructor, so deserializing such a value now throws that `ArgumentException` from
+    `JsonSerializer.Deserialize`, not a `JsonException`. Before, it produced a request.
+  - `CapableInMemoryKeyStore` advertises Generate and Import for the eight key types by name instead
+    of for every value of the enum. The advertised set is unchanged.
+  - `KeyType` is not renumbered, and no `Unspecified = 0` member is reserved. Renumbering would
+    change the meaning of every persisted or serialized integer key type. `default(KeyType)` is
+    still `Ed25519`.
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

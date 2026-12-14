@@ -185,6 +185,20 @@ catch (ArgumentException ex) when (ex.ParamName == "publicKey")
 // Ed25519 and X25519 are not point-checked here (validation is length-only),
 // so for them the check returns true.
 Check(KeyType.Ed25519.IsValidEcPoint(ed25519.PublicKey), "Ed25519 skips point validation");
+// A value outside the enum (from an unchecked cast or a stored integer) is a fault in the
+// call, not an answer about the key: it throws ArgumentException naming keyType rather than
+// reporting the bytes valid or invalid.
+var undefinedKeyType = (KeyType)99;
+try
+{
+    undefinedKeyType.IsValidEcPoint(compressed);
+    Check(false, "an undefined KeyType is refused");
+}
+catch (ArgumentException ex) when (ex.ParamName == "keyType")
+{
+    Console.WriteLine($"  (KeyType)99:             refused ({ex.GetType().Name}, {ex.ParamName})");
+    Check(true, "an undefined KeyType is refused");
+}
 Console.WriteLine();
 
 // -------------------------------------------------------

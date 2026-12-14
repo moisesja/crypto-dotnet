@@ -4,14 +4,48 @@ namespace NetCrypto;
 /// A request to create a new key inside the store, tagged with a caller-minted idempotency key.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Replaying this request under the same <see cref="OperationId"/> returns the original result
 /// with <see cref="KeyMutationResult.Replayed"/> set, so a retry after a lost acknowledgement
 /// cannot double-create (or double-bill).
+/// </para>
+/// <para>
+/// The record refuses a key type outside the <see cref="NetCrypto.KeyType"/> enum itself: the
+/// constructor, an object initializer and a <c>with</c> expression that sets it all throw
+/// <see cref="ArgumentException"/> naming <c>KeyType</c>, and a refused <c>with</c> leaves the source
+/// request unchanged. It validates no other field. <c>default(KeyType)</c> is
+/// <see cref="NetCrypto.KeyType.Ed25519"/>, a defined value, so the record cannot tell an unset key
+/// type from Ed25519. <see cref="ICapableKeyStore.GenerateAsync"/> still requires a store to refuse
+/// an undefined key type, and <see cref="CapableInMemoryKeyStore"/> checks it when the request
+/// arrives, for a request built without this accessor.
+/// </para>
 /// </remarks>
 /// <param name="OperationId">The caller-minted idempotency key for this logical operation.</param>
 /// <param name="Alias">The alias to create the key under, within the store's namespace.</param>
-/// <param name="KeyType">The type of key to create.</param>
-public sealed record KeyGenerateRequest(KeyOperationId OperationId, string Alias, KeyType KeyType);
+/// <param name="KeyType">The type of key to create. Must be a member of the enum.</param>
+/// <exception cref="ArgumentException"><paramref name="KeyType"/> is outside the
+/// <see cref="NetCrypto.KeyType"/> enum, naming <c>KeyType</c>.</exception>
+public sealed record KeyGenerateRequest(KeyOperationId OperationId, string Alias, KeyType KeyType)
+{
+    // Initialized from the constructor parameter and re-validated on init: a property initializer
+    // alone is skipped by a with expression, which copies the field and calls the accessor (L11).
+    private readonly KeyType _keyType = RequireDefined(KeyType);
+
+    /// <summary>The type of key to create.</summary>
+    /// <exception cref="ArgumentException">The value set by the constructor, an object initializer
+    /// or a <c>with</c> expression is outside the <see cref="NetCrypto.KeyType"/> enum, naming
+    /// <c>KeyType</c>.</exception>
+    public KeyType KeyType
+    {
+        get => _keyType;
+        init => _keyType = RequireDefined(value);
+    }
+
+    private static KeyType RequireDefined(KeyType keyType) => Enum.IsDefined(keyType)
+        ? keyType
+        : throw new ArgumentException(
+            $"Key type {(int)keyType} is not a defined {nameof(NetCrypto.KeyType)}.", nameof(KeyType));
+}
 
 /// <summary>
 /// A request to import externally-generated key material, tagged with a caller-minted
@@ -87,9 +121,12 @@ public sealed record KeySignRequest(
 /// <see cref="KeyStoreError.Unsupported"/> before signing.
 /// </para>
 /// <para>
-/// Like the other request records, this one validates nothing itself, so <c>default</c> fields
-/// and <c>with</c> expressions can produce any shape. The store validates every field when the
-/// request arrives and reports a fault against its <c>request</c> parameter.
+/// Like the other request records except <see cref="KeyGenerateRequest"/> and
+/// <see cref="KeyBbsPseudonymSignRequest"/>, which refuse a value outside their enum on their own
+/// (<see cref="KeyGenerateRequest.KeyType"/> and <see cref="KeyBbsPseudonymSignRequest.Profile"/>),
+/// this one validates nothing itself, so <c>default</c> fields and <c>with</c> expressions can
+/// produce any shape. The store validates every field when the request arrives and reports a
+/// fault against its <c>request</c> parameter.
 /// </para>
 /// </remarks>
 /// <param name="Alias">The alias of the secp256k1 key to sign with, within the store's namespace.</param>
@@ -152,14 +189,23 @@ public sealed record KeyBbsBlindSignRequest(
     ReadOnlyMemory<byte> CommitmentWithProof);
 
 /// <summary>Issue a BBS pseudonym signature using a stored BLS12-381 G2 key.</summary>
+/// <remarks>
+/// The record refuses a profile outside the <see cref="BbsPseudonymProfile"/> enum itself: the
+/// constructor, an object initializer and a <c>with</c> expression that sets it all throw
+/// <see cref="ArgumentException"/> naming <c>Profile</c>, and a refused <c>with</c> leaves the source
+/// request unchanged. It validates no other field. <see cref="CapableInMemoryKeyStore"/> still checks
+/// the profile when the request arrives, for a request built without this accessor.
+/// </remarks>
 /// <param name="Alias">The issuer key alias.</param>
 /// <param name="InstanceId">The expected key instance.</param>
 /// <param name="Algorithm">The advertised draft-05 pseudonym algorithm.</param>
 /// <param name="Messages">The ordered issuer messages.</param>
 /// <param name="Header">The issuer's signature header.</param>
-/// <param name="Profile">Whether the commitment also binds a holder secret.</param>
+/// <param name="Profile">Whether the commitment also binds a holder secret. Must be a member of the enum.</param>
 /// <param name="CommitmentWithProof">The holder's public issuance commitment.</param>
 /// <param name="IssuerEntropy">The issuer's 32-byte contribution, sent to the holder alongside the signature.</param>
+/// <exception cref="ArgumentException"><paramref name="Profile"/> is outside the
+/// <see cref="BbsPseudonymProfile"/> enum, naming <c>Profile</c>.</exception>
 public sealed record KeyBbsPseudonymSignRequest(
     string Alias,
     KeyInstanceId InstanceId,
@@ -168,7 +214,38 @@ public sealed record KeyBbsPseudonymSignRequest(
     ReadOnlyMemory<byte> Header,
     BbsPseudonymProfile Profile,
     ReadOnlyMemory<byte> CommitmentWithProof,
-    ReadOnlyMemory<byte> IssuerEntropy);
+    ReadOnlyMemory<byte> IssuerEntropy)
+{
+    // As KeyGenerateRequest.KeyType: initialized from the constructor parameter and re-validated
+    // on init, which a with expression calls (L11).
+    private readonly BbsPseudonymProfile _profile = RequireDefined(Profile);
+
+    /// <summary>Whether the commitment also binds a holder secret.</summary>
+    /// <exception cref="ArgumentException">The value set by the constructor, an object initializer
+    /// or a <c>with</c> expression is outside the <see cref="BbsPseudonymProfile"/> enum, naming
+    /// <c>Profile</c>.</exception>
+    public BbsPseudonymProfile Profile
+    {
+        get => _profile;
+        init => _profile = RequireDefined(value);
+    }
+
+    // Declared here, after Profile, only to keep the positional member order. The compiler places
+    // members declared in the body after the synthesized positional ones, so declaring Profile alone
+    // moved it last in ToString (PrintMembers), equality, reflection and serializers. These two
+    // validate nothing: a with expression copying their fields is the intended behavior.
+
+    /// <summary>The holder's public issuance commitment.</summary>
+    public ReadOnlyMemory<byte> CommitmentWithProof { get; init; } = CommitmentWithProof;
+
+    /// <summary>The issuer's 32-byte contribution, sent to the holder alongside the signature.</summary>
+    public ReadOnlyMemory<byte> IssuerEntropy { get; init; } = IssuerEntropy;
+
+    private static BbsPseudonymProfile RequireDefined(BbsPseudonymProfile profile) => Enum.IsDefined(profile)
+        ? profile
+        : throw new ArgumentException(
+            $"Profile {(int)profile} is not a defined {nameof(BbsPseudonymProfile)}.", nameof(Profile));
+}
 
 /// <summary>
 /// A request to perform ECDH against a stored key-agreement key and return the raw shared

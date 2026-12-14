@@ -388,8 +388,9 @@ public class PreCancelledTokenTests
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
+        // Built past the record's own accessor, which refuses (KeyType)999 (issue #78).
         var act = () => store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", (KeyType)999), cts.Token);
+            CapableStoreTestSupport.GenerateRequestBypassingValidation("k", (KeyType)999), cts.Token);
 
         await act.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("request");
         generator.GenerateCalls.Should().Be(0);

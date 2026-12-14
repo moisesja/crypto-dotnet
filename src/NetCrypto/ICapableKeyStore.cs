@@ -115,7 +115,10 @@ public interface ICapableKeyStore : IKeyStoreCapabilityProvider
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">
     /// The request's operation id or alias is empty, over-long, or contains control characters,
-    /// or its key type is not a defined <see cref="KeyType"/>.
+    /// or its key type is not a defined <see cref="KeyType"/>. <see cref="KeyGenerateRequest"/>
+    /// refuses an undefined key type itself, on construction, in an object initializer and in a
+    /// <c>with</c> expression; the store checks again, naming <paramref name="request"/>, for a
+    /// request built without that accessor.
     /// </exception>
     /// <exception cref="KeyStoreException">
     /// The store does not advertise generation for this key type

@@ -33,13 +33,17 @@ public static class EcPointValidator
     /// <summary>
     /// Throws <see cref="CryptographicException"/> if <paramref name="x"/> and <paramref name="y"/>
     /// do not represent a valid public-key point on the curve for <paramref name="keyType"/>.
-    /// Non-EC key types are a no-op.
+    /// For Ed25519, X25519, <see cref="KeyType.Bls12381G1"/> and <see cref="KeyType.Bls12381G2"/>,
+    /// which have no SEC1 point, the call is a no-op whatever the coordinates. A
+    /// <paramref name="keyType"/> outside the enum throws <see cref="ArgumentException"/>.
     /// </summary>
     /// <param name="keyType">An EC key type (P-256, P-384, P-521, or secp256k1).</param>
     /// <param name="x">Big-endian X coordinate. Zero-pads accepted.</param>
     /// <param name="y">Big-endian Y coordinate. Zero-pads accepted.</param>
     /// <exception cref="CryptographicException">If any coordinate is out of range, both are zero
     /// (point at infinity), or the point does not satisfy the curve equation.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyType"/> is outside the enum, naming
+    /// <paramref name="keyType"/>.</exception>
     public static void EnsureOnCurve(KeyType keyType, ReadOnlySpan<byte> x, ReadOnlySpan<byte> y)
     {
         switch (keyType)
@@ -59,7 +63,14 @@ public static class EcPointValidator
                     new BigInteger(y, isUnsigned: true, isBigEndian: true),
                     Secp256k1Prime, a: BigInteger.Zero, b: 7);
                 break;
-            // Non-EC types carry no curve point to validate.
+            case KeyType.Ed25519:
+            case KeyType.X25519:
+            case KeyType.Bls12381G1:
+            case KeyType.Bls12381G2:
+                // No SEC1 point to validate: a no-op, unchanged.
+                break;
+            default:
+                throw new ArgumentException($"Unsupported key type: {keyType}", nameof(keyType));
         }
     }
 

@@ -474,29 +474,43 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// </summary>
     private static void RequireVerifiablePublicKey(KeyType keyType, byte[] publicKey, string paramName)
     {
-        if (keyType is KeyType.P256 or KeyType.P384 or KeyType.P521 or KeyType.Secp256k1)
+        switch (keyType)
         {
-            try
-            {
-                // Validation only. The signer keeps the form it was given, the form the store
-                // advertises, so its public key and multibase match the store's info.
-                _ = keyType.ToUncompressed(publicKey);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new ArgumentException(
-                    $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.PublicKey)} ({publicKey.Length} bytes) is not a valid " +
-                    $"{keyType} public key: expected a compressed or uncompressed SEC1 point on the curve.",
-                    paramName, ex);
-            }
+            case KeyType.P256:
+            case KeyType.P384:
+            case KeyType.P521:
+            case KeyType.Secp256k1:
+                try
+                {
+                    // Validation only. The signer keeps the form it was given, the form the store
+                    // advertises, so its public key and multibase match the store's info.
+                    _ = keyType.ToUncompressed(publicKey);
+                }
+                catch (ArgumentException ex)
+                {
+                    throw new ArgumentException(
+                        $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.PublicKey)} ({publicKey.Length} bytes) is not a valid " +
+                        $"{keyType} public key: expected a compressed or uncompressed SEC1 point on the curve.",
+                        paramName, ex);
+                }
 
-            return;
+                return;
+
+            case KeyType.Ed25519:
+            case KeyType.X25519:
+            case KeyType.Bls12381G1:
+            case KeyType.Bls12381G2:
+                if (!keyType.IsValidKeyLength(publicKey.Length))
+                    throw new ArgumentException(
+                        $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.PublicKey)} is {publicKey.Length} bytes, " +
+                        $"which is not a valid {keyType} public key length.",
+                        paramName);
+                return;
+
+            // The constructor refuses a value outside the enum before this runs; this arm is for a
+            // member appended to the enum without an arm here.
+            default:
+                throw new ArgumentException($"Unsupported key type: {keyType}", paramName);
         }
-
-        if (!keyType.IsValidKeyLength(publicKey.Length))
-            throw new ArgumentException(
-                $"{nameof(StoredKeyInfo)}.{nameof(StoredKeyInfo.PublicKey)} is {publicKey.Length} bytes, " +
-                $"which is not a valid {keyType} public key length.",
-                paramName);
     }
 }

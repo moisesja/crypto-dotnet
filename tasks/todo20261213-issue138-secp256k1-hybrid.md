@@ -213,7 +213,7 @@ scope. Two items:
 
 | # | Finding | Verdict | Evidence |
 |---|---|---|---|
-| R1 | The copy bypass (gate parses the caller's span) is caught only by race tests, which missed it in default full runs; CI runs the full suite with default JIT settings. Run the two secp256k1 race tests with `DOTNET_TieredPGO=0` on one runner, or add a deterministic check of which buffer reaches the parser. | **Valid**, reproduced before changing anything. | With the copy bypassed at `12a6535` the reviewer's command failed 3/3 (both race rows, 1–34 ms); a default full run passed 3070/3070, so default runs missed it 0/5 in total. |
+| R1 | The copy bypass (gate parses the caller's span) is caught only by race tests, which missed it in default full runs; CI runs the full suite with default JIT settings. Run the two secp256k1 race tests with `DOTNET_TieredPGO=0` on one runner, or add a deterministic check of which buffer reaches the parser. | **Valid**, reproduced before changing anything. | With the copy bypassed at `12a6535` the reviewer's command failed 3/3 (both race rows, 1–34 ms); a default full run passed 3070/3070, so default runs caught it 0/5 times (missed it 5/5). |
 | R2 | Line 5 links to the milestone plan, which is not in this commit. | **Valid.** | The file exists only in the main checkout, untracked. |
 
 **R1 fix: the deterministic route, not a CI step.**

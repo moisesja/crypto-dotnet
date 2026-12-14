@@ -69,8 +69,10 @@ public sealed class DefaultKeyGenerator : IKeyGenerator
         // The key model stores canonical encodings only (compressed SEC1 for EC types) — that is
         // what Generate/FromPrivateKey produce and what MultibasePublicKey/JWK conversion assume.
         // Rejecting other lengths here keeps a malformed reference from propagating into
-        // did:key/JWK output where it would encode garbage instead of failing.
-        if (!keyType.IsValidKeyLength(raw.Length))
+        // did:key/JWK output where it would encode garbage instead of failing. A key type outside
+        // the enum has no canonical length; it is checked first, so IsValidKeyLength (which throws
+        // for it, naming keyType) is not reached and the exception still names publicKey (FR-6).
+        if (!Enum.IsDefined(keyType) || !keyType.IsValidKeyLength(raw.Length))
             throw new ArgumentException(
                 $"Invalid {keyType} public key length: {raw.Length} bytes. The key model stores " +
                 "the canonical encoding (compressed SEC1 point for EC types); convert an " +

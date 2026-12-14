@@ -411,9 +411,11 @@ public sealed class BbsPseudonymTests
     public async Task StoreNamesTheRequestForAnUnknownProfile()
     {
         using var store = CapableStoreTestSupport.NewBbsStore();
+        // The record refuses (BbsPseudonymProfile)99 itself (issue #78), so the request is built
+        // past its accessor to reach the store's own profile check.
         var request = new KeyBbsPseudonymSignRequest("missing", new KeyInstanceId("missing"),
-            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, [], Header, (BbsPseudonymProfile)99,
-            new byte[144], new byte[32]);
+            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, [], Header, BbsPseudonymProfile.Pseudonym,
+            new byte[144], new byte[32]).WithProfileBypassingValidation((BbsPseudonymProfile)99);
         await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(null!))
             .Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
         await FluentActions.Awaiting(() => store.SignBbsPseudonymAsync(request))
