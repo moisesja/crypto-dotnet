@@ -311,6 +311,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and commit nothing. An import refused because the generator disposed the store has already
   consumed its material. One refused because the clock disposed it has not, because the clock is
   now read before acceptance (#114). (#39)
+- `JwkConverter.ExtractPublicKey` no longer repeats the JWK's `kty` or `crv` in its exception
+  messages. An unsupported key type or curve was reported with the JWK's own text, so the message
+  was as long as the sender's string and carried its CR, LF, NUL and ESC into any log or console
+  that printed it. A JWK usually comes from another party: a JWE `epk`, a DID document, a JWKS. The
+  three messages now name the supported values, for example
+  `Unsupported EC curve; expected one of P-256, P-384, P-521, secp256k1.`, and the exception is
+  still `ArgumentException` naming `jwk`. `kty` and `crv` are read once each, so a later message
+  that names the curve, such as a coordinate-width refusal, names the supported curve the JWK
+  matched even if another thread rewrites the JWK during the call. `Hkdf.Extract`, `Expand` and
+  `DeriveKey` no longer repeat an unsupported `HashAlgorithmName` either. NFR-3 now states the
+  rule: a message never repeats caller-supplied text the method has not matched or validated.
+  (#139)
 
 ### Internal
 
@@ -343,7 +355,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Sign` and `Verify` overloads that take a format check it first, and name `format` when it is
     undefined. `DeriveSharedSecret` already named `keyType`.
   - `DefaultKeyGenerator.Generate` and `FromPrivateKey` name `keyType` for a value outside the enum.
-  - `JwkConverter.ExtractPublicKey` names `jwk` for an unsupported `kty` or `crv`.
+  - `JwkConverter.ExtractPublicKey` names `jwk` for an unsupported `kty` or `crv`. Its message for
+    them no longer repeats the JWK's text; see Security (#139).
   - `JwkConverter.ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the enum.
     `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)`, `KeyPair.ToPublicJwk()` and
     `KeyPair.ToPrivateJwk()` name `keyType` too, the pair's: like

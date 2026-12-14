@@ -159,6 +159,9 @@ Migrate `ConcatKdf.DeriveKey` (NIST SP 800-56A Concat KDF) verbatim. Additionall
 **Acceptance criteria:**
 - [ ] `ConcatKdf` parity tests migrate and pass.
 - [ ] `Hkdf` validated against RFC 5869 Appendix A test case 1 (SHA-256: IKM `0x0b`×22, salt `0x00..0x0c`, info `0xf0..0xf9`, L=42 → expected OKM per RFC) and test case 3 (zero-length salt/info).
+- [ ] `Extract`, `Expand` and `DeriveKey` throw `ArgumentException(hashAlgorithm)` for a hash other
+  than SHA-256, SHA-384 or SHA-512. The message names those three and does not repeat the caller's
+  `HashAlgorithmName` (issue #139, NFR-3).
 
 ### FR-5 — BBS provider with ciphersuite parameter
 
@@ -1439,7 +1442,9 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   branch's `CryptographicException`, per NFR-3.)
 - [ ] **Parameter names for unsupported input (issue #113).** `ExtractPublicKey` throws
   `ArgumentException(jwk)` for a `kty` other than `OKP` or `EC` (case-sensitive, `null` included) and for a
-  `crv` its `kty` does not support. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
+  `crv` its `kty` does not support. The message names the supported values and does not repeat the JWK's `kty` or
+  `crv` (issue #139, NFR-3). `ExtractPublicKey` reads `kty` and `crv` once each, so a later message that
+  names the curve, such as a coordinate-width refusal, names the supported curve that `crv` matched. `ToPublicJwk(KeyType, byte[])` names `keyType` for a value outside the
   enum. `ToPublicJwk(KeyPair)`, `ToPrivateJwk(KeyPair)` and the `KeyPair` instance methods name `keyType`
   for a pair whose key type is outside the enum. Like `TransferableKeyMaterial.FromKeyPair`, these four name
   the component at fault rather than the containing pair. They read the key type before the disposed pair's
@@ -2140,6 +2145,20 @@ Any JSON handling uses `System.Text.Json` (or `Microsoft.IdentityModel.Tokens` 8
 
 ### NFR-3 — Input validation
 Every public method validates lengths/nulls and throws `ArgumentException`/`ArgumentNullException` with the parameter name before any crypto operation. An `ArgumentException` for a value the method does not support, such as a key type the operation cannot use, a JWK `kty` or `crv`, or an unknown multicodec, also names a parameter; its `ParamName` is never `null` (issue #113). A wrong-length raw key/scalar handed to a backend (NSec, Nethermind BLS, platform EC import) must surface as a **parameter-named `ArgumentException`**, never a leaked backend type; the fuzz-lite suite carries **no** "known deviation" allow-list, and any non-contract exception fails it rather than being pinned.
+
+**Caller text in exception messages (issue #139).** A message NetCrypto builds never repeats
+caller-supplied text that the method has not matched against a supported name or validated. A
+value the method does not support, such as a JWK's `kty` or `crv` or an HKDF `HashAlgorithmName`,
+is reported by naming the supported values. It is never repeated, and there is no
+truncate-and-escape sanitizer. Such text often comes from another party (a JWE `epk`, a DID
+document, a JWKS): repeated, it would let the sender choose the length of every log entry that
+records the exception and put CR, LF, NUL or ESC into it. A message may carry fixed text, a name
+the input matched, lengths, counts, and enum or codec values. Key-store identifiers may appear in
+store messages because they are validated first: at most 512 characters (an alias in
+`CapableInMemoryKeyStore`: 512 UTF-8 bytes), with no control characters and no unpaired
+surrogates (FR-7b rule 12). An exception raised by caller-supplied code, such as an injected store
+or provider, keeps that code's own message when NetCrypto passes it on or wraps it as
+`InnerException`.
 
 **NIST point normalization.** Before compressing a fixed-width uncompressed P-256, P-384
 or P-521 key, validate its complete affine point against the stated curve. An invalid
