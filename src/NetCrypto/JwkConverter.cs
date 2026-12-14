@@ -272,7 +272,8 @@ public static class JwkConverter
                 "P-256" => KeyType.P256,
                 "P-384" => KeyType.P384,
                 "P-521" => KeyType.P521,
-                _ => KeyType.Secp256k1
+                "secp256k1" => KeyType.Secp256k1,
+                _ => throw new ArgumentException($"Unsupported curve: {crv}", nameof(crv))
             };
             EcPointValidator.EnsureOnCurve(keyType, x, y);
         }
@@ -305,7 +306,7 @@ public static class JwkConverter
             "P-256" => ECCurve.NamedCurves.nistP256,
             "P-384" => ECCurve.NamedCurves.nistP384,
             "P-521" => ECCurve.NamedCurves.nistP521,
-            _ => throw new ArgumentException($"Unsupported curve for decompression: {crv}")
+            _ => throw new ArgumentException($"Unsupported curve for decompression: {crv}", nameof(crv))
         };
         var parameters = DefaultCryptoProvider.DecompressEcPoint(publicKey, curve);
         return (parameters.Q.X!, parameters.Q.Y!);

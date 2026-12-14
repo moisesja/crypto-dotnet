@@ -30,6 +30,9 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             KeyType.P521 => SignEcDsa(privateKey, data, ECCurve.NamedCurves.nistP521, HashAlgorithmName.SHA512, ecFormat),
             KeyType.Secp256k1 => SignSecp256k1(privateKey, data),
             KeyType.Bls12381G1 or KeyType.Bls12381G2 => SignBls(keyType, privateKey, data),
+            // A member that cannot sign has its own arm, so the default is reached only by a value
+            // outside the enum. Both raise the same exception (#113).
+            KeyType.X25519 => throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.Sign),
             _ => throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.Sign)
         };
     }
@@ -96,6 +99,9 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
             KeyType.P256 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP256),
             KeyType.P384 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP384),
             KeyType.P521 => DeriveNistSharedSecret(privateKey, publicKey, ECCurve.NamedCurves.nistP521),
+            // As in Sign: the members that cannot agree have their own arm.
+            KeyType.Ed25519 or KeyType.Secp256k1 or KeyType.Bls12381G1 or KeyType.Bls12381G2 =>
+                throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.KeyAgreement),
             _ => throw RawKeyGuard.UnsupportedOperation(keyType, KeyStoreOperation.KeyAgreement)
         };
     }

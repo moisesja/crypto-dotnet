@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using FluentAssertions;
 
 namespace NetCrypto.Tests.KeyStore;
@@ -170,6 +171,50 @@ internal static class CapableStoreTestSupport
 
     /// <summary>The namespace a store created without an explicit one operates in.</summary>
     internal const string DefaultNamespace = CapableInMemoryKeyStore.DefaultNamespaceValue;
+
+    /// <summary>
+    /// A <see cref="KeyGenerateRequest"/> carrying <paramref name="keyType"/> even when it is outside
+    /// the enum, which the record's own <c>KeyType</c> accessor refuses (issue #78).
+    /// </summary>
+    /// <remarks>
+    /// Test seam only. The request is built valid and its private backing field is then rewritten
+    /// by reflection: the only way past the accessor, since the constructor, an object initializer
+    /// and a <c>with</c> expression all run it. The store still checks the key type at entry
+    /// because a request can be built this way (reflection, unsafe code, a serializer that writes
+    /// fields), and that check is what these requests reach.
+    /// </remarks>
+    internal static KeyGenerateRequest GenerateRequestBypassingValidation(string alias, KeyType keyType)
+    {
+        var request = new KeyGenerateRequest(NewOperationId(), alias, KeyType.Ed25519);
+        SetBackingField(request, "_keyType", keyType);
+        request.KeyType.Should().Be(keyType, "the seam must actually carry the value past the accessor");
+        return request;
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="request"/> carrying <paramref name="profile"/> even when it is
+    /// outside the enum, which the record's own <c>Profile</c> accessor refuses (issue #78). The
+    /// same seam as <see cref="GenerateRequestBypassingValidation"/>, for the same reason: the
+    /// store's own profile check is reachable only by a request built without the accessor.
+    /// </summary>
+    internal static KeyBbsPseudonymSignRequest WithProfileBypassingValidation(
+        this KeyBbsPseudonymSignRequest request, BbsPseudonymProfile profile)
+    {
+        var copy = request with { };
+        SetBackingField(copy, "_profile", profile);
+        copy.Profile.Should().Be(profile, "the seam must actually carry the value past the accessor");
+        return copy;
+    }
+
+    // FieldInfo.SetValue writes an instance readonly field; the field names are the records'
+    // private backing fields in KeyStoreRequests.cs.
+    private static void SetBackingField<T>(object target, string fieldName, T value)
+    {
+        var field = target.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{target.GetType().Name} has no instance field '{fieldName}'.");
+        field.FieldType.Should().Be(typeof(T));
+        field.SetValue(target, value);
+    }
 
     /// <summary>
     /// Asserts that <paramref name="pair"/> was disposed, and so wiped: a disposed

@@ -166,6 +166,9 @@ public sealed class KeyPair : IDisposable
 
     // Provider callbacks receive an isolated span. Only the algorithm determines its size,
     // including when a caller constructed this pair with a private key of another length.
+    // A key type outside the enum has no algorithm and no size: it is refused before the key is
+    // read, and the callback never runs. For Sign and KeyAgreement the exception is the one
+    // DefaultCryptoProvider raises for such a value, naming keyType.
     internal byte[] WithProviderKey(KeyStoreOperation operation, Func<ReadOnlySpan<byte>, byte[]> use)
     {
         Span<byte> providerKey = stackalloc byte[66]; // P-521, the largest supported raw key.
@@ -181,6 +184,8 @@ public sealed class KeyPair : IDisposable
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
+                if (!Enum.IsDefined(KeyType))
+                    throw RawKeyGuard.UnsupportedOperation(KeyType, operation);
                 size = KeyType.PrivateKeyLength();
                 if (_privateKey.Length != size)
                     throw RawKeyGuard.InvalidProviderKey(KeyType, operation, size);

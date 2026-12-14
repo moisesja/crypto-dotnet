@@ -587,6 +587,45 @@ public class CapableKeyStoreBoundaryTests
         (await act.Should().ThrowAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unavailable);
     }
 
+    public static TheoryData<KeyType, string, int> AgreementAlgorithms() => new()
+    {
+        { KeyType.X25519, "ecdh-x25519", 32 },
+        { KeyType.P256, "ecdh-p256", 32 },
+        { KeyType.P384, "ecdh-p384", 48 },
+        { KeyType.P521, "ecdh-p521", 66 },
+    };
+
+    [Theory]
+    [MemberData(nameof(AgreementAlgorithms))]
+    public async Task ASharedSecretOneByteOffItsCurvesLength_IsRejected_ForEveryAgreementAlgorithm(
+        KeyType keyType, string algorithm, int length)
+    {
+        // Issue #78 moved the per-identifier length of Z into KeyStoreAlgorithmTable.SharedSecretLengthOf,
+        // whose default throws. Each identifier's length is pinned here through the public method:
+        // one byte short or long is refused, and the real provider's Z is returned.
+        using var peer = CapableStoreTestSupport.KeyGenerator.Generate(keyType);
+        foreach (var returned in new[] { length - 1, length + 1 })
+        {
+            var crypto = new HostileCryptoProvider { AgreeReturns = () => Enumerable.Repeat((byte)7, returned).ToArray() };
+            using var backend = new InMemoryKeyStoreBackend();
+            using var store = CapableStoreTestSupport.NewStore(backend, "ns", crypto);
+            var (alias, instanceId) = await store.SeedAsync("k", keyType);
+
+            var act = () => store.DeriveSharedSecretAsync(
+                new KeyAgreementRequest(alias, instanceId, new KeyStoreAlgorithmId(algorithm), peer.PublicKey));
+
+            var thrown = (await act.Should().ThrowExactlyAsync<KeyStoreException>()).Which;
+            thrown.Error.Should().Be(KeyStoreError.Unavailable);
+            thrown.Message.Should().Contain($"produces {length} bytes", $"a {returned}-byte Z");
+        }
+
+        using var honest = CapableStoreTestSupport.NewStore();
+        var seeded = await honest.SeedAsync("k", keyType);
+        (await honest.DeriveSharedSecretAsync(
+                new KeyAgreementRequest(seeded.Alias, seeded.InstanceId, new KeyStoreAlgorithmId(algorithm), peer.PublicKey)))
+            .Should().HaveCount(length);
+    }
+
     [Fact]
     public async Task AProviderRetainingItsResultBuffer_CannotMutateWhatTheCallerGot()
     {

@@ -987,6 +987,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
 
         var spec = ResolveAlgorithm(request.Algorithm, KeyStoreOperation.KeyAgreement, nameof(request),
             $"{nameof(KeyAgreementRequest)}.{nameof(KeyAgreementRequest.Algorithm)}");
+        // The exact length of Z the identifier fixes, resolved before any lock or provider work.
+        var sharedSecretLength = KeyStoreAlgorithmTable.SharedSecretLengthOf(spec);
         var capability = RequireCapability(spec.KeyType, KeyStoreOperation.KeyAgreement, spec.Algorithm);
         RequireWithinBound(request.PeerPublicKey.Length, capability.MaxInputBytes, nameof(request), "peer public key");
 
@@ -1015,7 +1017,7 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 callerInputParameterName: "publicKey",
                 callerSuppliedKeyMaterial: true);
 
-            return Task.FromResult(CheckedResult(z, ExpectedSharedSecretLength(spec), "shared secret"));
+            return Task.FromResult(CheckedResult(z, sharedSecretLength, "shared secret"));
         }
     }
 
@@ -1635,13 +1637,25 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             : CheckedResult(signature, expectedLength: null, "signature", maxLength: length.Bound);
     }
 
-    private static int? ExpectedSharedSecretLength(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
+    /// <summary>
+    /// The <see cref="KeyStoreCapability.MaxInputBytes"/> this store advertises for an operation
+    /// that selects an algorithm, the operations <see cref="KeyStoreAlgorithmTable"/> holds.
+    /// </summary>
+    /// <param name="operation">The operation of a <see cref="KeyStoreAlgorithmTable"/> entry.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="operation"/> is
+    /// <see cref="KeyStoreOperation.Generate"/>, <see cref="KeyStoreOperation.Import"/> or
+    /// <see cref="KeyStoreOperation.SignDigest"/>, which select no algorithm, or is outside the
+    /// enum.</exception>
+    internal static int CapabilityBoundOf(KeyStoreOperation operation) => operation switch
     {
-        "ecdh-x25519" => 32,
-        "ecdh-p256" => 32,
-        "ecdh-p384" => 48,
-        "ecdh-p521" => 66,
-        _ => null,
+        KeyStoreOperation.Sign => MaxSignInputBytes,
+        KeyStoreOperation.KeyAgreement => MaxAgreementInputBytes,
+        KeyStoreOperation.BbsSign => MaxBbsInputBytes,
+        KeyStoreOperation.BbsBlindSign => MaxBbsInputBytes,
+        KeyStoreOperation.BbsPseudonymSign => MaxBbsInputBytes,
+        _ => throw new ArgumentOutOfRangeException(nameof(operation), operation,
+            "Not an operation that selects an algorithm: Generate, Import and SignDigest select none, so no " +
+            "algorithm table entry can carry them."),
     };
 
     private static KeyStoreCapabilitySet BuildCapabilities(
@@ -1650,8 +1664,22 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
         var capabilities = new List<KeyStoreCapability>();
 
         // Every key type the process can mint and hold can be generated and imported; neither
-        // operation selects an algorithm, so the bound is on the alias.
-        foreach (var keyType in Enum.GetValues<KeyType>())
+        // operation selects an algorithm, so the bound is on the alias. The list is explicit, not
+        // Enum.GetValues: a member appended to KeyType is advertised only once it is listed here,
+        // after every dispatcher has an arm for it, and KeyTypeDispatchTests fails until it is.
+        // Enum order, the order Enum.GetValues gave.
+        KeyType[] generateAndImport =
+        [
+            KeyType.Ed25519,
+            KeyType.X25519,
+            KeyType.P256,
+            KeyType.P384,
+            KeyType.Secp256k1,
+            KeyType.Bls12381G1,
+            KeyType.Bls12381G2,
+            KeyType.P521,
+        ];
+        foreach (var keyType in generateAndImport)
         {
             capabilities.Add(new KeyStoreCapability(keyType, KeyStoreOperation.Generate, null, MaxAliasBytes));
             capabilities.Add(new KeyStoreCapability(keyType, KeyStoreOperation.Import, null, MaxAliasBytes));
@@ -1666,15 +1694,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
                 (spec.Operation == KeyStoreOperation.BbsPseudonymSign && !pseudonymsAvailable))
                 continue;
 
-            var maxInputBytes = spec.Operation switch
-            {
-                KeyStoreOperation.Sign => MaxSignInputBytes,
-                KeyStoreOperation.KeyAgreement => MaxAgreementInputBytes,
-                KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign or KeyStoreOperation.BbsPseudonymSign => MaxBbsInputBytes,
-                _ => MaxAliasBytes,
-            };
-
-            capabilities.Add(new KeyStoreCapability(spec.KeyType, spec.Operation, spec.Algorithm, maxInputBytes));
+            capabilities.Add(new KeyStoreCapability(
+                spec.KeyType, spec.Operation, spec.Algorithm, CapabilityBoundOf(spec.Operation)));
         }
 
         // Recoverable digest signing selects no algorithm: secp256k1 fixes the curve, the digest

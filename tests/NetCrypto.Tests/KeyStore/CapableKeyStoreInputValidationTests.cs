@@ -276,8 +276,10 @@ public class CapableKeyStoreInputValidationTests
     {
         using var store = CapableStoreTestSupport.NewStore();
 
+        // The record refuses (KeyType)42 itself (issue #78), so the store's own entry check is
+        // reached only by a request built past the accessor.
         await FluentActions.Awaiting(() => store.GenerateAsync(
-                new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", (KeyType)42)))
+                CapableStoreTestSupport.GenerateRequestBypassingValidation("k", (KeyType)42)))
             .Should().ThrowAsync<ArgumentException>().WithParameterName("request");
     }
 

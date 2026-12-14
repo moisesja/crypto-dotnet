@@ -176,6 +176,26 @@ internal static class KeyStoreAlgorithmTable
     };
 
     /// <summary>
+    /// The length of the raw shared secret Z under one of this table's
+    /// <see cref="KeyStoreOperation.KeyAgreement"/> identifiers: the curve's field size in bytes.
+    /// <see cref="CapableInMemoryKeyStore"/> checks a shared secret it did not produce against it
+    /// before it copies it, so a wrongly sized one costs no copy.
+    /// </summary>
+    /// <param name="spec">A <see cref="KeyStoreOperation.KeyAgreement"/> entry of this table.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="spec"/> is not a <see cref="KeyStoreOperation.KeyAgreement"/> entry of this table.
+    /// </exception>
+    internal static int SharedSecretLengthOf(KeyStoreAlgorithmSpec spec) => spec.Algorithm.Value switch
+    {
+        "ecdh-x25519" => 32,
+        "ecdh-p256" => 32,
+        "ecdh-p384" => 48,
+        "ecdh-p521" => 66,
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(spec), spec.Algorithm.Value, "Not a KeyAgreement identifier of the algorithm table."),
+    };
+
+    /// <summary>
     /// An upper bound on the length of a DER ECDSA signature over a curve whose order is
     /// <paramref name="coordinateLength"/> bytes long. Not the exact maximum: for P-521 the top
     /// byte of <c>r</c> and <c>s</c> is at most <c>0x01</c>, so no leading zero is ever needed and

@@ -130,9 +130,10 @@ public class CapabilityHonestyTests
     {
         using var store = CapableStoreTestSupport.NewStore();
 
-        // A key type outside the enum is by definition unadvertised.
+        // A key type outside the enum is by definition unadvertised. The record refuses it itself
+        // (issue #78), so the request is built past its accessor to reach the store's check.
         var act = () => store.GenerateAsync(
-            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "k", (KeyType)999));
+            CapableStoreTestSupport.GenerateRequestBypassingValidation("k", (KeyType)999));
 
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("request");
         (await store.ListKeysAsync()).Should().BeEmpty();
