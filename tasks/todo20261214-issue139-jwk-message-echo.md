@@ -280,3 +280,29 @@ record `ToString()` prints it); `KeyInstanceSigner` checks `info.Alias` with no 
 the store's refusal as `Unavailable`; `Hkdf.Expand`'s short-`prk` `ArgumentException(prk)` and
 `ExtractPublicKey`'s `TypeInitializationException` have no committed test; NetCid's 4,096-character cap
 gives a misleading "not valid base64url" and costs 2 MB per 1 MiB coordinate before refusal.
+
+## External review 1 (PR #145, review `PRR_kwDOS2cu2s8AAAABeZaDZA`, on `1a27a85`)
+
+The reviewer found no blocking production issue: the three JWK refusals and the HKDF refusal list
+supported names, keep type and parameter, and the later EC and BLS messages use the matched curve. CI
+(Windows, macOS, Ubuntu, no-native, Rust audit) was green. Two non-blocking corrections, both reproduced
+and accepted:
+
+| # | Finding | Verdict | Fix |
+| --- | --- | --- | --- |
+| R1 | The coordinate theory compared only the outer message with the one for another malformed coordinate; a short printable piece of the coordinate in the inner message passed, yet the PR body said NetCid's fixed message was "pinned" | valid | `f1cc822`: the theory compares the two exception chains' `(type, Message)` sequences, count and order included, keeping the per-message bound, control-character and marker checks; NetCid's wording is not fixed by the test. PR body sentence corrected. |
+| R2 | The `#113` changelog sentence said message text was unchanged apart from the parameter suffix, while its JWK bullet says #139 changed it | valid | `8b313bb`: the parent sentence excludes `ExtractPublicKey`'s three messages |
+
+Reproduction and revert proof for R1 (`scratchpad/139-review1/`, private copy, `JwkConverterMessageTests`,
+25 tests):
+
+| Mutant of `DecodeBase64UrlCoordinate` | Previous test (`1a27a85`) | New test |
+| --- | --- | --- |
+| inner exception becomes `FormatException(ex.Message + " " + value[..5], ex)` | 25/25 pass (the finding) | the 6 coordinate rows fail at the chain comparison: "… differs at index 1" (`"… multibase string. *zz13"`) |
+| inner exception dropped only for values over 1,024 characters | 25/25 pass | the 3 one-mebibyte rows fail: "… contains 1 item(s) less" |
+
+Restored copy matches the worktree (`cmp`); the new test passes on the unmutated code.
+
+Verification on `8b313bb`: `-warnaserror` build 0 warnings / 0 errors; NetCrypto.Tests 3281 passed,
+ExternalStore.Tests 49; Jwk sample 15 `[ok]`; `ApiCoverageCheck` OK; `JwkConverterMessageTests` under sv-SE
+25 passed. No `src/` change, so no new gate round (L43).
