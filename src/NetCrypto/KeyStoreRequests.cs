@@ -11,7 +11,7 @@ namespace NetCrypto;
 /// </para>
 /// <para>
 /// The record refuses a key type outside the <see cref="NetCrypto.KeyType"/> enum itself: the
-/// constructor, an object initializer and a <c>with</c> expression all throw
+/// constructor, an object initializer and a <c>with</c> expression that sets it all throw
 /// <see cref="ArgumentException"/> naming <c>KeyType</c>, and a refused <c>with</c> leaves the source
 /// request unchanged. It validates no other field. <c>default(KeyType)</c> is
 /// <see cref="NetCrypto.KeyType.Ed25519"/>, a defined value, so the record cannot tell an unset key
@@ -191,7 +191,7 @@ public sealed record KeyBbsBlindSignRequest(
 /// <summary>Issue a BBS pseudonym signature using a stored BLS12-381 G2 key.</summary>
 /// <remarks>
 /// The record refuses a profile outside the <see cref="BbsPseudonymProfile"/> enum itself: the
-/// constructor, an object initializer and a <c>with</c> expression all throw
+/// constructor, an object initializer and a <c>with</c> expression that sets it all throw
 /// <see cref="ArgumentException"/> naming <c>Profile</c>, and a refused <c>with</c> leaves the source
 /// request unchanged. It validates no other field. <see cref="CapableInMemoryKeyStore"/> still checks
 /// the profile when the request arrives, for a request built without this accessor.

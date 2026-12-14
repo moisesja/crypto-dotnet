@@ -436,7 +436,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     pass the key to the provider. It now throws the same `ArgumentException(keyType)` before invoking
     the provider, whatever the key length.
   - `KeyGenerateRequest.KeyType` and `KeyBbsPseudonymSignRequest.Profile` refuse a value outside
-    their enum when the request is constructed, initialized or copied with `with`. The exception is
+    their enum when the request is constructed, or when an object initializer or a `with` expression
+    sets the property. The exception is
     an `ArgumentException` naming the property. Before, only `CapableInMemoryKeyStore` refused it, on
     arrival, naming `request`, and it still does. System.Text.Json builds both records through their
     constructor, so deserializing such a value now throws that `ArgumentException` from

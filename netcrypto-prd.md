@@ -116,7 +116,8 @@ answers "valid", "nothing to check" or a key length for a value it does not know
 to the enum (ML-KEM and ML-DSA, #72) is refused until each switch handles it, instead of passing as a
 curve-less 32-byte key. `CapableInMemoryKeyStore` advertises Generate and Import for an
 explicit list of members, not for every value of the enum. Every member keeps the answers it had
-before #78; only values outside the enum, and arms that became explicit, changed.
+before #78: only the answers for values outside the enum changed, and each arm made explicit
+answers what the default arm answered for its members.
 
 **The enum is not renumbered (owner decision D5, 2026-12-13).** No `Unspecified = 0` member is
 reserved, as #78 item 5 suggested, because renumbering would silently change the meaning of every
@@ -613,8 +614,9 @@ implements this interface's, and its other alias-only members belong to no inter
   `KeySignDigestRequest(Alias, InstanceId, Digest32)`. Like `KeySignRequest`, it validates nothing
   itself; the store validates every field at entry and names `request`. Two request records check
   their enum property themselves (2.0.0, issue #78): `KeyGenerateRequest.KeyType` and
-  `KeyBbsPseudonymSignRequest.Profile` refuse a value outside their enum on the `init` accessor, so
-  the constructor, an object initializer and a `with` expression each throw an `ArgumentException`
+  `KeyBbsPseudonymSignRequest.Profile` refuse a value outside their enum in the constructor and on the
+  `init` accessor, so the constructor, an object initializer and a `with` expression that sets the
+  property each throw an `ArgumentException`
   naming the property, and a refused `with` leaves its source unchanged. System.Text.Json builds
   them through the constructor, so deserializing such a value throws that `ArgumentException`, not a
   `JsonException`. They validate no other field, and keep their positional member order for

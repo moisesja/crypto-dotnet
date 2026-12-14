@@ -178,8 +178,8 @@ internal static class CapableStoreTestSupport
     /// </summary>
     /// <remarks>
     /// Test seam only. The request is built valid and its private backing field is then rewritten
-    /// by reflection: the only way past the accessor, since the constructor, an object initializer
-    /// and a <c>with</c> expression all run it. The store still checks the key type at entry
+    /// by reflection, because the constructor validates and so does the accessor that an object
+    /// initializer or a <c>with</c> expression setting the key type runs. The store still checks the key type at entry
     /// because a request can be built this way (reflection, unsafe code, a serializer that writes
     /// fields), and that check is what these requests reach.
     /// </remarks>
