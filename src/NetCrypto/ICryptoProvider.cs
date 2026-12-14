@@ -41,12 +41,24 @@ public interface ICryptoProvider
     /// Either overload returns <c>false</c> for an uncompressed key or signature.
     /// </para>
     /// <para>
-    /// <b>ECDSA signatures are not unique per message.</b> For every ECDSA key type here
+    /// <b>DER is strict.</b> For P-256, P-384 and P-521 a DER signature is accepted only as the
+    /// DER encoding of <c>SEQUENCE { INTEGER r, INTEGER s }</c> with <c>r</c> and <c>s</c>
+    /// positive, so each <c>(r, s)</c> has exactly one accepted spelling. This method returns
+    /// <c>false</c>, and does not throw, for a missing or an extra leading zero byte on <c>r</c> or
+    /// <c>s</c> (without its zero byte, a value whose first byte is <c>0x80</c> or more is
+    /// negative), a negative or zero value, a length not in its shortest form, any element other
+    /// than the two <c>INTEGER</c>s, and any byte after the <c>SEQUENCE</c>.
+    /// <see cref="DefaultCryptoProvider"/> applies this rule before the platform verifier runs, so
+    /// the answer is the same on every operating system (issue #83).
+    /// </para>
+    /// <para>
+    /// <b>ECDSA signatures are still not unique per message.</b> For every ECDSA key type here
     /// (P-256/384/521 and secp256k1), both <c>(R, S)</c> and <c>(R, n-S)</c> are valid signatures
-    /// over the same key and message, and this method accepts both. Never treat accepted signature
-    /// bytes as a unique identifier: keying a replay cache, deduplication set, or idempotency
-    /// check on them is defeated by re-submitting the other encoding. Bind replay protection to
-    /// the message (a nonce, JTI, or digest), not to the signature.
+    /// over the same key and message, and this method accepts both: strict DER fixes how a pair is
+    /// written, not which pair. Never treat accepted signature bytes as a unique identifier:
+    /// keying a replay cache, deduplication set, or idempotency check on them is defeated by
+    /// re-submitting the other signature. Bind replay protection to the message (a nonce, JTI, or
+    /// digest), not to the signature.
     /// </para>
     /// <para>
     /// secp256k1 uses fixed-width 64-byte compact <c>R‖S</c> and signing emits low-S, but
@@ -89,8 +101,12 @@ public interface ICryptoProvider
     /// </summary>
     /// <remarks>
     /// For secp256k1, <paramref name="format"/> is ignored and the signature is always fixed-width
-    /// compact <c>R‖S</c>. As with the other overload, every ECDSA key type accepts both
-    /// <c>(R, S)</c> and <c>(R, n-S)</c> over the same key and message — see
+    /// compact <c>R‖S</c>. For P-256, P-384 and P-521, <see cref="EcdsaSignatureFormat.Der"/> is
+    /// strict exactly as on the other overload — one accepted encoding per <c>(r, s)</c>, and
+    /// <c>false</c> for any other spelling — and <see cref="EcdsaSignatureFormat.IeeeP1363"/> takes
+    /// exactly twice the field length (64, 96 or 132 bytes). As with the other overload, every
+    /// ECDSA key type accepts both <c>(R, S)</c> and <c>(R, n-S)</c> over the same key and message,
+    /// so signature bytes are still not a unique identifier — see
     /// <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>
     /// for what that means for replay caches and canonicality-sensitive protocols.
     /// </remarks>

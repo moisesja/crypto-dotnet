@@ -56,10 +56,12 @@ Console.WriteLine();
 
 // ECDSA signatures are not unique per message. For EVERY ECDSA key type above — P-256/384/521
 // and secp256k1 — (R, S) and (R, n-S) are both valid over the same key and message, and Verify
-// accepts both. So never key a replay cache or dedup set on signature bytes; bind replay
-// protection to the message (nonce/jti/digest) instead. secp256k1 signing still emits low-S,
-// and only verification is permissive, for RFC 8812 ES256K interop (issue #23). Bitcoin/EVM
-// protocols that require BIP-62/EIP-2 canonicality must enforce S <= n/2 themselves.
+// accepts both. DER verification is strict (one accepted encoding per (R, S), section 2), but
+// that fixes how a pair is written, not which pair. So never key a replay cache or dedup set on
+// signature bytes; bind replay protection to the message (nonce/jti/digest) instead. secp256k1
+// signing still emits low-S, and only verification is permissive, for RFC 8812 ES256K interop
+// (issue #23). Bitcoin/EVM protocols that require BIP-62/EIP-2 canonicality must enforce
+// S <= n/2 themselves.
 
 // -------------------------------------------------------
 // 2. EcdsaSignatureFormat — the SAME P-256 key, two wire formats
@@ -68,9 +70,10 @@ Console.WriteLine("=== EcdsaSignatureFormat — DER vs IEEE P1363 ===");
 
 var p256 = keyGen.Generate(KeyType.P256);
 
-// DER wraps r and s in an ASN.1 SEQUENCE whose length varies (70-72 bytes
-// for P-256, depending on leading-zero padding of r and s). X.509, CMS, and
-// generic DID proofs expect DER, so it is the library default.
+// DER wraps r and s in an ASN.1 SEQUENCE whose length varies (at most 72
+// bytes for P-256, usually 70-72, depending on the leading-zero padding and
+// size of r and s). X.509, CMS, and generic DID proofs expect DER, so it is
+// the library default.
 var derSig = crypto.Sign(KeyType.P256, p256.PrivateKey, message, EcdsaSignatureFormat.Der);
 
 // IEEE P1363 is the raw concatenation R‖S, each value zero-padded to the
@@ -94,6 +97,21 @@ Console.WriteLine($"  Verify DER   signature as Der       : {derOk}");
 Console.WriteLine($"  Verify P1363 signature as IeeeP1363 : {p1363Ok}");
 Check(derOk, "DER signature verifies as Der");
 Check(p1363Ok, "IEEE P1363 signature verifies as IeeeP1363");
+
+// DER verification is strict: each (r, s) has exactly one accepted encoding. The
+// same r and s spelled another way — here the SEQUENCE length in long form
+// (0x81 len, valid BER but not DER; a P-256 signature's content is always under
+// 128 bytes, so the short form always applies), or one extra byte after the
+// signature — verify false on every platform, never throw (issue #83).
+byte[] longFormLength = [0x30, 0x81, .. derSig.AsSpan(1)];
+byte[] trailingByte = [.. derSig, 0x00];
+var longFormOk = crypto.Verify(KeyType.P256, p256.PublicKey, message, longFormLength, EcdsaSignatureFormat.Der);
+var trailingOk = crypto.Verify(KeyType.P256, p256.PublicKey, message, trailingByte, EcdsaSignatureFormat.Der);
+
+Console.WriteLine($"  Verify DER with a long-form length   : {longFormOk} (expected False)");
+Console.WriteLine($"  Verify DER with one trailing byte    : {trailingOk} (expected False)");
+Check(!longFormOk, "a non-canonical DER length does not verify");
+Check(!trailingOk, "DER with a trailing byte does not verify");
 Console.WriteLine();
 
 // -------------------------------------------------------
