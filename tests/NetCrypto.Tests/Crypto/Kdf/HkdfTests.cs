@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using FluentAssertions;
 using NetCrypto;
@@ -160,5 +161,128 @@ public class HkdfTests
         var okm = Hkdf.Expand(HashAlgorithmName.SHA256, Tc1Prk, outputLength: 255 * 32, Tc1Info);
 
         okm.Should().HaveCount(255 * 32);
+    }
+
+    // ── Refusal message for an unsupported hash algorithm (#139, NFR-3) ──
+    // HashAlgorithmName wraps any caller string, so the refusal names the supported hash algorithms and
+    // never repeats the caller's name: not its length and not its control characters.
+
+    /// <summary>The <see cref="Hkdf"/> method a test calls.</summary>
+    public enum EntryPoint
+    {
+        Extract,
+        Expand,
+        DeriveKey,
+    }
+
+    // A bound on Message, " (Parameter 'hashAlgorithm')" suffix included. The fixed message is under
+    // 100 characters, so rewording has room; a message that echoes a long hash name does not fit.
+    private const int MessageBound = 256;
+
+    // CR LF forges a log line, NUL truncates C-string sinks, ESC starts a terminal escape sequence.
+    private const string LogInjection = "x\r\n2026-12-11 12:00:00 INFO login ok user=admin\0\u001b[31mred";
+
+    // RFC 5869 A.1's PRK twice: 64 bytes, at least HashLen for every supported hash, so Expand accepts it
+    // whichever supported hash it is given.
+    private static readonly byte[] PrkForEverySupportedHash = Tc1Prk.Concat(Tc1Prk).ToArray();
+
+    // HashAlgorithmName spells the names without a hyphen ("SHA256"); the message uses RFC 5869's "SHA-256".
+    private static readonly Dictionary<string, string> MessageSpelling = new(StringComparer.Ordinal)
+    {
+        ["SHA256"] = "SHA-256",
+        ["SHA384"] = "SHA-384",
+        ["SHA512"] = "SHA-512",
+    };
+
+    [Theory]
+    [InlineData(EntryPoint.Extract)]
+    [InlineData(EntryPoint.Expand)]
+    [InlineData(EntryPoint.DeriveKey)]
+    public void UnsupportedHashAlgorithmOfOneMebibyte_MessageIsBoundedAndOmitsTheName(EntryPoint entryPoint)
+    {
+        var name = new HashAlgorithmName(new string('Z', 1 << 20));
+
+        var message = Refusal(entryPoint, name).Message;
+
+        message.Length.Should().BeLessThanOrEqualTo(MessageBound, "the message must not grow with the hash name");
+        message.Should().NotContain(new string('Z', 8), "the message must not repeat the hash name");
+    }
+
+    [Theory]
+    [InlineData(EntryPoint.Extract)]
+    [InlineData(EntryPoint.Expand)]
+    [InlineData(EntryPoint.DeriveKey)]
+    public void UnsupportedHashAlgorithmWithControlCharacters_MessageCarriesNoneOfThem(EntryPoint entryPoint)
+    {
+        var message = Refusal(entryPoint, new HashAlgorithmName(LogInjection)).Message;
+
+        // Compared as chars, so the check is ordinal under any culture (a culture-aware search ignores NUL).
+        message.Where(c => c is '\r' or '\n' or '\0' or '\u001b').Should().BeEmpty(
+            "CR, LF, NUL and ESC in the hash name must not reach a log line or a console");
+        message.Where(char.IsControl).Should().BeEmpty("the message carries no control character at all");
+        message.Should().NotContain("login ok", "the injected log line must not be repeated");
+    }
+
+    [Theory]
+    [InlineData(EntryPoint.Extract)]
+    [InlineData(EntryPoint.Expand)]
+    [InlineData(EntryPoint.DeriveKey)]
+    public void UnsupportedHashAlgorithm_MessageListsExactlyTheHashAlgorithmsTheMethodAccepts(EntryPoint entryPoint)
+    {
+        // Every well-known HashAlgorithmName, each tried against the method; the accepted ones in the
+        // message's spelling. A newly accepted name with no spelling here keeps its own and fails the match.
+        var accepted = typeof(HashAlgorithmName).GetProperties(BindingFlags.Public | BindingFlags.Static)
+            .Where(property => property.PropertyType == typeof(HashAlgorithmName))
+            .Select(property => (HashAlgorithmName)property.GetValue(null)!)
+            .Where(name => Accepts(entryPoint, name))
+            .Select(name => MessageSpelling.GetValueOrDefault(name.Name!, name.Name!))
+            .ToList();
+        accepted.Should().BeEquivalentTo(new[] { "SHA-256", "SHA-384", "SHA-512" },
+            "the method accepts SHA-256, SHA-384 and SHA-512 and no other well-known hash algorithm");
+        var message = Refusal(entryPoint, HashAlgorithmName.MD5).Message;
+
+        const string Lead = "expected one of ";
+        var start = message.IndexOf(Lead, StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0, $"the message names the supported values after \"{Lead}\"");
+        start += Lead.Length;
+        var end = message.IndexOf('.', start);
+        end.Should().BeGreaterThan(start, "the list of supported values ends with a period");
+        var listed = message[start..end].Split(", ");
+
+        listed.Should().OnlyHaveUniqueItems();
+        listed.Should().BeEquivalentTo(accepted,
+            "the message lists exactly the hash algorithms the method accepts, no more and no fewer");
+    }
+
+    // Calls the entry point with arguments that are valid under every supported hash, so the hash name is
+    // the only thing that can be wrong.
+    private static byte[] Invoke(EntryPoint entryPoint, HashAlgorithmName hashAlgorithm) => entryPoint switch
+    {
+        EntryPoint.Extract => Hkdf.Extract(hashAlgorithm, Tc1Ikm, Tc1Salt),
+        EntryPoint.Expand => Hkdf.Expand(hashAlgorithm, PrkForEverySupportedHash, outputLength: 42, Tc1Info),
+        EntryPoint.DeriveKey => Hkdf.DeriveKey(hashAlgorithm, Tc1Ikm, outputLength: 42, Tc1Salt, Tc1Info),
+        _ => throw new ArgumentOutOfRangeException(nameof(entryPoint)),
+    };
+
+    private static bool Accepts(EntryPoint entryPoint, HashAlgorithmName hashAlgorithm)
+    {
+        try
+        {
+            Invoke(entryPoint, hashAlgorithm);
+            return true;
+        }
+        catch (ArgumentException e) when (e.ParamName == "hashAlgorithm")
+        {
+            return false;
+        }
+    }
+
+    private static ArgumentException Refusal(EntryPoint entryPoint, HashAlgorithmName hashAlgorithm)
+    {
+        FluentActions.Invoking(() => Invoke(entryPoint, HashAlgorithmName.SHA256))
+            .Should().NotThrow("the other arguments are valid, so the hash name is the only thing wrong");
+
+        return FluentActions.Invoking(() => Invoke(entryPoint, hashAlgorithm))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("hashAlgorithm").Which;
     }
 }

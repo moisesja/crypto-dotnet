@@ -103,8 +103,9 @@ public static class Hkdf
         if (hashAlgorithm == HashAlgorithmName.SHA512)
             return 64;
 
+        // NFR-3: never echo the caller's name; it is unbounded and may carry control characters.
         throw new ArgumentException(
-            $"Unsupported hash algorithm '{hashAlgorithm.Name}'. Supported: SHA-256, SHA-384, SHA-512.",
+            "Unsupported hash algorithm; expected one of SHA-256, SHA-384, SHA-512.",
             nameof(hashAlgorithm));
     }
 
