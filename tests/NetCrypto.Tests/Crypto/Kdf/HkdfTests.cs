@@ -234,7 +234,7 @@ public class HkdfTests
             .ToList();
         accepted.Should().BeEquivalentTo(new[] { "SHA256", "SHA384", "SHA512" },
             "the method accepts SHA256, SHA384 and SHA512 and no other well-known hash algorithm");
-        var message = Refusal(entryPoint, HashAlgorithmName.MD5).Message;
+        var message = MessageForAnotherName(entryPoint);
 
         const string Lead = "expected one of ";
         var start = message.IndexOf(Lead, StringComparison.Ordinal);
@@ -248,6 +248,25 @@ public class HkdfTests
         listed.Should().BeEquivalentTo(accepted,
             "the message lists exactly the Names of the well-known hash algorithms the method accepts, no more " +
             "and no fewer");
+    }
+
+    [Theory]
+    [InlineData(EntryPoint.Extract, "SHA-256")]
+    [InlineData(EntryPoint.Extract, "sha256")]
+    [InlineData(EntryPoint.Extract, "SHA256 ")]
+    [InlineData(EntryPoint.Expand, "SHA-256")]
+    [InlineData(EntryPoint.Expand, "sha256")]
+    [InlineData(EntryPoint.Expand, "SHA256 ")]
+    [InlineData(EntryPoint.DeriveKey, "SHA-256")]
+    [InlineData(EntryPoint.DeriveKey, "sha256")]
+    [InlineData(EntryPoint.DeriveKey, "SHA256 ")]
+    public void OtherSpellingOfSha256_IsRefused(EntryPoint entryPoint, string name)
+    {
+        // FR-4: the method compares Name ordinally, so only "SHA256" names SHA-256: not the hyphenated name,
+        // not another case, not with a trailing space.
+        var message = Refusal(entryPoint, new HashAlgorithmName(name)).Message;
+
+        message.Should().Be(MessageForAnotherName(entryPoint), NameIndependence);
     }
 
     // Calls the entry point with arguments that are valid under every supported hash, so the hash name is
@@ -277,11 +296,12 @@ public class HkdfTests
     private const string NameIndependence =
         "the message must not depend on the hash name: another unsupported name gets the same message";
 
-    // The message for a different unsupported hash name at the same entry point.
-    private static string MessageForAnotherName(EntryPoint entryPoint) => Refusal(entryPoint, HashAlgorithmName.MD5).Message;
+    // The message for a different unsupported hash name at the same entry point: SHA1, a well-known name
+    // short enough that a message which repeated only short names would repeat it and differ from the others.
+    private static string MessageForAnotherName(EntryPoint entryPoint) => Refusal(entryPoint, HashAlgorithmName.SHA1).Message;
 
-    // The refusal carries the fixed message only: no inner exception and no Data, which ToString() and loggers
-    // print, so neither can carry the caller's name either.
+    // The refusal carries the fixed message only: no inner exception (which ToString() prints) and no Data
+    // (which structured loggers may record), so neither can carry the caller's name either.
     private static ArgumentException Refusal(EntryPoint entryPoint, HashAlgorithmName hashAlgorithm)
     {
         FluentActions.Invoking(() => Invoke(entryPoint, HashAlgorithmName.SHA256))

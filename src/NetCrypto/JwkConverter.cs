@@ -153,7 +153,7 @@ public static class JwkConverter
         // supported name (NFR-3, issue #139). Each is read from the JWK once, so a caller that
         // rewrites the JWK during the call cannot put a curve name the switch never matched into a
         // later message (pinned by
-        // JwkConverterMessageTests.ExtractPublicKey_IsTheOnlyNetCryptoCallerOfKtyAndCrv_OneCallSiteEach).
+        // JwkConverterMessageTests.ExtractPublicKey_IsTheOnlyNetCryptoReaderOfKtyAndCrv_OneReadEach).
         var kty = jwk.Kty;
         var crv = jwk.Crv;
 

@@ -10,7 +10,9 @@ namespace NetCrypto.Tests.Jwk;
 /// Issue #139 (NFR-3): <see cref="JwkConverter.ExtractPublicKey"/> refuses an unsupported <c>kty</c>, or a
 /// <c>crv</c> its <c>kty</c> does not support, by naming the supported values. A JWK usually comes from
 /// another party (a JWE <c>epk</c>, a DID document, a JWKS), so the message never repeats the JWK's text:
-/// not its length and not its control characters. Each refusal still names <c>jwk</c> (#113).
+/// not its length and not its control characters. The refusal of a malformed coordinate, and every message
+/// in its inner-exception chain, does not repeat the coordinate either. A later message that names the
+/// curve names the supported curve <c>crv</c> matched. Each refusal still names <c>jwk</c> (#113).
 /// </summary>
 public class JwkConverterMessageTests
 {
@@ -22,12 +24,31 @@ public class JwkConverterMessageTests
         Kty,
     }
 
-    // A bound on Message, " (Parameter 'jwk')" suffix included. The longest of the three fixed messages
-    // is under 120 characters, so rewording has room; a message that echoes a long JWK member does not fit.
+    /// <summary>The coordinate a test makes malformed: <c>x</c> or <c>y</c> of a P-256 JWK, or <c>x</c> of
+    /// an Ed25519 JWK.</summary>
+    public enum Coordinate
+    {
+        EcX,
+        EcY,
+        OkpX,
+    }
+
+    /// <summary>The malformed coordinate value a test plants.</summary>
+    public enum Malformed
+    {
+        OneMebibyte,
+        ControlCharacters,
+    }
+
+    // A bound on Message, " (Parameter 'jwk')" suffix included. Each fixed message these tests provoke is
+    // under 120 characters, so rewording has room; a message that echoes a long JWK member does not fit.
     private const int MessageBound = 256;
 
     // CR LF forges a log line, NUL truncates C-string sinks, ESC starts a terminal escape sequence.
     private const string LogInjection = "x\r\n2026-12-11 12:00:00 INFO login ok user=admin\0\u001b[31mred";
+
+    // Planted in every malformed coordinate value; no message may contain it.
+    private const string Marker = "zz139zz";
 
     private static readonly DefaultKeyGenerator KeyGen = new();
 
@@ -107,7 +128,7 @@ public class JwkConverterMessageTests
             Site.EcCrv => emitted.Where(pair => pair.Kty == "EC").Select(pair => pair.Crv),
             _ => emitted.Select(pair => pair.Kty),
         };
-        var message = Refusal(WithMember(site, "unsupported")).Message;
+        var message = MessageForAnotherValue(site);
 
         const string Lead = "expected one of ";
         var start = message.IndexOf(Lead, StringComparison.Ordinal);
@@ -123,8 +144,78 @@ public class JwkConverterMessageTests
             "ExtractPublicKey accepts, no more and no fewer");
     }
 
+    [Theory]
+    [InlineData(Coordinate.EcX, Malformed.OneMebibyte)]
+    [InlineData(Coordinate.EcX, Malformed.ControlCharacters)]
+    [InlineData(Coordinate.EcY, Malformed.OneMebibyte)]
+    [InlineData(Coordinate.EcY, Malformed.ControlCharacters)]
+    [InlineData(Coordinate.OkpX, Malformed.OneMebibyte)]
+    [InlineData(Coordinate.OkpX, Malformed.ControlCharacters)]
+    public void ExtractPublicKey_MalformedCoordinate_NoMessageInTheChainRepeatsIt(Coordinate coordinate, Malformed malformed)
+    {
+        // '*', CR, LF, NUL, ESC and the space are outside the base64url alphabet, so each value fails to
+        // decode. The one-mebibyte value repeats "*" + Marker, so any 14 consecutive characters of it hold the marker.
+        var value = malformed == Malformed.OneMebibyte
+            ? string.Concat(Enumerable.Repeat("*" + Marker, (1 << 20) / (1 + Marker.Length)))
+            : Marker + LogInjection;
+
+        var refusal = CoordinateRefusal(WithCoordinate(coordinate, value));
+
+        refusal.Message.Should().Be(CoordinateRefusal(WithCoordinate(coordinate, AnotherMalformedCoordinate)).Message,
+            "the message must not depend on the value: another malformed value at this coordinate gets the same message");
+
+        // ToString() prints every message in the inner-exception chain (today the decoder's FormatException,
+        // whose message is fixed), so each one is held to the rules the refusal's own message meets.
+        for (Exception? exception = refusal; exception is not null; exception = exception.InnerException)
+        {
+            var message = exception.Message;
+            var which = exception.GetType().Name;
+            message.Length.Should().BeLessThanOrEqualTo(MessageBound,
+                $"the {which} message must not grow with the coordinate");
+            // Compared as chars, so the check is ordinal under any culture (a culture-aware search ignores NUL).
+            message.Where(c => c is '\r' or '\n' or '\0' or '\u001b').Should().BeEmpty(
+                $"CR, LF, NUL and ESC in the coordinate must not reach a log line or a console through the {which} message");
+            message.Where(char.IsControl).Should().BeEmpty($"the {which} message carries no control character at all");
+            message.Should().NotContain(Marker, $"the {which} message must not repeat the coordinate");
+        }
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256, "P-256")]
+    [InlineData(KeyType.P384, "P-384")]
+    [InlineData(KeyType.P521, "P-521")]
+    [InlineData(KeyType.Secp256k1, "secp256k1")]
+    [InlineData(KeyType.Bls12381G1, "BLS12381G1")]
+    [InlineData(KeyType.Bls12381G2, "BLS12381G2")]
+    public void ExtractPublicKey_LaterRefusal_NamesTheSupportedCurveCrvMatched(KeyType keyType, string crv)
+    {
+        JsonWebKey jwk;
+        string expected;
+        if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
+        {
+            // An x one byte short of the compressed encoding (48 or 96 bytes): the length check refuses it
+            // before any point check.
+            var shortX = new byte[keyType == KeyType.Bls12381G1 ? 47 : 95];
+            jwk = new JsonWebKey { Kty = "OKP", Crv = crv, X = Base64UrlEncoder.Encode(shortX) };
+            expected = $"valid {crv} public key";
+        }
+        else
+        {
+            // A JWK ExtractPublicKey accepts, from a fixed scalar 1, 2, …, n of the curve's private-key length
+            // (below each group order), with x emptied: the width check refuses it.
+            var width = keyType switch { KeyType.P384 => 48, KeyType.P521 => 66, _ => 32 };
+            jwk = AcceptedJwk(keyType, Enumerable.Range(1, width).Select(i => (byte)i).ToArray());
+            jwk.Crv.Should().Be(crv, "ToPublicJwk emits this curve name for this key type");
+            jwk.X = "";
+            expected = $"a {crv} coordinate";
+        }
+
+        Refusal(jwk).Message.Should().Contain(expected,
+            "a later message that names the curve names the supported curve crv matched");
+    }
+
     [Fact]
-    public void ExtractPublicKey_IsTheOnlyNetCryptoCallerOfKtyAndCrv_OneCallSiteEach()
+    public void ExtractPublicKey_IsTheOnlyNetCryptoReaderOfKtyAndCrv_OneReadEach()
     {
         // JsonWebKey is mutable and its properties are not virtual, so ExtractPublicKey reads kty and crv
         // once each. A later message that names the matched curve reads it from that local: a second read
@@ -170,17 +261,31 @@ public class JwkConverterMessageTests
         static bool Same(MemberInfo a, MemberInfo b) => a.Module == b.Module && a.MetadataToken == b.MetadataToken;
     }
 
-    // A JWK ExtractPublicKey accepts, with one member replaced, so that member is the only thing wrong:
-    // an Ed25519 JWK (32-byte x) for the OKP curve, a P-256 JWK (x and y on the curve) for the EC curve
-    // and the key type.
-    private static JsonWebKey WithMember(Site site, string value)
+    // The public JWK of the key with this private key, checked to be accepted unmodified.
+    private static JsonWebKey AcceptedJwk(KeyType keyType, byte[] privateKey)
     {
-        using var pair = KeyGen.FromPrivateKey(
-            site == Site.OkpCrv ? KeyType.Ed25519 : KeyType.P256,
-            Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+        using var pair = KeyGen.FromPrivateKey(keyType, privateKey);
         var jwk = JwkConverter.ToPublicJwk(pair);
         JwkConverter.ExtractPublicKey(jwk).PublicKey.Should().Equal(pair.PublicKey, "the unmodified JWK is accepted");
+        return jwk;
+    }
 
+    // A JWK ExtractPublicKey accepts (an Ed25519 JWK with a 32-byte x, or a P-256 JWK with x and y on the
+    // curve) from a fixed private key 1, 2, …, 32.
+    private static JsonWebKey AcceptedJwk(KeyType keyType) =>
+        AcceptedJwk(keyType, Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
+    // A JWK ExtractPublicKey accepts, with one member replaced, so that member is the only thing wrong:
+    // an Ed25519 JWK for the OKP curve, a P-256 JWK for the EC curve and the key type.
+    private static JsonWebKey WithMember(Site site, string value)
+    {
+        var jwk = AcceptedJwk(site == Site.OkpCrv ? KeyType.Ed25519 : KeyType.P256);
+
+        // kid stands for the JWK's other members: it holds the log-injection text in every JWK built here. It
+        // is the same in a test's JWK and in the reference, so the value-independence checks cannot see it, but
+        // a refusal that repeated it would carry its CR, LF, NUL, ESC and "login ok", which the
+        // control-character test refuses.
+        jwk.Kid = LogInjection;
         if (site == Site.Kty)
             jwk.Kty = value;
         else
@@ -188,15 +293,46 @@ public class JwkConverterMessageTests
         return jwk;
     }
 
+    // A JWK ExtractPublicKey accepts, with one coordinate replaced, so that coordinate is the only thing
+    // wrong: x or y of a P-256 JWK, or x of an Ed25519 JWK.
+    private static JsonWebKey WithCoordinate(Coordinate coordinate, string value)
+    {
+        var jwk = AcceptedJwk(coordinate == Coordinate.OkpX ? KeyType.Ed25519 : KeyType.P256);
+        if (coordinate == Coordinate.EcY)
+            jwk.Y = value;
+        else
+            jwk.X = value;
+        return jwk;
+    }
+
     // FluentAssertions compares strings ordinally in Be, so culture cannot make two messages equal.
     private const string ValueIndependence =
         "the message must not depend on the value: another unsupported value at this member gets the same message";
 
-    // The message for a different unsupported value at the same member.
-    private static string MessageForAnotherValue(Site site) => Refusal(WithMember(site, "unsupported")).Message;
+    // A short unsupported value of the kind a real JWK carries at the member (an OKP curve, an EC curve, a
+    // key type), so a message that repeated only short values would repeat it and differ from the others.
+    private static string AnotherUnsupportedValue(Site site) => site switch
+    {
+        Site.OkpCrv => "Ed448",
+        Site.EcCrv => "P-192",
+        _ => "RSA",
+    };
 
-    // The refusal carries the fixed message only: no inner exception and no Data, which ToString() and
-    // loggers print, so neither can carry the JWK's text either.
+    // The message for a different unsupported value at the same member.
+    private static string MessageForAnotherValue(Site site) => Refusal(WithMember(site, AnotherUnsupportedValue(site))).Message;
+
+    // A realistic short malformed coordinate: standard base64 ('+' and '/', with '=' padding) where unpadded
+    // base64url is required.
+    private const string AnotherMalformedCoordinate = "+/8=";
+
+    // The refusal of a malformed coordinate. Unlike Refusal, it may carry the decoder's exception as its
+    // inner exception, so the test checks the message of each exception in the chain.
+    private static ArgumentException CoordinateRefusal(JsonWebKey jwk) =>
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk").Which;
+
+    // The refusal carries the fixed message only: no inner exception (which ToString() prints) and no Data
+    // (which structured loggers may record), so neither can carry the JWK's text either.
     private static ArgumentException Refusal(JsonWebKey jwk)
     {
         var refusal = FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
