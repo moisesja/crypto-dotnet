@@ -3,8 +3,8 @@
 Branch `fix/keytype-exhaustive-dispatch-issue-78`, worktree `/private/tmp/netcrypto-2.0.0-issue-78`,
 first stacked on PR #142 (issue #138) at `12a6535`; #142's later head `b10c5bc` was forward-merged (`15440c3`),
 and after #142 merged, `origin/main` at `7977c59` (`e1b6e16`, no content change). Second of
-five stacked issues in [`todo20261213-milestone-2.0.0-round-2.md`](todo20261213-milestone-2.0.0-round-2.md)
-(owner approved that plan on 2026-12-13, so this issue has no separate plan gate). PR targets `main`
+five stacked issues in the milestone plan `tasks/todo20261213-milestone-2.0.0-round-2.md` (not in the
+repository; owner approved it on 2026-12-13, so this issue has no separate plan gate). PR targets `main`
 (builds on #142, merged at `7977c59`).
 
 ## Contract
@@ -196,6 +196,34 @@ caught by #138's IL tripwire, so the IL tests read the merged code.
 Convergence (L43): round 2 found no `src` defect taken and no false claim; R2-1..R2-3 are tests only
 and R2-6..R2-9 wording, applied directly. No third round.
 
+## External review 1 (PR #143, review `PRR_kwDOS2cu2s8AAAABeVZ-sQ`, COMMENTED, on `9b6dc2f`)
+
+The reviewer found no production regression, appended a temporary member (only its row failed, with
+the missing-row diagnostic), and accepted the scope. Two items:
+
+| # | Finding | Verdict | Evidence and fix |
+|---|---|---|---|
+| X1-1 | `KeyTypeDispatchTests` `WithKeyType` formats an integer in the current culture; under sv-SE −1 is written with U+2212, not JSON, so `Deserialize` throws `JsonException` before `KeyGenerateRequest` runs and the test never examines the record's `ArgumentException`. | **Valid**, reproduced before changing anything: the reviewer's command failed 1/85 on `9b6dc2f`; the full suite under `sv_SE` failed only that row (3193/3194), and passed under `de_DE` and `tr_TR`. | `eed2da3`: every number in `WithKeyType` and `WithProfile` (search token and replacement) goes through `JsonSerializer.Serialize`. Exception assertions unchanged. Revert proof under the sv-SE command, in `scratchpad/78-culture-verify/`: fix reverted → the −1 row fails with `JsonException`; fix applied and the record's constructor validation removed → all three rows, −1 included, fail at `ThrowExactly<ArgumentException>()` ("no exception was thrown"), so the JSON parses and the record is what the test examines; fix applied, original `src/` → 3/3. A sweep agent saw the same −1 failure with the fix reverted under `nb_NO`, `fi_FI`, `fa_IR`, `ar_EG` and `he_IL`. |
+| X1-2 | The plan linked the milestone plan, which is not in the repository. | **Valid**. | Plain text now; no other tracked file links it (the #138 plan already used plain text). |
+
+**Sweep for the same pattern** (numbers formatted in the current culture into JSON, wire or canonical
+text, or text that is then parsed), all of `tests/` and `src/` (`scratchpad/78-culture/`): one real
+instance, X1-1, plus its sibling `WithProfile` and the two search tokens in the same helpers (fixed
+with it). The other sites cannot produce different text today and were not changed:
+- tests: BBS message text `$"…{i}"` in 7 files and key-store aliases in 3, all from non-negative
+  counters; 24 `BigInteger.Parse` calls on unsigned literal constants;
+- `src/`: the capability `Revision`'s canonical text (`CapableInMemoryKeyStore.ComputeRevision`,
+  `MaxInputBytes` is always positive, the enums are defined members printed by name) and 10
+  `BigInteger.Parse` calls on unsigned literal constants (`RecoverableSignatureCheck`,
+  `DefaultCryptoProvider`, `EcPointValidator`, `DefaultKeyGenerator`).
+
+A probe over all 1063 .NET cultures showed non-negative integers always format as ASCII digits with no
+grouping, and unsigned ASCII decimal or hex text parses the same in every culture; only negative
+numbers (99 cultures) and fractions differ. Every other interpolation in `src/` is an exception
+message. An edit that cannot change behavior would only add review surface, and changing the tests'
+`BigInteger.Parse` calls but not `src/`'s would be inconsistent, so they are recorded, not edited.
+The pattern did not recur as a defect, so no lesson is added.
+
 ## Review
 
 All results: macOS arm64, .NET SDK 10.0.404, Release, native `libzkryptium_ffi.dylib` built in this
@@ -252,6 +280,11 @@ KeyAgreement, CapableKeyStore, Signing, Signers, EvmSigning exit 0. `ApiCoverage
 merge `15440c3` before round-2 fixes: 3166 + 49 passed. Not run locally: the no-native leg on the final
 revision (the theory passed without the native library on `dac08b2` in `scratchpad/78-proofs/`, 53/53)
 and Windows/Linux; CI covers them.
+
+**After external review 1, on `eed2da3`** (run on the working tree committed as `eed2da3`): build
+0 warnings / 0 errors; under both `LANG`/`LC_ALL=en_US.UTF-8` and `sv_SE.UTF-8`, NetCrypto.Tests 3194
+passed (`Category!=BbsAbsent`) and ExternalStore.Tests 49 passed; the reviewer's sv-SE command on
+`KeyTypeDispatchTests` 85/85.
 
 **Revert proofs** (`scratchpad/78-proofs/`, one base-code revert per copy of `dac08b2`, filter F4 =
 `KeyTypeDispatchTests|CapableKeyStoreBoundaryTests|UnsupportedInputParameterName|CapableKeyStoreHardening`;
