@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Reflection.Emit;
 using FluentAssertions;
 using NBitcoin.Secp256k1;
 using NetCrypto.Tests.NonFunctional;
@@ -11,10 +12,11 @@ namespace NetCrypto.Tests.Crypto;
 /// SEC1 grammar on a private copy of the key and hands that copy to the parse step. Most of these
 /// tests pass the parse step in, so they see which buffer reaches it, without a race:
 /// <see cref="Sec1PrefixChangingDuringCallTests"/> covers the same property through the public
-/// methods, but only when its writer thread happens to run at the moment of the parse. Two read the
+/// methods, but only when its writer thread happens to run at the moment of the parse. Three read the
 /// compiled code instead: NBitcoin's public-key parser is called only from the parse step that
-/// production code passes in and from <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83), and
-/// the two-argument overload that production code calls hands the caller's span only to the gate.
+/// production code passes in and from <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83), the
+/// two-argument overload that production code calls hands the caller's span only to the gate, and
+/// only that overload reads the parse step from its field.
 /// </summary>
 public class Secp256k1PublicKeyGateTests
 {
@@ -161,11 +163,49 @@ public class Secp256k1PublicKeyGateTests
             .Distinct();
         referrers.Should().BeEquivalentTo(new[] { "NetCrypto.KeyTypeExtensions..cctor" },
             "only the field initializer may refer to the NBitcoin parse step");
-
-        static string Name(MemberInfo member) => member is MethodBase method
-            ? $"{member.DeclaringType!.Name}.{member.Name}({method.GetParameters().Length} parameters)"
-            : $"{member.DeclaringType!.Name}.{member.Name}";
     }
+
+    [Fact]
+    public void OnlyTheTwoArgumentOverload_ReadsTheNBitcoinParseStepFromItsField()
+    {
+        // The two tests above cannot see a method that reads the parse step from its field and calls
+        // it on the caller's array itself, as IsValidEcPoint would with NBitcoinParser(rawKey, out _):
+        // the callers of NBitcoin's parser and of the parse step's method are unchanged, and the
+        // two-argument overload is still wired to the gate. Such a call skips the gate's grammar
+        // check, so a hybrid encoding parses, and its copy. So this pins every instruction in
+        // NetCrypto that reads or writes the field.
+        const BindingFlags Declared = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        const BindingFlags AllDeclared = Declared | BindingFlags.Public | BindingFlags.Instance;
+        var parserField = typeof(KeyTypeExtensions).GetField("NBitcoinParser", Declared);
+        parserField.Should().NotBeNull(
+            "precondition: the NBitcoin parse step is held in the field KeyTypeExtensions.NBitcoinParser; if it was renamed, rename it here");
+        typeof(KeyTypeExtensions).GetFields(Declared).Where(field => field.FieldType == parserField!.FieldType)
+            .Should().ContainSingle("a second field holding the parse step would be read without this test seeing it");
+        var forwarder = typeof(KeyTypeExtensions).GetMethods(Declared)
+            .Single(method => method.Name == nameof(KeyTypeExtensions.TryParseSecp256k1PublicKey) && method.GetParameters().Length == 2);
+        var typeInitializer = typeof(KeyTypeExtensions).TypeInitializer;
+        typeInitializer.Should().NotBeNull("precondition: the field's initializer runs in the type initializer");
+
+        var references = typeof(KeyTypeExtensions).Assembly.GetTypes()
+            .SelectMany(type => type.GetMethods(AllDeclared).Cast<MethodBase>().Concat(type.GetConstructors(AllDeclared)))
+            .SelectMany(method => RandomSourceWiringTests.Instructions(method)
+                .Where(instruction => instruction.Member is FieldInfo field
+                    && field.Module == parserField!.Module && field.MetadataToken == parserField.MetadataToken)
+                .Select(instruction => (Method: method, instruction.OpCode)))
+            .ToList();
+
+        references.Where(reference => reference.OpCode == OpCodes.Ldsfld || reference.OpCode == OpCodes.Ldsflda)
+            .Select(reference => Name(reference.Method)).Distinct()
+            .Should().BeEquivalentTo(new[] { Name(forwarder) },
+                "only the two-argument overload may read the NBitcoin parse step, and it hands it to the gate");
+        references.Where(reference => reference.OpCode == OpCodes.Stsfld)
+            .Select(reference => Name(reference.Method)).Distinct()
+            .Should().BeEquivalentTo(new[] { Name(typeInitializer!) }, "only the field's initializer may set it");
+    }
+
+    private static string Name(MemberInfo member) => member is MethodBase method
+        ? $"{member.DeclaringType!.Name}.{member.Name}({method.GetParameters().Length} parameters)"
+        : $"{member.DeclaringType!.Name}.{member.Name}";
 
     /// <summary>
     /// For <c>0x06</c>/<c>0x07</c>, the matching-parity hybrid with the generator's X. Otherwise

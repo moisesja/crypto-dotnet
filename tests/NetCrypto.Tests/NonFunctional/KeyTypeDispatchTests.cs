@@ -706,6 +706,51 @@ public class KeyTypeDispatchTests
             .Should().ThrowExactly<ArgumentNullException>().WithParameterName("publicKey");
     }
 
+    // Inputs a member of the enum takes without throwing, each with that member and the length it
+    // returns. Besides the uncompressed lengths of the three NIST curves (the 65-byte one is in the
+    // enumeration theory), lengths no member compresses, so a length gate in front of the key-type
+    // check would return them as given. Two 32-byte fills, all zero and varied non-zero (L30).
+    private static readonly (string Name, Func<byte[]> Make, KeyType Member, int MemberReturns)[] NormalizeInputs =
+    [
+        ("33-byte compressed P-256 point", () => CompressedP256, KeyType.P256, 33),
+        ("empty", () => [], KeyType.P256, 0),
+        ("[0x00]", () => [0x00], KeyType.P256, 1),
+        ("32 zero bytes", () => new byte[32], KeyType.P256, 32),
+        ("32 varied non-zero bytes", Key32, KeyType.P256, 32),
+        ("97-byte uncompressed P-384 point", () => UncompressedPointOf(KeyType.P384), KeyType.P384, 49),
+        ("133-byte uncompressed P-521 point", () => UncompressedPointOf(KeyType.P521), KeyType.P521, 67),
+    ];
+
+    private static byte[] UncompressedPointOf(KeyType keyType)
+    {
+        using var pair = Generator.Generate(keyType);
+        return keyType.ToUncompressed(pair.PublicKey);
+    }
+
+    public static TheoryData<KeyType, string> OutsideTheEnumWithNormalizeInputs()
+    {
+        var data = new TheoryData<KeyType, string>();
+        foreach (var keyType in OutsideTheEnumValues())
+            foreach (var input in NormalizeInputs)
+                data.Add(keyType, input.Name);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(OutsideTheEnumWithNormalizeInputs))]
+    public void NormalizeToCompressed_KeyTypeOutsideTheEnum_NamesKeyType_WhateverTheKeyLength(KeyType keyType, string inputName)
+    {
+        var (_, make, member, memberReturns) = NormalizeInputs.Single(input => input.Name == inputName);
+        var input = make();
+
+        // Control: a member answers for the input, so only the key type is at fault.
+        member.NormalizeToCompressed(input).Should().HaveCount(memberReturns);
+
+        // The key type is checked whatever the length: nothing returns the input as given before it.
+        FluentActions.Invoking(() => keyType.NormalizeToCompressed(input))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("keyType");
+    }
+
     [Theory]
     [MemberData(nameof(OutsideTheEnum))]
     public void ToUncompressed_KeyTypeOutsideTheEnum_NullKey_NamesPublicKey(KeyType keyType)
@@ -1034,5 +1079,69 @@ public class KeyTypeDispatchTests
 
         var restored = JsonSerializer.Deserialize<KeyGenerateRequest>(JsonSerializer.Serialize(request));
         restored.Should().Be(request);
+    }
+
+    // ------------------------------------------------------------------ deserializing a value outside the enum
+
+    // System.Text.Json builds both records through their constructor, so a value outside the enum in
+    // the JSON throws the record's ArgumentException from Deserialize, not a JsonException. Each JSON
+    // is a valid request's, serialized with the default options, with only the enum value replaced,
+    // so every other member is valid (L52).
+
+    [Theory]
+    [MemberData(nameof(OutsideTheEnum))]
+    public void KeyGenerateRequest_DeserializingAKeyTypeOutsideTheEnum_ThrowsTheRecordsArgumentException(KeyType keyType)
+    {
+        var request = new KeyGenerateRequest(new KeyOperationId("op-78"), "alias", KeyType.P256);
+        var json = JsonSerializer.Serialize(request);
+
+        // Controls: the JSON as serialized, and with the key type replaced by another member.
+        JsonSerializer.Deserialize<KeyGenerateRequest>(json).Should().Be(request);
+        JsonSerializer.Deserialize<KeyGenerateRequest>(WithKeyType((int)KeyType.Ed25519))
+            .Should().Be(request with { KeyType = KeyType.Ed25519 });
+
+        var thrown = FluentActions.Invoking(() => JsonSerializer.Deserialize<KeyGenerateRequest>(WithKeyType((int)keyType)))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("KeyType").Which;
+        thrown.Message.Should().Be($"Key type {(int)keyType} is not a defined KeyType. (Parameter 'KeyType')");
+        thrown.InnerException.Should().BeNull("the record's exception reaches the caller unwrapped");
+
+        string WithKeyType(int value) => Replaced(json, $"\"KeyType\":{(int)KeyType.P256}}}", $"\"KeyType\":{value}}}");
+    }
+
+    [Theory]
+    [MemberData(nameof(ProfilesOutsideTheEnum))]
+    public void KeyBbsPseudonymSignRequest_DeserializingAProfileOutsideTheEnum_ThrowsTheRecordsArgumentException(BbsPseudonymProfile profile)
+    {
+        var json = JsonSerializer.Serialize(PinnedPseudonymRequest(BbsPseudonymProfile.Pseudonym));
+
+        // Controls: the JSON as serialized, and with the profile replaced by the other member. Rebuilt
+        // over the original arrays, each equals the request it was serialized from or replaced into.
+        foreach (var (member, controlJson) in new[]
+                 {
+                     (BbsPseudonymProfile.Pseudonym, json),
+                     (BbsPseudonymProfile.HolderBindingPseudonym, WithProfile((int)BbsPseudonymProfile.HolderBindingPseudonym)),
+                 })
+        {
+            var restored = JsonSerializer.Deserialize<KeyBbsPseudonymSignRequest>(controlJson)!;
+            (restored with
+            {
+                Messages = PinnedMessages, Header = PinnedHeader, CommitmentWithProof = PinnedCommitment, IssuerEntropy = PinnedEntropy,
+            }).Should().Be(PinnedPseudonymRequest(member));
+        }
+
+        var thrown = FluentActions.Invoking(() => JsonSerializer.Deserialize<KeyBbsPseudonymSignRequest>(WithProfile((int)profile)))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("Profile").Which;
+        thrown.Message.Should().Be($"Profile {(int)profile} is not a defined BbsPseudonymProfile. (Parameter 'Profile')");
+        thrown.InnerException.Should().BeNull("the record's exception reaches the caller unwrapped");
+
+        string WithProfile(int value) =>
+            Replaced(json, $"\"Profile\":{(int)BbsPseudonymProfile.Pseudonym},", $"\"Profile\":{value},");
+    }
+
+    // The JSON with its one occurrence of a member replaced.
+    private static string Replaced(string json, string member, string replacement)
+    {
+        json.Split(member).Should().HaveCount(2, $"precondition: {member} occurs once in {json}");
+        return json.Replace(member, replacement);
     }
 }
