@@ -1141,3 +1141,21 @@ show whether the verifier export used it. Follow the
 each caller, including repeated parameters on different operations. Observe
 the handoff when the same return value can arise on either side. See [[L41]]
 and [[L54]].
+
+## L60 — A file outside the repository cannot be linked from inside it
+
+Two consecutive PRs, #142 and #143, shipped a task plan whose opening lines linked the
+milestone plan `todo20261213-milestone-2.0.0-round-2.md`. That file lived only in the
+maintainer's main checkout, uncommitted, so the link was dead on every branch. Both external
+reviews flagged it. The cause was upstream of either PR: the orchestrator's brief listed the
+milestone plan's absolute path under "Read first", and each issue orchestrator cited what it
+had read, in the form the repository's other plans use.
+
+An orchestrator's brief is an input to every document its agents write. A path given only
+so the agent can read a file becomes a link in the agent's output unless the brief says
+otherwise.
+
+→ Rule for orchestrator briefs: name every file that is not tracked on the working branch,
+and say to refer to it in plain text, never as a link or path. Before opening a PR, check
+the task plan's relative links against the branch tree. See [[L39]] and
+[[L51]].

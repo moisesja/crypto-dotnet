@@ -169,6 +169,8 @@ passed (3194 + 44 new: 43 rows and the tripwire), ExternalStore.Tests 49 passed,
 
 **After forward-merging #143 at `9e79f29` (merge `d0c5f4c`; #143 added a test-only sv-SE fix and its plan):** build 0 warnings / 0 errors; NetCrypto.Tests 3238 passed, ExternalStore.Tests 49 passed; `JwkConverterTests` and `KeyTypeDispatchTests` under sv-SE 167 passed ("Total time: 4,7588 Seconds"); Jwk sample 14 `[ok]`, exit 0.
 
+**After forward-merging `main` at `8959450` (#143's merge; merge `a0b4658`, no content change; the PR now targets `main`):** build 0 warnings / 0 errors; NetCrypto.Tests 3238 passed, ExternalStore.Tests 49 passed.
+
 Suite duration follows machine load, not this change: 42 s idle on the base, 6.5 min and 17 min on head
 while gate agents were building and running in parallel. A TRX profile shows the JWK tests take about 2 s
 in total, and the slowest tests are the existing thread-safety and concurrency ones.
