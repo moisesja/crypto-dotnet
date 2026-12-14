@@ -12,7 +12,23 @@ public interface ISigner
     /// <summary>The public key bytes (always available, even for HSM-backed signers).</summary>
     ReadOnlyMemory<byte> PublicKey { get; }
 
-    /// <summary>The multicodec-prefixed, multibase-encoded public key (e.g., "z6Mkf...")</summary>
+    /// <summary>
+    /// The public key as a Multikey value (e.g., "z6Mkf..."): base58btc (<c>z</c>) of the key
+    /// type's multicodec varint followed by <see cref="PublicKey"/>.
+    /// </summary>
+    /// <remarks>
+    /// NetCrypto's signers encode <see cref="PublicKey"/> as held, as
+    /// <see cref="KeyPair.MultibasePublicKey"/> and <see cref="StoredKeyInfo.MultibasePublicKey"/>
+    /// do. For a key in the form the multicodec table defines (compressed SEC1 for the EC types),
+    /// <see cref="NetCid.Multikey.TryDecode(string, out ulong, out byte[])"/> (or
+    /// <see cref="NetCid.Multikey.Decode(string)"/>) is the strict inverse: it returns this codec and
+    /// key, and refuses any other base, a non-minimal varint, a codec that is not a public key type,
+    /// a wrong length and an EC key that is not compressed, so it refuses an uncompressed key. It
+    /// does not check the point: pass the result to <see cref="IKeyGenerator.FromPublicKey"/>. Do
+    /// not read keys with <see cref="NetCid.Multibase.Decode(string)"/>, which also reads base32,
+    /// base36 (in either case, mixed case included) and base64url, so several strings decode to
+    /// one key.
+    /// </remarks>
     string MultibasePublicKey { get; }
 
     /// <summary>

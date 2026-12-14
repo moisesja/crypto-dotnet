@@ -80,6 +80,7 @@ public sealed class KeyPairSigner : ISigner, IRecoverableDigestSigner, IDisposab
     }
 
     /// <inheritdoc />
+    /// <remarks>The key pair's <see cref="KeyPair.MultibasePublicKey"/>, which says how to decode it.</remarks>
     public string MultibasePublicKey
     {
         get

@@ -238,7 +238,9 @@ public sealed class KeyInstanceSigner : ISigner, IRecoverableDigestSigner
     /// The multicodec-prefixed bytes of <see cref="PublicKey"/>, in the form the constructor was
     /// given, as <see cref="StoredKeyInfo.MultibasePublicKey"/> encodes them for the same info. For
     /// an uncompressed EC key that is not the compressed-key multikey the multicodec table defines,
-    /// so it is not an interoperable Multikey or did:key value.
+    /// so it is not an interoperable Multikey or did:key value, and
+    /// <see cref="Multikey.TryDecode(string, out ulong, out byte[])"/> refuses it. Decode any other
+    /// key as <see cref="StoredKeyInfo.MultibasePublicKey"/> describes.
     /// </remarks>
     public string MultibasePublicKey =>
         Multibase.Encode(Multicodec.Prefix(KeyType.GetMulticodec(), _publicKey), MultibaseEncoding.Base58Btc);

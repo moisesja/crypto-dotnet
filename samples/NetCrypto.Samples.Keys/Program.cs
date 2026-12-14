@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using NetCid;
 using NetCrypto;
 
 // ============================================================
@@ -51,6 +52,18 @@ Console.WriteLine($"  PrivateKey:        (kept secret, {ed25519.PrivateKey.Lengt
 // This is the wire format DID documents and did:key identifiers use.
 Console.WriteLine($"  MultibasePublicKey: {ed25519.MultibasePublicKey}");
 Check(ed25519.MultibasePublicKey.StartsWith("z6Mk"), "Ed25519 multibase starts with z6Mk");
+
+// Reading it back: NetCid's Multikey.TryDecode is the strict inverse. It returns the multicodec
+// and the raw key, and accepts this one spelling only. The same bytes in base32 (or base36,
+// base64url), which Multibase.Decode would read as the same key, are refused, so one key has one
+// string. TryDecode does not check the point: pass the result to FromPublicKey (section 3).
+Check(Multikey.TryDecode(ed25519.MultibasePublicKey, out var decodedCodec, out var decodedKey)
+      && decodedCodec == KeyType.Ed25519.GetMulticodec()
+      && decodedKey.AsSpan().SequenceEqual(ed25519.PublicKey),
+    "Multikey.TryDecode returns the Ed25519 multicodec and the raw public key");
+var base32Spelling = Multibase.Encode(Multicodec.Prefix(decodedCodec, decodedKey), MultibaseEncoding.Base32Lower);
+Console.WriteLine($"  Same key in base32: {base32Spelling}");
+Check(!Multikey.TryDecode(base32Spelling, out _, out _), "Multikey.TryDecode refuses the base32 spelling of the same key");
 
 // Restoring from a stored private key (a vault, a seed backup) must
 // reproduce exactly the same public identity — verify that it does.
