@@ -156,8 +156,8 @@ Console.WriteLine($"  Genuine point on curve:  {KeyType.P256.IsValidEcPoint(comp
 Console.WriteLine($"  Off-curve (1,1) point:   {KeyType.P256.IsValidEcPoint(offCurve)}");
 Check(KeyType.P256.IsValidEcPoint(compressed), "genuine P-256 point accepted");
 Check(!KeyType.P256.IsValidEcPoint(offCurve), "off-curve point rejected");
-// A SEC1 hybrid encoding (0x06/0x07 || X || Y) of a genuine point is refused too:
-// one point, one wire form, so only the compressed and uncompressed forms are accepted.
+// A SEC1 hybrid encoding (0x06/0x07 || X || Y) of a genuine point is refused:
+// only the compressed and uncompressed encodings are accepted.
 var hybrid = (byte[])ethUncompressed.Clone();
 hybrid[0] = (byte)((ethUncompressed[^1] & 1) == 0 ? 0x06 : 0x07); // the prefix states Y's parity
 Console.WriteLine($"  Hybrid (0x{hybrid[0]:X2}) secp256k1: {KeyType.Secp256k1.IsValidEcPoint(hybrid)}");

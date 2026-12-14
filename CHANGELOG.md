@@ -410,6 +410,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grammar — 33 bytes with `0x02`/`0x03`, or 65 bytes with `0x04` — before parsing.
   `DefaultCryptoProvider.Verify` still accepts a hybrid secp256k1 key (#83). (#138)
 
+- A prefix byte written to the caller's array during the call could be decoded although it is
+  outside the SEC1 grammar. `ToUncompressed` and `JwkConverter.ToPublicJwk` checked a compressed
+  key's prefix and then decoded it again, so they could return the negated point: the NIST
+  decompressor read any byte other than `0x02` as odd Y, and NBitcoin reads the secp256k1 prefix
+  more than once. `NormalizeToCompressed(Secp256k1, …)` checked for `0x04` and then parsed the
+  caller's array, so it could convert coordinates stored behind a hybrid prefix, or refuse a
+  valid key. The NIST decompressor now refuses a prefix other than `0x02`/`0x03`, and the
+  secp256k1 paths check and parse one copy of the key. This affects only a caller whose array
+  changes during the call. (#138)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

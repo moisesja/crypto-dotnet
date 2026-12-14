@@ -1848,7 +1848,10 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   `false`. For secp256k1 both apply one shared internal gate before parsing, because NBitcoin's
   parser also accepts hybrid encodings (issue #138). `NormalizeToCompressed` does not recognize a
   hybrid input and passes it through unchanged, like any other encoding it does not convert.
-  Tests cover both prefixes with matching parity on all four types.
+  These three methods never decode a prefix byte outside this grammar, even when the caller's
+  array changes during the call: the NIST decompressor refuses any prefix but `0x02`/`0x03`, and
+  the secp256k1 gate checks and parses one copy of the key. Tests cover both prefixes with
+  matching parity on all four types, and race a writer against byte 0 of the caller's array.
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
