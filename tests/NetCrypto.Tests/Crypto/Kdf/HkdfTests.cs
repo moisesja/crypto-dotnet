@@ -186,14 +186,6 @@ public class HkdfTests
     // whichever supported hash it is given.
     private static readonly byte[] PrkForEverySupportedHash = Tc1Prk.Concat(Tc1Prk).ToArray();
 
-    // HashAlgorithmName spells the names without a hyphen ("SHA256"); the message uses RFC 5869's "SHA-256".
-    private static readonly Dictionary<string, string> MessageSpelling = new(StringComparer.Ordinal)
-    {
-        ["SHA256"] = "SHA-256",
-        ["SHA384"] = "SHA-384",
-        ["SHA512"] = "SHA-512",
-    };
-
     [Theory]
     [InlineData(EntryPoint.Extract)]
     [InlineData(EntryPoint.Expand)]
@@ -204,8 +196,9 @@ public class HkdfTests
 
         var message = Refusal(entryPoint, name).Message;
 
-        message.Length.Should().BeLessThanOrEqualTo(MessageBound, "the message must not grow with the hash name");
+        message.Length.Should().BeLessThanOrEqualTo(MessageBound, "a 1 MiB hash name must not make the message longer than the bound");
         message.Should().NotContain(new string('Z', 8), "the message must not repeat the hash name");
+        message.Should().Be(MessageForAnotherName(entryPoint), NameIndependence);
     }
 
     [Theory]
@@ -221,24 +214,26 @@ public class HkdfTests
             "CR, LF, NUL and ESC in the hash name must not reach a log line or a console");
         message.Where(char.IsControl).Should().BeEmpty("the message carries no control character at all");
         message.Should().NotContain("login ok", "the injected log line must not be repeated");
+        message.Should().Be(MessageForAnotherName(entryPoint), NameIndependence);
     }
 
     [Theory]
     [InlineData(EntryPoint.Extract)]
     [InlineData(EntryPoint.Expand)]
     [InlineData(EntryPoint.DeriveKey)]
-    public void UnsupportedHashAlgorithm_MessageListsExactlyTheHashAlgorithmsTheMethodAccepts(EntryPoint entryPoint)
+    public void UnsupportedHashAlgorithm_MessageListsExactlyTheWellKnownHashAlgorithmsTheMethodAccepts(EntryPoint entryPoint)
     {
-        // Every well-known HashAlgorithmName, each tried against the method; the accepted ones in the
-        // message's spelling. A newly accepted name with no spelling here keeps its own and fails the match.
+        // Every well-known HashAlgorithmName (the static properties of HashAlgorithmName), each tried against
+        // the method; the Names of the accepted ones. So this checks that the message lists exactly those
+        // Names; it cannot check that the method accepts no other name, which would take every string.
         var accepted = typeof(HashAlgorithmName).GetProperties(BindingFlags.Public | BindingFlags.Static)
             .Where(property => property.PropertyType == typeof(HashAlgorithmName))
             .Select(property => (HashAlgorithmName)property.GetValue(null)!)
             .Where(name => Accepts(entryPoint, name))
-            .Select(name => MessageSpelling.GetValueOrDefault(name.Name!, name.Name!))
+            .Select(name => name.Name!)
             .ToList();
-        accepted.Should().BeEquivalentTo(new[] { "SHA-256", "SHA-384", "SHA-512" },
-            "the method accepts SHA-256, SHA-384 and SHA-512 and no other well-known hash algorithm");
+        accepted.Should().BeEquivalentTo(new[] { "SHA256", "SHA384", "SHA512" },
+            "the method accepts SHA256, SHA384 and SHA512 and no other well-known hash algorithm");
         var message = Refusal(entryPoint, HashAlgorithmName.MD5).Message;
 
         const string Lead = "expected one of ";
@@ -251,7 +246,8 @@ public class HkdfTests
 
         listed.Should().OnlyHaveUniqueItems();
         listed.Should().BeEquivalentTo(accepted,
-            "the message lists exactly the hash algorithms the method accepts, no more and no fewer");
+            "the message lists exactly the Names of the well-known hash algorithms the method accepts, no more " +
+            "and no fewer");
     }
 
     // Calls the entry point with arguments that are valid under every supported hash, so the hash name is
@@ -277,12 +273,24 @@ public class HkdfTests
         }
     }
 
+    // FluentAssertions compares strings ordinally in Be, so culture cannot make two messages equal.
+    private const string NameIndependence =
+        "the message must not depend on the hash name: another unsupported name gets the same message";
+
+    // The message for a different unsupported hash name at the same entry point.
+    private static string MessageForAnotherName(EntryPoint entryPoint) => Refusal(entryPoint, HashAlgorithmName.MD5).Message;
+
+    // The refusal carries the fixed message only: no inner exception and no Data, which ToString() and loggers
+    // print, so neither can carry the caller's name either.
     private static ArgumentException Refusal(EntryPoint entryPoint, HashAlgorithmName hashAlgorithm)
     {
         FluentActions.Invoking(() => Invoke(entryPoint, HashAlgorithmName.SHA256))
             .Should().NotThrow("the other arguments are valid, so the hash name is the only thing wrong");
 
-        return FluentActions.Invoking(() => Invoke(entryPoint, hashAlgorithm))
+        var refusal = FluentActions.Invoking(() => Invoke(entryPoint, hashAlgorithm))
             .Should().ThrowExactly<ArgumentException>().WithParameterName("hashAlgorithm").Which;
+        refusal.InnerException.Should().BeNull("an inner exception could repeat the hash name");
+        refusal.Data.Count.Should().Be(0, "an entry in Data could repeat the hash name");
+        return refusal;
     }
 }

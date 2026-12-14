@@ -104,8 +104,10 @@ public static class Hkdf
             return 64;
 
         // NFR-3: never echo the caller's name; it is unbounded and may carry control characters.
+        // The message lists the Name values the checks above match: HashAlgorithmName compares Name
+        // ordinally, so "SHA256" is accepted and "SHA-256" is not.
         throw new ArgumentException(
-            "Unsupported hash algorithm; expected one of SHA-256, SHA-384, SHA-512.",
+            "Unsupported hash algorithm; expected one of SHA256, SHA384, SHA512.",
             nameof(hashAlgorithm));
     }
 

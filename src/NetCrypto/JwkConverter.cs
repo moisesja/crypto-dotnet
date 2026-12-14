@@ -151,8 +151,9 @@ public static class JwkConverter
 
         // kty and crv come from another party, so no message repeats them unless they matched a
         // supported name (NFR-3, issue #139). Each is read from the JWK once, so a caller that
-        // rewrites the JWK during the call cannot change what a later message says (pinned by
-        // JwkConverterMessageTests.ExtractPublicKey_ReadsKtyAndCrvOnce).
+        // rewrites the JWK during the call cannot put a curve name the switch never matched into a
+        // later message (pinned by
+        // JwkConverterMessageTests.ExtractPublicKey_IsTheOnlyNetCryptoCallerOfKtyAndCrv_OneCallSiteEach).
         var kty = jwk.Kty;
         var crv = jwk.Crv;
 
