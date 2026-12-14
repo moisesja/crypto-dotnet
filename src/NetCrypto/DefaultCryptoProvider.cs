@@ -421,7 +421,8 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     }
 
     /// <summary>
-    /// Parse a secp256k1 point through <see cref="KeyTypeExtensions.TryParseSecp256k1PublicKey"/>
+    /// Parse a secp256k1 point through
+    /// <see cref="KeyTypeExtensions.TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, out ECPubKey)"/>
     /// (compressed or uncompressed SEC1) and return its (X, Y) coordinates. Its caller passes a
     /// compressed point.
     /// </summary>

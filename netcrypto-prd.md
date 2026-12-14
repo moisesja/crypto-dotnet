@@ -1890,7 +1890,11 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   the secp256k1 gate checks and parses one copy of the key. Tests cover both prefixes with
   matching parity on all four types. Race tests run a writer against byte 0 of the caller's array
   during `ToUncompressed` (all four types), `JwkConverter.ToPublicJwk` (secp256k1 and P-256) and
-  `NormalizeToCompressed` (secp256k1), and a deterministic test covers the NIST decompressor.
+  `NormalizeToCompressed` (secp256k1). Deterministic tests cover the NIST decompressor and which
+  buffer the secp256k1 gate hands to its parse step. Tests of the compiled code check that
+  NBitcoin's public-key parser is called only from that step and from `VerifySecp256k1`
+  (issue #83), and that the overload production code calls hands the caller's span only to the
+  gate.
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the

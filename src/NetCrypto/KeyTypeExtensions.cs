@@ -260,17 +260,39 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Parses a secp256k1 public key in the grammar this gate applies: a SEC1 point on the curve,
-    /// either compressed (33 bytes, prefix <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes,
-    /// prefix <c>0x04</c>). This gate exists because NBitcoin's parser also accepts the SEC1 hybrid
-    /// encodings (<c>0x06</c> or <c>0x07</c> ‖ X ‖ Y), which this grammar excludes.
+    /// The parse step of the secp256k1 gate, which receives the gate's checked copy and is a
+    /// parameter so tests can observe which buffer reaches it.
     /// </summary>
+    internal delegate bool Secp256k1PublicKeyParser(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey);
+
+    /// <summary>
+    /// Applies the gate of
+    /// <see cref="TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, Secp256k1PublicKeyParser, out ECPubKey)"/>
+    /// and parses the checked copy with NBitcoin, which also checks that the point is on the curve.
+    /// </summary>
+    internal static bool TryParseSecp256k1PublicKey(
+        ReadOnlySpan<byte> publicKey, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        TryParseSecp256k1PublicKey(publicKey, NBitcoinParser, out pubKey);
+
+    /// <summary>
+    /// Applies the grammar of the secp256k1 gate, a SEC1 point either compressed (33 bytes, prefix
+    /// <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes, prefix <c>0x04</c>), and hands a copy
+    /// of the key that passes it to <paramref name="parse"/>. This gate exists because NBitcoin's
+    /// parser also accepts the SEC1 hybrid encodings (<c>0x06</c> or <c>0x07</c> ‖ X ‖ Y), which
+    /// this grammar excludes.
+    /// </summary>
+    /// <param name="publicKey">The encoded key.</param>
+    /// <param name="parse">The parse step, which receives the checked copy. Production code passes
+    /// NBitcoin's parser through
+    /// <see cref="TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, out ECPubKey)"/>.</param>
+    /// <param name="pubKey">When this method returns <see langword="true"/>, the key
+    /// <paramref name="parse"/> returned.</param>
     /// <remarks>
     /// The input is copied first, and the copy is both checked and parsed, so the prefix that was
     /// checked is the prefix that is parsed even if the caller's array changes during the call.
     /// </remarks>
     internal static bool TryParseSecp256k1PublicKey(
-        ReadOnlySpan<byte> publicKey, [NotNullWhen(true)] out ECPubKey? pubKey)
+        ReadOnlySpan<byte> publicKey, Secp256k1PublicKeyParser parse, [NotNullWhen(true)] out ECPubKey? pubKey)
     {
         pubKey = null;
         if (publicKey.Length is not (33 or 65))
@@ -281,8 +303,13 @@ public static class KeyTypeExtensions
         publicKey.CopyTo(copy);
 
         var wellFormed = copy.Length == 33 ? copy[0] is 0x02 or 0x03 : copy[0] == 0x04;
-        return wellFormed && ECPubKey.TryCreate(copy, null, out _, out pubKey);
+        return wellFormed && parse(copy, out pubKey);
     }
+
+    private static readonly Secp256k1PublicKeyParser NBitcoinParser = ParseWithNBitcoin;
+
+    private static bool ParseWithNBitcoin(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        ECPubKey.TryCreate(encoded, null, out _, out pubKey);
 
     private static byte[] ToUncompressedSecp256k1(byte[] publicKey)
     {

@@ -26,11 +26,12 @@ namespace NetCrypto.Tests.Crypto;
 /// writer runs at the same time as the call, which needs two or more cores; on a single CPU the race
 /// is almost never hit and they pass against broken code too. The class runs in a collection with
 /// parallelization disabled, so other test classes do not compete for the cores while it runs.
-/// Whether NBitcoin reads the secp256k1 prefix twice depends on how the JIT compiled its parser.
-/// With the secp256k1 gate parsing the caller's span instead of its copy, the two secp256k1 rows
-/// failed when this class ran alone, and in a full run with <c>DOTNET_TieredPGO=0</c>, but not in
-/// a full run with the default runtime settings; no other row depends on that copy. The
-/// deterministic test of the NIST decoder is
+/// Whether NBitcoin reads the secp256k1 prefix twice depends on how the JIT compiled its parser, so
+/// the two secp256k1 rows can miss a gate that parses the caller's span instead of its copy;
+/// <see cref="Secp256k1PublicKeyGateTests"/> checks deterministically which buffer the gate hands to
+/// its parse step, and that NBitcoin's parser is called only from that step and from
+/// <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83). No other row here depends on that copy.
+/// The deterministic test of the NIST decoder is
 /// <c>EcPointValidatorTests.DecompressEcPoint_PrefixOutsideCompressedGrammar_…</c>.
 /// </remarks>
 [Collection(nameof(Sec1PrefixChangingDuringCallTests))]
