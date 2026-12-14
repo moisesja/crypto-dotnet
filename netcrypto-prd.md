@@ -1417,10 +1417,22 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   The length check and encoding share the `try` whose `finally` wipes the copy.
 - [ ] **On-curve guarantee (invalid-curve defense, RFC 7518 §6.2.2):** `ExtractPublicKey` validates every
   EC point against the stated curve via `EcPointValidator.EnsureOnCurve` **before** returning, throwing
-  `CryptographicException` for an off-curve / out-of-range / identity point. The guarantee is stated in the
+  `CryptographicException` for an off-curve / out-of-range / identity point whose coordinates pass the
+  length check in the next criterion. The guarantee is stated in the
   method's XML doc and covered by a regression test using a *fabricated, self-consistent* (valid-length but
   off-curve) JWK — so consumers doing `ExtractPublicKey → DeriveSharedSecret` on an untrusted `epk` inherit
   the defense by default.
+- [ ] **EC coordinate encoding (issue #140).** `ExtractPublicKey` checks the decoded length of `x` and
+  `y` before the on-curve check. An empty coordinate, or one longer than the curve's coordinate width
+  (32 bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521), throws `ArgumentException(jwk)`. It is
+  a malformed encoding. It is never read as the integer zero and never reported as the invalid-curve
+  `CryptographicException`, which stays the answer for well-formed coordinates that are out of range,
+  off the curve or the identity.
+  **Short, non-empty coordinate (decision, with issue #83).** RFC 7518 §6.2.1.2–3 requires the full
+  coordinate width. Issue #83 requires exactly that width, so any other length, short or long, becomes
+  `ArgumentException(jwk)`. Until then a short non-empty coordinate is read as a big-endian value with
+  its leading zero bytes omitted: it is accepted when that value is a point on the curve, with `x`
+  restored to full width, and otherwise refused by the on-curve check with `CryptographicException`.
 - [ ] **BLS12-381 JWKs (issue #54):** for an OKP JWK with `crv` `BLS12381G1` or `BLS12381G2`, `ExtractPublicKey`
   applies FR-6's BLS import rule to `x` and throws `ArgumentException(jwk)` for a wrong length, the identity, an
   off-curve or outside-the-subgroup point, or a non-canonical encoding. (`ArgumentException`, not the EC
