@@ -54,6 +54,8 @@ internal class BbsHolderBindingCommitment(
     // The public commitment remains shareable after the private state is disposed.
     public byte[] CommitmentWithProof => (byte[])commitment.Clone();
 
+    internal BbsHolderBindingSecret HolderSecret => secret;
+
     internal void CopyTo(Span<byte> holderSecret, Span<byte> blindFactor)
     {
         secret.CopyTo(holderSecret);

@@ -100,6 +100,23 @@ internal static class BbsHolderStateRecord
         return record;
     }
 
+    /// <summary>The longest record of any kind: a holder-binding pseudonym issuance, 263 bytes.</summary>
+    internal const int MaxLength = PseudonymProfileOffset + 1 + IdBytes
+        + DefaultBbsCryptoProvider.HolderBindingCommitmentLength + ScalarBytes + ScalarBytes;
+
+    /// <summary>
+    /// Copies an array the store returned into a pinned buffer custody owns. The caller wipes the store's array.
+    /// A length no record can have is refused before anything is allocated.
+    /// </summary>
+    internal static byte[] Own(byte[] returned)
+    {
+        if (returned.Length > MaxLength)
+            throw Invalid("its length is wrong for its kind");
+        var owned = GC.AllocateArray<byte>(returned.Length, pinned: true);
+        returned.CopyTo(owned, 0);
+        return owned;
+    }
+
     // ---- Fields ----------------------------------------------------------------------------------------------
 
     internal static Span<byte> Secret(byte[] record) => record.AsSpan(BodyOffset, ScalarBytes);

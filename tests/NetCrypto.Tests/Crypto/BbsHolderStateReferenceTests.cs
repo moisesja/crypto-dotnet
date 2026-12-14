@@ -128,8 +128,9 @@ public sealed class InMemoryBbsHolderStateStoreTests
         await FluentActions.Awaiting(() => store.ReadAsync("a", cancelled)).Should().ThrowAsync<OperationCanceledException>();
         await FluentActions.Awaiting(() => store.DeleteAsync("a", cancelled)).Should().ThrowAsync<OperationCanceledException>();
 
-        await FluentActions.Awaiting(() => store.CreateAsync(null!, new byte[] { 1 })).Should().ThrowAsync<ArgumentNullException>();
-        await FluentActions.Awaiting(() => store.ReadAsync(null!)).Should().ThrowAsync<ArgumentNullException>();
-        await FluentActions.Awaiting(() => store.DeleteAsync(null!)).Should().ThrowAsync<ArgumentNullException>();
+        await FluentActions.Awaiting(() => store.CreateAsync(null!, new byte[] { 1 }))
+            .Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
+        await FluentActions.Awaiting(() => store.ReadAsync(null!)).Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
+        await FluentActions.Awaiting(() => store.DeleteAsync(null!)).Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
     }
 }

@@ -28,6 +28,12 @@ internal sealed class ObservingHolderStateStore : IBbsHolderStateStore, IDisposa
     /// <summary>Runs inside <see cref="CreateAsync"/> after the inner store has accepted the record.</summary>
     internal Action? AfterCreate { get; set; }
 
+    /// <summary>Writes over the caller's buffer after the inner store has copied it, as an in-place sealer would.</summary>
+    internal bool ScrambleHandedBuffer { get; set; }
+
+    /// <summary>Runs at the start of each <see cref="ReadAsync"/>, before the record is looked up.</summary>
+    internal Action<string>? BeforeRead { get; set; }
+
     /// <summary>Makes <see cref="ReadAsync"/> return <paramref name="bytes"/> for <paramref name="id"/>.</summary>
     internal void Replace(string id, byte[] bytes) => _replacements[id] = bytes;
 
@@ -39,6 +45,8 @@ internal sealed class ObservingHolderStateStore : IBbsHolderStateStore, IDisposa
         CreatedBuffers.Add(record);
         CreatedRecords[id] = record.ToArray();
         await _inner.CreateAsync(id, record, ct);
+        if (ScrambleHandedBuffer && System.Runtime.InteropServices.MemoryMarshal.TryGetArray(record, out var segment))
+            segment.AsSpan().Fill(0xaa);
         AfterCreate?.Invoke();
     }
 
@@ -47,6 +55,7 @@ internal sealed class ObservingHolderStateStore : IBbsHolderStateStore, IDisposa
         Reads++;
         if (Fault is { } fault)
             throw fault();
+        BeforeRead?.Invoke(id);
         var record = _replacements.TryGetValue(id, out var replacement)
             ? (byte[])replacement.Clone()
             : await _inner.ReadAsync(id, ct);

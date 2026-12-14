@@ -122,12 +122,14 @@ public sealed class BbsHolderBindingCustodyTests
         var custody = new BbsHolderStateCustody(store);
         var secret = await custody.CreateHolderBindingSecretAsync();
         var commitment = await custody.CreateHolderBindingCommitmentAsync(secret);
-        var owned = (BbsHolderBindingCommitment)commitment;
+        var ownedSecret = ((BbsHolderBindingCommitment)commitment).HolderSecret;
+        var copy = new byte[32];
+        ownedSecret.CopyTo(copy);
+        copy.Should().Contain(value => value != 0, "the handle holds a live copy of the holder secret");
 
         commitment.Dispose();
-        var holder = new byte[32];
-        var blind = new byte[32];
-        FluentActions.Invoking(() => owned.CopyTo(holder, blind)).Should().Throw<ObjectDisposedException>();
+        FluentActions.Invoking(() => ownedSecret.CopyTo(copy)).Should().Throw<ObjectDisposedException>(
+            "disposing the stored commitment wipes the secret copy it owns, not only its blinding factor");
         commitment.CommitmentWithProof.Should().HaveCount(144, "the public commitment stays shareable");
     }
 
@@ -286,6 +288,107 @@ public sealed class BbsHolderBindingCustodyTests
             .Should().ThrowAsync<KeyStoreException>();
         store.CreatedBuffers.Should().HaveCount(2).And.OnlyContain(buffer => IsWiped(buffer));
         store.ReturnedArrays.Should().ContainSingle().Which.Should().Match<byte[]>(array => IsWiped(array));
+    }
+
+    [Fact]
+    public async Task AStoreThatRewritesTheBufferItWasHandedCannotChangeTheHandle()
+    {
+        // NFR-6.3: a store that seals in place, or otherwise writes to custody's buffer after copying it.
+        using var issuer = await NewIssuerAsync();
+        using var store = new ObservingHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        var secret = await custody.CreateHolderBindingSecretAsync();
+        store.ScrambleHandedBuffer = true;
+
+        using var commitment = await custody.CreateHolderBindingCommitmentAsync(secret);
+        var persisted = store.CreatedRecords[commitment.Reference.Value];
+        commitment.CommitmentWithProof.Should().Equal(persisted.AsSpan(38, 144).ToArray());
+        var signature = await issuer.BlindSignAsync(commitment.CommitmentWithProof);
+        _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, commitment, Messages, Header)
+            .Should().BeTrue("the live handle holds the state that was persisted");
+        using var reopened = await custody.OpenHolderBindingCommitmentAsync(secret, commitment.Reference);
+        _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, reopened, Messages, Header).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AStoreThatRewritesAnArrayItReturnedCannotChangeTheHandle()
+    {
+        // During the issuance read, the store writes another holder's secret into the array it returned for the
+        // secret read. Custody owns its own copy by then, so the handle keeps the secret that was checked.
+        using var issuer = await NewIssuerAsync();
+        using var store = new ObservingHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        var secret = await custody.CreateHolderBindingSecretAsync();
+        var otherSecret = await custody.CreateHolderBindingSecretAsync();
+        using var commitment = await custody.CreateHolderBindingCommitmentAsync(secret);
+        var signature = await issuer.BlindSignAsync(commitment.CommitmentWithProof);
+        var otherHolder = store.CreatedRecords[otherSecret.Value].AsSpan(22, 32).ToArray();
+        store.BeforeRead = id =>
+        {
+            if (id == commitment.Reference.Value)
+                otherHolder.CopyTo(store.ReturnedArrays[^1], 22);
+        };
+
+        using var reopened = await custody.OpenHolderBindingCommitmentAsync(secret, commitment.Reference);
+        _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, reopened, Messages, Header).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AHandleTheStoreRefusedIsWiped()
+    {
+        using var store = new ObservingHolderStateStore();
+        var handles = new List<IDisposable>();
+        var custody = new BbsHolderStateCustody(store) { HandleCreated = handles.Add };
+        var secret = await custody.CreateHolderBindingSecretAsync();
+        var nym = await custody.CreatePseudonymSecretAsync();
+        using (await custody.CreateHolderBindingCommitmentAsync(secret))
+        {
+        }
+        store.AfterCreate = () => throw new IOException("disk full");
+
+        await FluentActions.Awaiting(() => custody.CreateHolderBindingCommitmentAsync(secret)).Should().ThrowAsync<KeyStoreException>();
+        await FluentActions.Awaiting(() => custody.CreatePseudonymCommitmentAsync(nym, secret)).Should().ThrowAsync<KeyStoreException>();
+        handles.Should().HaveCount(3);
+        var copy = new byte[32];
+        foreach (var refused in handles.Skip(1))
+        {
+            var holder = refused switch
+            {
+                BbsHolderBindingCommitment commitment => commitment.HolderSecret,
+                BbsPseudonymCommitment commitment => commitment.Holder!,
+                _ => throw new InvalidOperationException(),
+            };
+            FluentActions.Invoking(() => holder.CopyTo(copy)).Should().Throw<ObjectDisposedException>(
+                "a handle the caller never receives must not keep secret copies alive");
+        }
+    }
+
+    [Fact]
+    public async Task AnOversizedRecordIsRefusedBeforeCustodyCopiesIt()
+    {
+        var oversized = new byte[1024 * 1024];
+        oversized.AsSpan().Fill(0x5a);
+        var custody = new BbsHolderStateCustody(new FixedRecordStore(oversized));
+        var secret = new BbsHolderBindingSecretReference("hbs-" + new string('0', 32));
+
+        // The store completes synchronously, so the whole call runs on this thread.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var call = custody.CreateHolderBindingCommitmentAsync(secret);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        (await FluentActions.Awaiting(() => call).Should().ThrowAsync<KeyStoreException>())
+            .Which.Message.Should().Contain("its length is wrong for its kind");
+        allocated.Should().BeLessThan(oversized.Length / 4, "no copy of a record longer than any record kind is made");
+        IsWiped(oversized).Should().BeTrue("the store's array is wiped even when it is refused");
+        BbsHolderStateRecord.MaxLength.Should().Be(
+            BbsHolderStateRecord.PseudonymLayout.For(BbsPseudonymProfile.HolderBindingPseudonym).Length);
+    }
+
+    private sealed class FixedRecordStore(byte[] record) : IBbsHolderStateStore
+    {
+        public Task CreateAsync(string id, ReadOnlyMemory<byte> bytes, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<byte[]?> ReadAsync(string id, CancellationToken ct = default) => Task.FromResult<byte[]?>(record);
+        public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => Task.FromResult(false);
     }
 
     [Fact]
