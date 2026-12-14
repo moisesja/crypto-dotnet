@@ -135,7 +135,9 @@ the `KeyTypeExtensions` helpers. The adversarial pass and sweep are asked to fin
 - [x] Gate: `adversarial-pass` (fresh blocking agent), two rounds.
 - [x] Gate: `input-validation-sweep` (fresh blocking agent), two rounds.
 - [x] Coordinator item: docs-only fix to the #138 plan's R1 row (`9a4b913`).
-- [ ] Commit, push, open PR against `main` (no closing keywords), confirm `closingIssuesReferences` empty.
+- [x] Commit, push, open PR against `main` (no closing keywords), confirm `closingIssuesReferences` empty:
+      [PR #143](https://github.com/moisesja/crypto-dotnet/pull/143), opened at head `dd158e9`, base `main` @ `7977c59`;
+      `gh pr view 143 --json closingIssuesReferences` → `[]`.
 
 ## Gate round 1 (on `dac08b2`) and decisions
 
