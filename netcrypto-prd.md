@@ -615,9 +615,11 @@ implements this interface's, and its other alias-only members belong to no inter
   their enum property themselves (2.0.0, issue #78): `KeyGenerateRequest.KeyType` and
   `KeyBbsPseudonymSignRequest.Profile` refuse a value outside their enum on the `init` accessor, so
   the constructor, an object initializer and a `with` expression each throw an `ArgumentException`
-  naming the property, and a refused `with` leaves its source unchanged. They validate no other
-  field. The reference store still checks both values at entry, naming `request`, for a request
-  built around the accessor.
+  naming the property, and a refused `with` leaves its source unchanged. System.Text.Json builds
+  them through the constructor, so deserializing such a value throws that `ArgumentException`, not a
+  `JsonException`. They validate no other field, and keep their positional member order for
+  `ToString` and serialization. The reference store still checks both values at entry, naming
+  `request`, for a request built around the accessor.
 - Results and receipts: `KeyMutationResult(Info, Replayed)`, `KeyDeleteResult`, `enum KeyMutationKind`, abstract
   `KeyMutationOutcome` with the closed set `KeyGeneratedOutcome` / `KeyImportedOutcome` /
   `KeyDeletionOutcome`. Closed means closed to other assemblies except a friend assembly named in

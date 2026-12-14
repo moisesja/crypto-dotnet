@@ -187,7 +187,7 @@ catch (ArgumentException ex) when (ex.ParamName == "publicKey")
 Check(KeyType.Ed25519.IsValidEcPoint(ed25519.PublicKey), "Ed25519 skips point validation");
 // A value outside the enum (from an unchecked cast or a stored integer) is a fault in the
 // call, not an answer about the key: it throws ArgumentException naming keyType rather than
-// reporting the bytes valid or invalid. Every KeyType dispatcher refuses it the same way.
+// reporting the bytes valid or invalid.
 var undefinedKeyType = (KeyType)99;
 try
 {

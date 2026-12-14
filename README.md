@@ -613,8 +613,9 @@ verify its tag and assets before completing it manually.
   on-curve validation entry point — the invalid-curve-attack defense (RFC 7518 §6.2.2). Point
   *decompression* (`DecompressEcPoint` / `DecompressSecp256k1Point`) is an internal implementation
   detail and is **not** part of the public surface; validating a key never requires it.
-- **Key-type dispatch.** A method that branches on its `KeyType` argument refuses a value outside
-  the enum with `ArgumentException` rather than answering for it as if it were a known key type. So
+- **Key-type dispatch.** Where NetCrypto picks an algorithm, a key length or a point check from a
+  `KeyType`, a value outside the enum is refused with `ArgumentException` rather than answered for
+  as if it were a known key type. So
   `IsValidEcPoint((KeyType)99, key)` throws instead of returning `true` or `false`, and a member
   added to the enum later is refused until each method handles it. The enum is not renumbered
   (there is no `Unspecified = 0` member), so stored integer key types keep their meaning.

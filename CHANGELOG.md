@@ -438,7 +438,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `KeyGenerateRequest.KeyType` and `KeyBbsPseudonymSignRequest.Profile` refuse a value outside
     their enum when the request is constructed, initialized or copied with `with`. The exception is
     an `ArgumentException` naming the property. Before, only `CapableInMemoryKeyStore` refused it, on
-    arrival, naming `request`, and it still does.
+    arrival, naming `request`, and it still does. System.Text.Json builds both records through their
+    constructor, so deserializing such a value now throws that `ArgumentException` from
+    `JsonSerializer.Deserialize`, not a `JsonException`. Before, it produced a request.
   - `CapableInMemoryKeyStore` advertises Generate and Import for the eight key types by name instead
     of for every value of the enum. The advertised set is unchanged.
   - `KeyType` is not renumbered, and no `Unspecified = 0` member is reserved. Renumbering would
