@@ -112,6 +112,28 @@ Console.WriteLine($"  Verify DER with a long-form length   : {longFormOk} (expec
 Console.WriteLine($"  Verify DER with one trailing byte    : {trailingOk} (expected False)");
 Check(!longFormOk, "a non-canonical DER length does not verify");
 Check(!trailingOk, "DER with a trailing byte does not verify");
+
+// The spelling issue #83 changed is r or s with its 0x00 sign byte removed. About
+// 3 in 4 P-256 signatures have that byte in r or s, so re-sign (at most 64 times)
+// until one does, then drop the 0x00 and shorten the INTEGER and SEQUENCE lengths.
+// A DER INTEGER whose first byte is 0x80 or more needs the 0x00; without it the value
+// is negative, a different encoding that some platforms' readers accepted.
+var withSignByte = derSig;
+for (var tries = 0; SignByteIntegerAt(withSignByte) < 0; tries++)
+{
+    Check(tries < 64, "a P-256 DER signature whose r or s has a sign byte, within 64 signatures");
+    withSignByte = crypto.Sign(KeyType.P256, p256.PrivateKey, message, EcdsaSignatureFormat.Der);
+}
+var integerAt = SignByteIntegerAt(withSignByte);
+byte[] signByteRemoved = [.. withSignByte.AsSpan(0, integerAt + 2), .. withSignByte.AsSpan(integerAt + 3)];
+signByteRemoved[1]--;             // the SEQUENCE is one byte shorter,
+signByteRemoved[integerAt + 1]--; // and so is the INTEGER
+var withSignByteOk = crypto.Verify(KeyType.P256, p256.PublicKey, message, withSignByte, EcdsaSignatureFormat.Der);
+var signByteRemovedOk = crypto.Verify(KeyType.P256, p256.PublicKey, message, signByteRemoved, EcdsaSignatureFormat.Der);
+
+Console.WriteLine($"  Verify DER with a sign byte removed  : {signByteRemovedOk} (expected False; {(integerAt == 2 ? "r" : "s")}'s 0x00 removed)");
+Check(withSignByteOk, "the DER signature with a sign byte verifies");
+Check(!signByteRemovedOk, "r or s without its sign byte does not verify");
 Console.WriteLine();
 
 // -------------------------------------------------------
@@ -142,4 +164,13 @@ static void Check(bool condition, string what)
     if (condition) return;
     Console.WriteLine($"  FAILED: {what}");
     Environment.Exit(1);
+}
+
+// The offset of the first INTEGER, r and then s, whose content starts with a 0x00
+// sign byte, or -1 if neither does. A P-256 DER signature is
+// 30 len 02 rLen r… 02 sLen s…, with every length in the short form.
+static int SignByteIntegerAt(byte[] der)
+{
+    var sAt = 4 + der[3];
+    return der[4] == 0x00 ? 2 : der[sAt + 2] == 0x00 ? sAt : -1;
 }

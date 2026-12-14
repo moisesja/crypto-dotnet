@@ -534,6 +534,126 @@ public class JwkConverterTests
         }
     }
 
+    // One row per second spelling of a full-width coordinate. Unpadded base64url of 32 bytes is 43
+    // characters, so its last character carries 2 unused low bits and standard base64 adds one '='. 48
+    // and 66 bytes are 64 and 88 characters: no unused bits, and standard base64 adds no '='. So P-384
+    // and P-521 have no unused-bit rows and no standard-padding row, only the one-extra-'=' row.
+    public static TheoryData<KeyType, string, string> SecondBase64UrlSpellings()
+    {
+        var rows = new TheoryData<KeyType, string, string>();
+        foreach (var keyType in new[] { KeyType.P256, KeyType.P384, KeyType.P521, KeyType.Secp256k1 })
+        {
+            var (padding, unusedBits) = Base64Tail(EcCoordinateWidth(keyType));
+            foreach (var member in new[] { "x", "y" })
+            {
+                if (padding > 0)
+                    rows.Add(keyType, member, "StandardPadding");
+                rows.Add(keyType, member, "OneMorePaddingThanStandard");
+                for (var flip = 1; flip < 1 << unusedBits; flip++)
+                    rows.Add(keyType, member, UnusedBitsFlipped + flip.ToString(CultureInfo.InvariantCulture));
+                rows.Add(keyType, member, "LeadingSpace");
+                rows.Add(keyType, member, "TrailingSpace");
+                rows.Add(keyType, member, "TrailingNewline");
+                rows.Add(keyType, member, "StandardAlphabet");
+            }
+        }
+
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(SecondBase64UrlSpellings))]
+    public void ExtractPublicKey_ASecondBase64UrlSpellingOfAFullWidthCoordinate_NamesJwk(
+        KeyType keyType, string member, string spelling)
+    {
+        // Issue #83. NFR-3 ("One accepted encoding") and the README ("Compare decoded values, not
+        // spellings") say an EC JWK's x and y are accepted only full width in unpadded base64url whose
+        // unused bits are zero, so two EC JWKs ExtractPublicKey accepts for one point carry the same x
+        // and y strings. JwkConverter has no rule of its own for that: it rests on NetCid 1.6.0's
+        // base64url decoder (DecodeBase64UrlCoordinate calls Multibase.Decode("u" + value)) refusing
+        // padding, unused bits that are not zero, whitespace and the standard alphabet. This pins the
+        // decoder behaviour that sentence relies on, so a NetCid upgrade or a normalization step that
+        // loosens it fails here. Each row decodes, under the lenient reader below, to the canonical
+        // bytes, so the point is unchanged and only the decoder can refuse it (L54); a decoder that
+        // trimmed '=' and whitespace, mapped '+' and '/', or cleared the unused bits would accept it.
+        using var pair = RespellablePair(keyType);
+        var width = EcCoordinateWidth(keyType);
+
+        // Control: the full-width canonical JWK is accepted as the original key.
+        var jwk = JwkConverter.ToPublicJwk(pair);
+        var (controlType, controlKey) = JwkConverter.ExtractPublicKey(jwk);
+        controlType.Should().Be(keyType);
+        controlKey.Should().Equal(pair.PublicKey);
+
+        var canonical = member == "x" ? jwk.X : jwk.Y;
+        var coordinate = Base64Url.Decode(canonical);
+        coordinate.Should().HaveCount(width);
+        LenientBase64Decode(canonical).Should().Equal(coordinate, "the lenient reader reads the canonical spelling");
+
+        var (padding, unusedBits) = Base64Tail(width);
+        var respelled = spelling switch
+        {
+            "StandardPadding" => canonical + new string('=', padding),
+            "OneMorePaddingThanStandard" => canonical + new string('=', padding + 1),
+            "LeadingSpace" => " " + canonical,
+            "TrailingSpace" => canonical + " ",
+            "TrailingNewline" => canonical + "\n",
+            "StandardAlphabet" => canonical.Replace('-', '+').Replace('_', '/'),
+            _ when spelling.StartsWith(UnusedBitsFlipped, StringComparison.Ordinal) =>
+                canonical[..^1] + FlipUnusedBits(canonical[^1],
+                    int.Parse(spelling.AsSpan(UnusedBitsFlipped.Length), NumberStyles.None, CultureInfo.InvariantCulture),
+                    unusedBits),
+            _ => throw new ArgumentOutOfRangeException(nameof(spelling)),
+        };
+
+        // The row is a second spelling of the same coordinate, not the canonical one and not another value.
+        respelled.Should().NotBe(canonical, "the row must change the string (a coordinate with '-' or '_' is pinned " +
+            "for the standard-alphabet row)");
+        LenientBase64Decode(respelled).Should().Equal(coordinate, "the row spells the same coordinate");
+
+        var tampered = new JsonWebKey
+        {
+            Kty = jwk.Kty,
+            Crv = jwk.Crv,
+            X = member == "x" ? respelled : jwk.X,
+            Y = member == "y" ? respelled : jwk.Y,
+        };
+
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(tampered))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk")
+            .WithMessage($"JWK '{member}' coordinate *");
+    }
+
+    private const string UnusedBitsFlipped = "UnusedBitsFlipped";
+
+    // The '=' standard base64 adds after a value of this many bytes, and the unused low bits of the
+    // last character of its unpadded encoding, two per '=': 1 and 2 for 32 bytes; none for 48 or 66.
+    private static (int Padding, int UnusedBits) Base64Tail(int byteCount)
+    {
+        var padding = (3 - byteCount % 3) % 3;
+        return (padding, 2 * padding);
+    }
+
+    // The base64url character whose 6-bit value is c's with the given unused low bits flipped. Only bits
+    // below 1 << unusedBits may be flipped, so the bytes the character carries are unchanged.
+    private static char FlipUnusedBits(char c, int flip, int unusedBits)
+    {
+        const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        flip.Should().BeInRange(1, (1 << unusedBits) - 1, "only the unused low bits are flipped");
+        var value = Alphabet.IndexOf(c, StringComparison.Ordinal);
+        value.Should().BeGreaterThanOrEqualTo(0);
+        return Alphabet[value ^ flip];
+    }
+
+    // A lenient reader, the kind NFR-3's one-spelling sentence rules out: it ignores surrounding
+    // whitespace and trailing '=', reads '-' and '_' as '+' and '/', and, as Convert.FromBase64String
+    // does, ignores the unused low bits of the last character.
+    private static byte[] LenientBase64Decode(string text)
+    {
+        var digits = text.Trim().TrimEnd('=').Replace('-', '+').Replace('_', '/');
+        return Convert.FromBase64String(digits + new string('=', (4 - digits.Length % 4) % 4));
+    }
+
     [Fact]
     public void ExtractPublicKey_ReadsEachCoordinateOnce()
     {
@@ -614,6 +734,25 @@ public class JwkConverterTests
             (KeyType.Secp256k1, "y") => 122,
             _ => throw new ArgumentOutOfRangeException(nameof(keyType)),
         };
+        return SmallScalarPair(keyType, scalar);
+    }
+
+    // The smallest scalar k = 1, 2, 3, … whose public x and y both contain '-' or '_' in base64url, found
+    // by a search over FromPrivateKey and ToPublicJwk and pinned here, so the standard-alphabet row of
+    // ExtractPublicKey_ASecondBase64UrlSpellingOfAFullWidthCoordinate_NamesJwk changes both coordinates.
+    // That test asserts each row changes the string, so a wrong constant fails there. (DeterministicEcPair
+    // would not do: its P-384 x has neither character.)
+    private KeyPair RespellablePair(KeyType keyType) => SmallScalarPair(keyType, keyType switch
+    {
+        KeyType.P256 => 3,
+        KeyType.P384 => 2,
+        KeyType.P521 => 1,
+        KeyType.Secp256k1 => 1,
+        _ => throw new ArgumentOutOfRangeException(nameof(keyType)),
+    });
+
+    private KeyPair SmallScalarPair(KeyType keyType, int scalar)
+    {
         var privateKey = new byte[EcCoordinateWidth(keyType)];
         BinaryPrimitives.WriteInt32BigEndian(privateKey.AsSpan(privateKey.Length - sizeof(int)), scalar);
         return _keyGen.FromPrivateKey(keyType, privateKey);
