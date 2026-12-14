@@ -215,16 +215,136 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
                 return false;
             }
 
+            // DER is strict (issue #83): only the one canonical encoding of (r, s) is accepted, and
+            // it is checked here, after the key import, so a malformed key is still reported first
+            // and the answer does not depend on how lenient the platform's DER reader is (macOS's
+            // accepts r or s with its sign byte removed). The check and the platform read one
+            // private copy, so a caller that changes its array during the call cannot hand the
+            // platform bytes the check did not see. The reader refuses any input longer than
+            // MaxCanonicalDerSignatureLength, so nothing longer is copied.
+            if (format == DSASignatureFormat.Rfc3279DerSequence)
+            {
+                if (signature.Length > MaxCanonicalDerSignatureLength)
+                    return false;
+
+                Span<byte> buffer = stackalloc byte[MaxCanonicalDerSignatureLength];
+                var der = buffer[..signature.Length];
+                signature.CopyTo(der);
+                return IsCanonicalDerEcdsaSignature(der) && ecdsa.VerifyData(data, der, hashAlgorithm, format);
+            }
+
             return ecdsa.VerifyData(data, signature, hashAlgorithm, format);
         }
         catch (CryptographicException)
         {
             // A malformed signature or off-curve key is a verification failure, not an exception
-            // (JOSE convention — JWS verifiers expect false). Still needed for DER: Windows CNG
-            // throws on malformed ASN.1 where OpenSSL returns false. Catching normalizes both
-            // platforms — and the off-curve-key path — to false.
+            // (JOSE convention — JWS verifiers expect false). Malformed DER no longer reaches the
+            // platform, but a canonical encoding of an r or s wider than the field still does,
+            // and a platform may throw on it rather than return false. Catching normalizes that —
+            // and the off-curve-key path — to false.
             return false;
         }
+    }
+
+    // The longest input IsCanonicalDerEcdsaSignature can accept: the SEQUENCE tag, 0x81, a
+    // one-octet length and at most 255 content bytes.
+    internal const int MaxCanonicalDerSignatureLength = 3 + 255;
+
+    /// <summary>
+    /// Whether <paramref name="signature"/> is the DER encoding of
+    /// <c>SEQUENCE { INTEGER r, INTEGER s }</c> with <c>r &gt; 0</c> and <c>s &gt; 0</c>, byte for
+    /// byte: the encoding X.690 §10 allows for that pair and no other, as long as each value takes
+    /// at most 127 content bytes and the <c>SEQUENCE</c> at most 255. A longer canonical encoding,
+    /// whose value is far above every curve order here, is refused too. A value at or above the
+    /// group order that fits passes here; the platform verifier refuses it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Hand-written rather than built on <c>System.Formats.Asn1</c>. The accepted set is one byte
+    /// string per pair, so the reader is a handful of comparisons, each one a rule a test can
+    /// reach on its own; it neither throws nor allocates on caller bytes. <c>AsnDecoder</c> in DER
+    /// mode enforces the length and leading-byte rules but not the sign or zero rules, so it would
+    /// need those two checks added, and a re-encode-and-compare step after them would refuse no
+    /// input the checks had not already refused. The tests compare this reader with
+    /// <c>System.Formats.Asn1</c> (decode in DER mode, require positive values, re-encode, compare
+    /// bytes) as an independent oracle.
+    /// </para>
+    /// <para>
+    /// Refused: a length in long form where the short form fits, or in more octets than needed,
+    /// or indefinite; a missing or redundant leading <c>0x00</c> on an <c>INTEGER</c> (a missing
+    /// one makes the value negative); a zero value; any element other than two <c>INTEGER</c>s;
+    /// and any byte after the <c>SEQUENCE</c>.
+    /// </para>
+    /// <para>
+    /// The work is a constant whatever the caller sends: the reader looks at the two or three
+    /// header bytes and refuses any input whose length is not the header plus the content length
+    /// they declare, at most 255, before it reads further. So an over-long input is refused
+    /// without being read, and the platform never receives more than 258 bytes. A separate cap at
+    /// the DER upper bounds <c>KeyInstanceSigner</c> applies (72, 104 and 141 bytes) would change
+    /// no result — a longer canonical encoding holds a value at or above the order, which the
+    /// platform refuses — and would hide the trailing-byte rule behind it for a signature of that
+    /// length.
+    /// </para>
+    /// </remarks>
+    /// <param name="signature">The caller's signature bytes.</param>
+    internal static bool IsCanonicalDerEcdsaSignature(ReadOnlySpan<byte> signature)
+    {
+        // Every input longer than MaxCanonicalDerSignatureLength fails the length match below.
+        if (signature.Length < 2 || signature[0] != 0x30)
+            return false;
+
+        // The SEQUENCE length in its minimal form: short form below 0x80, and 0x81 followed by a
+        // single octet of at least 0x80 otherwise. Two values below the order take at most 138
+        // content bytes (P-521), so 0x82 and longer forms, which only a value far above the order
+        // could need, are refused with the non-minimal ones, and so is the indefinite form 0x80.
+        int contentLength, contentOffset;
+        if (signature[1] < 0x80)
+        {
+            contentLength = signature[1];
+            contentOffset = 2;
+        }
+        else if (signature[1] == 0x81 && signature.Length > 2 && signature[2] >= 0x80)
+        {
+            contentLength = signature[2];
+            contentOffset = 3;
+        }
+        else
+        {
+            return false;
+        }
+
+        // The SEQUENCE must end exactly at the end of the input: not truncated, nothing after it.
+        if (contentOffset + contentLength != signature.Length)
+            return false;
+
+        var content = signature[contentOffset..];
+        return TryReadPositiveDerInteger(ref content)
+            && TryReadPositiveDerInteger(ref content)
+            && content.IsEmpty;
+    }
+
+    // Reads one canonical, positive DER INTEGER from the front of content and advances past it.
+    private static bool TryReadPositiveDerInteger(ref ReadOnlySpan<byte> content)
+    {
+        // A value below the order takes at most 67 content bytes, so its length is in short form;
+        // a long-form INTEGER length here is either not minimal or holds a value far above the order.
+        if (content.Length < 2 || content[0] != 0x02 || content[1] >= 0x80)
+            return false;
+
+        int length = content[1];
+        if (length == 0 || content.Length - 2 < length)
+            return false;
+
+        var value = content.Slice(2, length);
+
+        // Top bit set: a negative value, which is what removing the 0x00 before a byte of 0x80 or
+        // more produces. A leading 0x00 is allowed only to clear that bit, so 0x00 alone (zero) and
+        // 0x00 before a byte below 0x80 (a redundant zero) are both refused.
+        if (value[0] >= 0x80 || (value[0] == 0x00 && (length == 1 || value[1] < 0x80)))
+            return false;
+
+        content = content[(2 + length)..];
+        return true;
     }
 
     internal static ECParameters ImportEcPrivateKey(ReadOnlySpan<byte> privateKey, ECCurve curve)
@@ -473,7 +593,11 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
 
     private static bool VerifySecp256k1(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
     {
-        if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
+        // The shared gate accepts only the compressed (0x02/0x03, 33 bytes) and uncompressed
+        // (0x04, 65 bytes) SEC1 forms and parses a private copy of the key, so a hybrid encoding
+        // (0x06/0x07 ‖ X ‖ Y), which NBitcoin's parser would accept, is a key Verify cannot decode
+        // (FR-19).
+        if (!KeyTypeExtensions.TryParseSecp256k1PublicKey(publicKey, out var pubKey))
             return false;
 
         if (!SecpECDSASignature.TryCreateFromCompact(signature, out var sig))

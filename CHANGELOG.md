@@ -258,6 +258,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BBS `DeriveProof` deliberately leaves full signature verification to the holder. Use
   `Verify` with the trusted issuer key on receipt and reverify before presentation if
   credential storage is untrusted. (#52)
+- **Breaking change.** `JwkConverter.ExtractPublicKey` requires each EC JWK coordinate to be
+  exactly the curve's coordinate width: 32 bytes for P-256 and secp256k1, 48 for P-384 and 66 for
+  P-521. RFC 7518 §6.2.1.2–3 says `x` and `y` "MUST be the full size of a coordinate for the curve".
+  A shorter coordinate now throws `ArgumentException(jwk)` before the on-curve check. Before, a
+  shorter, non-empty coordinate was read as a big-endian value with its leading zero bytes left out:
+  accepted when that value was a point on the curve (a trimmed `x` was padded back to full width),
+  and otherwise refused by the on-curve check with `CryptographicException`. A JWK from an encoder
+  that drops a coordinate's leading zero bytes is now refused; re-encode it with full-width
+  coordinates. That encoder affects about 1 key in 128 on P-256, P-384 and secp256k1, and about 3
+  P-521 keys in 4, whose coordinates often start with `0x00`. `ToPublicJwk`, `ToPrivateJwk` and the
+  `KeyPair` methods already write full-width `x` and `y`, including a coordinate whose first byte is
+  `0x00`, so their JWKs round-trip unchanged. (#83)
+- **Breaking change.** `DefaultCryptoProvider.Verify` returns `false`, through both overloads, for
+  a secp256k1 public key in SEC1 hybrid encoding (`0x06`/`0x07` ‖ X ‖ Y). Before, NBitcoin's parser
+  accepted a hybrid key whose prefix parity matched Y, and a signature verified under it as under
+  the compressed or uncompressed form of the same point. `Verify` now applies the grammar that
+  `ToUncompressed` and `IsValidEcPoint` apply (#138): 33 bytes with `0x02`/`0x03`, or 65 bytes with
+  `0x04`. A key outside it is one `Verify` cannot decode, which already returned `false`. The old
+  `true` was not a forgery, since it needed a signature valid for that point, but it gave one key a
+  second byte string, so code that compares public-key bytes (a deny list, a cache key) could treat
+  it as another key. A caller that receives hybrid keys converts them itself: check that the prefix
+  parity matches Y, then replace the prefix with `0x04`. The same change closes a race; see
+  Security. (#83)
+- **Breaking change.** NIST-curve ECDSA verification accepts only strict DER (owner decision D3).
+  `Verify` for P-256, P-384 and P-521 with `EcdsaSignatureFormat.Der`, and the four-argument
+  `Verify`, whose format is DER, accept a signature only if it is the DER encoding of
+  `SEQUENCE { INTEGER r, INTEGER s }` with `r` and `s` positive, byte for byte: one accepted
+  spelling per `(r, s)`. Any other spelling returns `false`, never an exception: an `INTEGER` whose
+  `0x00` sign byte was removed (which makes it negative), an extra leading `0x00`, a negative or
+  zero value, a length in long form where the short form applies or in more octets than needed
+  (P-521's `0x81` form for 128 content bytes or more is still required), a third `INTEGER` or a
+  single one, and any byte after the `SEQUENCE`. The check runs in NetCrypto after the public key
+  is imported and before the platform verifier, so a malformed public key is still
+  `ArgumentException(publicKey)` and the answer no longer depends on the operating system. Before,
+  macOS accepted `r` or `s` with its sign byte removed; Linux and Windows were not checked. Every
+  other spelling above was already refused on macOS. That `true` was not a forgery either: it
+  needed a valid signature, and gave it a second accepted byte string. The IEEE P1363 path is
+  unchanged, and signatures from `DefaultCryptoProvider.Sign` with `Der` are canonical and still
+  verify. `(R, n − S)` is still accepted, so signature bytes are still not a unique identifier.
+  `KeyInstanceSigner` and `CapableInMemoryKeyStore` verify the DER signature a store or injected
+  provider returns through a private `DefaultCryptoProvider`, so a non-canonical one is now refused:
+  `KeyInstanceSigner.SignAsync` throws `CryptographicException`, and `CapableInMemoryKeyStore.SignAsync`
+  (and a signer it creates) throws `KeyStoreException` with `KeyStoreError.Unavailable`. (#83)
 
 ### Security
 
@@ -324,6 +367,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted names, `SHA256`, `SHA384` and `SHA512`. NFR-3 now states the
   rule: a message never repeats caller-supplied text the method has not matched or validated.
   (#139)
+- secp256k1 `DefaultCryptoProvider.Verify` could return `true` for a public key the caller's array
+  never held. It parsed the caller's array with NBitcoin, which can read the prefix byte more than
+  once, so with the array holding `0x03 ‖ X` (the odd-Y point) while another thread wrote `0x06` or
+  `0x07` to byte 0, a signature by the even-Y point with the same X could verify. `Verify` now checks
+  and parses one private copy of the key through the gate `ToUncompressed` uses (#138), which
+  refuses hybrid prefixes. Only a caller whose array changes during the call was affected. (#83)
 
 ### Internal
 
@@ -424,7 +473,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToUncompressed`, `FromPublicKey`, `JwkConverter.ToPublicJwk` and the P-256, P-384 and P-521
   arms of the same predicate refused it. The secp256k1 arm now applies `ToUncompressed`'s
   grammar — 33 bytes with `0x02`/`0x03`, or 65 bytes with `0x04` — before parsing.
-  `DefaultCryptoProvider.Verify` still accepts a hybrid secp256k1 key (#83). (#138)
+  `DefaultCryptoProvider.Verify` applies the same grammar since #83; see the breaking change under
+  Changed. (#138)
 
 - A prefix byte written to the caller's array during the call could be decoded although it is
   outside the SEC1 grammar. `ToUncompressed` and `JwkConverter.ToPublicJwk` checked a compressed
@@ -474,7 +524,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CryptographicException` ("out of range") when its first byte was not zero, and a zero-extended
   `y` was accepted. `CryptographicException` is still the answer for coordinates of an accepted
   length that are out of range, off the curve or the identity. A shorter, non-empty coordinate is
-  handled as before. (#140)
+  refused the same way since #83; see the breaking change under Changed. (#140)
+
+### Documentation
+
+- **Reading a `MultibasePublicKey` back.** The XML docs of `MultibasePublicKey` on `KeyPair`,
+  `PublicKeyReference`, `StoredKeyInfo`, `ISigner`, `KeyPairSigner` and `KeyInstanceSigner`, the
+  README and the Keys sample now say how. `NetCid.Multikey.TryDecode` (or `Decode`) is the strict
+  inverse of NetCrypto's output: it refuses any other base, a non-minimal multicodec varint, a codec
+  that is not a public-key type, a wrong length and an EC key that is not compressed, so one key has
+  one string. It does not check the point, so follow it with `IKeyGenerator.FromPublicKey`.
+  Do not read keys with `NetCid.Multibase.Decode`: it reads the same key from base32 and base36
+  (each in any case, mixed case included) and base64url as well as base58btc. An uncompressed EC key held by
+  a `KeyPair`, `PublicKeyReference`, `StoredKeyInfo` or `KeyInstanceSigner` is encoded as given, and
+  `Multikey.TryDecode` refuses it. Tests pin this NetCid 1.6.0 behavior for every `KeyType`. No API
+  or behavior changed. (#83)
+- **Comparing keys and signatures.** The README and NFR-3 now say what NetCrypto accepts in one
+  encoding only after 2.0.0, and what it still accepts in more than one: bind replay protection to
+  the signed message (a nonce, `jti` or digest), never to signature or key bytes, and compare keys
+  after decoding them to one canonical form: for an EC key, `KeyTypeExtensions.NormalizeToCompressed`
+  and then `IKeyGenerator.FromPublicKey`, which accepts only a valid compressed SEC1 point. (#83)
 
 ## [1.9.1] - 2026-12-03
 

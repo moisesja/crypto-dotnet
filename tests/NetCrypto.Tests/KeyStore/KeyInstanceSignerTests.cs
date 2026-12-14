@@ -1793,6 +1793,68 @@ public class KeyInstanceSignerTests
             .Should().ThrowExactlyAsync<CryptographicException>().WithMessage("*does not verify*");
     }
 
+    /// <summary>
+    /// Every <see cref="KeyStoreOperation.Sign"/> identifier, and whether it is one of the three
+    /// NIST-curve DER identifiers, the only ones for which a signature that does not verify is
+    /// reported with a non-canonical DER encoding as a possible cause (PR #146 review, issue #83).
+    /// Written out by hand so it pins the predicate in both directions; the store's seam test
+    /// (<see cref="CapableKeyStoreBoundaryTests"/>) reads the same rows.
+    /// </summary>
+    public static TheoryData<string, KeyType, bool> SignAlgorithmsAndWhetherTheyAreNistDer() => new()
+    {
+        { "ed25519", KeyType.Ed25519, false },
+        { "es256-der", KeyType.P256, true },
+        { "es256-p1363", KeyType.P256, false },
+        { "es384-der", KeyType.P384, true },
+        { "es384-p1363", KeyType.P384, false },
+        { "es512-der", KeyType.P521, true },
+        { "es512-p1363", KeyType.P521, false },
+        { "es256k", KeyType.Secp256k1, false },
+        { "bls12381g1-basic", KeyType.Bls12381G1, false },
+        { "bls12381g2-basic", KeyType.Bls12381G2, false },
+    };
+
+    [Theory]
+    [MemberData(nameof(SignAlgorithmsAndWhetherTheyAreNistDer))]
+    public async Task HostileStore_Ordinary_SignatureUnderAnotherKey_NamesDerAsACause_OnlyForTheNistDerAlgorithms(
+        string id, KeyType keyType, bool isNistDer)
+    {
+        // A well-formed signature in the algorithm's own encoding, made by another key of the same
+        // type, so verification fails on the key alone. The message may name a non-canonical DER
+        // encoding as a cause only where the algorithm's encoding is DER.
+        using var inner = CapableStoreTestSupport.NewStore();
+        var info = await SeedInfoAsync(inner, keyType);
+        var other = (await inner.GenerateAsync(
+            new KeyGenerateRequest(CapableStoreTestSupport.NewOperationId(), "other", keyType))).Info;
+        byte[]? produced = null;
+        var store = new HostileCapableStore(inner)
+        {
+            Sign = async (request, ct) =>
+                produced = await inner.SignAsync(request with { Alias = other.Alias, InstanceId = other.InstanceId }, ct),
+        };
+        var signer = new KeyInstanceSigner(store, info, SignCapability(keyType, new KeyStoreAlgorithmId(id)));
+
+        var message = (await FluentActions.Awaiting(() => signer.SignAsync(Payload))
+            .Should().ThrowExactlyAsync<CryptographicException>()).Which.Message;
+
+        var format = isNistDer ? EcdsaSignatureFormat.Der : EcdsaSignatureFormat.IeeeP1363;
+        CapableStoreTestSupport.CryptoProvider.Verify(keyType, other.PublicKey, Payload, produced!, format)
+            .Should().BeTrue("precondition: the store's signature is valid, in the algorithm's encoding, under the other key");
+        message.Should().Contain("does not verify");
+        const string cause = "The key store returned a signature that does not verify under this signer's public key; " +
+            "the store may have signed with a different key";
+        if (isNistDer)
+        {
+            message.Should().Contain("non-canonical DER encoding", $"'{id}' signatures are DER");
+            message.Should().Be(cause + " or returned a non-canonical DER encoding.");
+        }
+        else
+        {
+            message.Should().NotContain("DER", $"'{id}' signatures are not DER");
+            message.Should().Be(cause + ".");
+        }
+    }
+
     [Fact]
     public async Task HostileStore_Ordinary_ThatLiesInBothSignAndInfo_IsStillRejected()
     {

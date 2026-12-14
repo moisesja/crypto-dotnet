@@ -27,12 +27,16 @@ namespace NetCrypto.Tests.Crypto;
 /// is almost never hit and they pass against broken code too. The class runs in a collection with
 /// parallelization disabled, so other test classes do not compete for the cores while it runs.
 /// Whether NBitcoin reads the secp256k1 prefix twice depends on how the JIT compiled its parser, so
-/// the two secp256k1 rows can miss a gate that parses the caller's span instead of its copy;
+/// the three secp256k1 rows that hand the caller's array to the gate (<c>ToUncompressed</c>,
+/// <c>ToPublicJwk</c> and <c>Verify</c>) can miss a gate that parses the caller's span instead of its
+/// copy, or a call site that parses the caller's span without the gate;
 /// <see cref="Secp256k1PublicKeyGateTests"/> checks deterministically which buffer the gate hands to
-/// its parse step, and that NBitcoin's parser is called only from that step and from
-/// <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83). No other row here depends on that copy.
+/// its parse step, and that NBitcoin's parser is called only from that step. No other row here
+/// depends on that copy.
 /// The deterministic test of the NIST decoder is
 /// <c>EcPointValidatorTests.DecompressEcPoint_PrefixOutsideCompressedGrammar_…</c>.
+/// The DER row (issue #83) uses the same writer on one byte of a P-256 signature instead of a
+/// key prefix; its remarks give the construction and the platforms where it is evidence.
 /// </remarks>
 [Collection(nameof(Sec1PrefixChangingDuringCallTests))]
 public class Sec1PrefixChangingDuringCallTests
@@ -143,6 +147,82 @@ public class Sec1PrefixChangingDuringCallTests
     }
 
     [Fact]
+    public void Verify_Secp256k1PrefixChangingDuringCall_NeverVerifiesUnderTheEvenYPoint()
+    {
+        // The buffer holds 0x03 ‖ Gx, which is −G; the signature is G's (private scalar 1), so it
+        // never verifies under the key the buffer holds. 0x07 is outside the compressed grammar. A
+        // parse that checked 0x03 and then read 0x07 as the parity would decode G, under which the
+        // signature verifies (issue #83).
+        var crypto = new DefaultCryptoProvider();
+        var privateKey = new byte[32];
+        privateKey[^1] = 1;
+        var data = "issue 83: secp256k1 Verify with a prefix changing during the call"u8.ToArray();
+        var signature = crypto.Sign(KeyType.Secp256k1, privateKey, data);
+        var buffer = Sec1HybridInputs.Compressed(KeyType.Secp256k1, oddY: true);
+        crypto.Verify(KeyType.Secp256k1, Sec1HybridInputs.Compressed(KeyType.Secp256k1, oddY: false), data, signature)
+            .Should().BeTrue("precondition: the signature verifies under G, 0x02 ‖ Gx");
+        crypto.Verify(KeyType.Secp256k1, buffer, data, signature)
+            .Should().BeFalse("precondition: the signature does not verify under −G, 0x03 ‖ Gx");
+
+        var forbidden = FirstForbiddenOutcome(buffer, 0x03, 0x07, () =>
+            crypto.Verify(KeyType.Secp256k1, buffer, data, signature) ? "verified under G" : null);
+
+        forbidden.Should().BeNull("the prefix that was checked must be the prefix that selects Y");
+    }
+
+    /// <summary>
+    /// Issue #83 (d): <c>VerifyEcDsa</c> checks a DER signature for canonical form and hands the
+    /// platform the same private copy, so a caller changing its array during the call cannot pass
+    /// the check with one encoding and reach the platform with another.
+    /// </summary>
+    /// <remarks>
+    /// B is the published RFC 6979 A.2.5 P-256 "sample" signature with the <c>00</c> sign byte of
+    /// <c>r</c> removed and the lengths fixed: not canonical, but a reader that takes the
+    /// <c>INTEGER</c> as a magnitude recovers the valid pair. C is B with the top bit of the first
+    /// byte of <c>r</c> cleared: the canonical DER of a different, positive <c>r</c>, which fails
+    /// the verification equation. B and C have the same length and differ only in that byte, which
+    /// the writer toggles. The buffer never holds a canonical valid signature, so <c>true</c> is
+    /// forbidden. With the copy, the bytes checked and verified are B (refused by the check) or C
+    /// (canonical, refused by the equation); without it, the check can read C and the platform B.
+    /// That forbidden outcome needs a platform DER reader that accepts B, as macOS's does (the
+    /// issue #83 revert proof in <see cref="DerSignatureCanonicalityTests"/>). Where the platform
+    /// refuses B itself, it cannot occur even without the copy, so the row is regression evidence
+    /// only on a lenient platform; it runs unchanged on every OS.
+    /// </remarks>
+    [Fact]
+    public void Verify_P256DerSignatureChangingDuringCall_NeverVerifiesAnEncodingTheCheckDidNotSee()
+    {
+        var crypto = new DefaultCryptoProvider();
+        var publicKey = Convert.FromHexString("04" + DerSignatureCanonicalityTests.P256Ux + DerSignatureCanonicalityTests.P256Uy);
+        var data = "sample"u8.ToArray();
+        var r = Convert.FromHexString(DerSignatureCanonicalityTests.P256SampleR);
+        var s = Convert.FromHexString(DerSignatureCanonicalityTests.P256SampleS);
+        (r[0] >= 0x80 && s[0] >= 0x80).Should().BeTrue("precondition: r and s each carry a sign byte in DER");
+
+        const int FirstByteOfR = 4;
+        byte[] published = [0x30, 0x46, 0x02, 0x21, 0x00, .. r, 0x02, 0x21, 0x00, .. s];
+        byte[] signByteRemoved = [0x30, 0x45, 0x02, 0x20, .. r, 0x02, 0x21, 0x00, .. s];
+        var otherR = (byte[])signByteRemoved.Clone();
+        otherR[FirstByteOfR] &= 0x7F;
+
+        crypto.Verify(KeyType.P256, publicKey, data, published, EcdsaSignatureFormat.Der)
+            .Should().BeTrue("precondition: the published signature verifies");
+        DefaultCryptoProvider.IsCanonicalDerEcdsaSignature(signByteRemoved).Should().BeFalse("precondition: B is not canonical");
+        DefaultCryptoProvider.IsCanonicalDerEcdsaSignature(otherR).Should().BeTrue("precondition: C is canonical");
+        crypto.Verify(KeyType.P256, publicKey, data, signByteRemoved, EcdsaSignatureFormat.Der)
+            .Should().BeFalse("precondition: B, the published pair with r's sign byte removed, is refused");
+        crypto.Verify(KeyType.P256, publicKey, data, otherR, EcdsaSignatureFormat.Der)
+            .Should().BeFalse("precondition: C, a different r, does not verify");
+
+        var buffer = (byte[])signByteRemoved.Clone();
+        var forbidden = FirstForbiddenOutcome(buffer, otherR[FirstByteOfR], signByteRemoved[FirstByteOfR], () =>
+            crypto.Verify(KeyType.P256, publicKey, data, buffer, EcdsaSignatureFormat.Der) ? "verified" : null,
+            index: FirstByteOfR);
+
+        forbidden.Should().BeNull("the encoding the check read must be the encoding the platform verifies");
+    }
+
+    [Fact]
     public void NormalizeToCompressed_Secp256k1PrefixChangingDuringCall_NeverRefusesTheCheckedPoint()
     {
         // 0x04 ‖ Gx ‖ Gy (Gy is even) is a valid point; 0x07 ‖ Gx ‖ Gy is a hybrid whose prefix
@@ -173,19 +253,20 @@ public class Sec1PrefixChangingDuringCallTests
 
     /// <summary>
     /// Runs <paramref name="call"/> repeatedly while a background thread toggles only
-    /// <c>buffer[0]</c> between <paramref name="checkedPrefix"/> and <paramref name="other"/>, and
-    /// returns the first forbidden outcome <paramref name="call"/> describes, or <c>null</c> if none
-    /// appears within <see cref="Budget"/>.
+    /// <c>buffer[index]</c> (the prefix, byte 0, unless given) between
+    /// <paramref name="checkedPrefix"/> and <paramref name="other"/>, and returns the first
+    /// forbidden outcome <paramref name="call"/> describes, or <c>null</c> if none appears within
+    /// <see cref="Budget"/>.
     /// </summary>
-    private static string? FirstForbiddenOutcome(byte[] buffer, byte checkedPrefix, byte other, Func<string?> call)
+    private static string? FirstForbiddenOutcome(byte[] buffer, byte checkedPrefix, byte other, Func<string?> call, int index = 0)
     {
         var stop = 0;
         var writer = new Thread(() =>
         {
             while (Volatile.Read(ref stop) == 0)
             {
-                buffer[0] = other;
-                buffer[0] = checkedPrefix;
+                buffer[index] = other;
+                buffer[index] = checkedPrefix;
             }
         }) { IsBackground = true };
         writer.Start();

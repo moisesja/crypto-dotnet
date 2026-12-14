@@ -63,8 +63,23 @@ public sealed record StoredKeyInfo
     }
 
     /// <summary>
-    /// The multicodec-prefixed, multibase-encoded public key.
+    /// The public key as a Multikey value: base58btc (<c>z</c>) of the key type's multicodec varint
+    /// followed by <see cref="PublicKey"/> as held.
     /// </summary>
+    /// <remarks>
+    /// For a compressed EC key, or any key of the other types in the length the multicodec table
+    /// defines, <see cref="Multikey.TryDecode(string, out ulong, out byte[])"/> (or
+    /// <see cref="Multikey.Decode(string)"/>) is the strict inverse: it returns this codec and key,
+    /// and refuses any other base, a non-minimal varint, a codec that is not a public key type and a
+    /// wrong length. It does not check the point: pass the result to
+    /// <see cref="IKeyGenerator.FromPublicKey"/>. Do not read keys with
+    /// <see cref="Multibase.Decode(string)"/>, which also reads base32, base36 (in either case,
+    /// mixed case included) and base64url, so several strings decode to one key. An uncompressed EC
+    /// key, which a store may hold (see <see cref="KeyInstanceSigner"/>), is encoded as given: the
+    /// result is not the compressed-key multikey the multicodec table defines, not an interoperable
+    /// Multikey or did:key value, and <see cref="Multikey.TryDecode(string, out ulong, out byte[])"/>
+    /// refuses it.
+    /// </remarks>
     public string MultibasePublicKey =>
         Multibase.Encode(Multicodec.Prefix(KeyType.GetMulticodec(), _publicKey), MultibaseEncoding.Base58Btc);
 

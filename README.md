@@ -40,6 +40,14 @@ bool valid = crypto.Verify(keyPair.KeyType, keyPair.PublicKey, data, signature);
 Console.WriteLine(keyPair.MultibasePublicKey); // z6Mk... (multicodec + base58btc)
 ```
 
+To read a `MultibasePublicKey` back, use `NetCid.Multikey.TryDecode(value, out var codec, out var key)`.
+It is the strict inverse, so one key has one string: it refuses any other base, a non-minimal varint,
+a non-key multicodec, a wrong length and an EC key that is not compressed. It does not check the
+point, so pass `KeyTypeExtensions.FromMulticodec(codec)` and `key` to `IKeyGenerator.FromPublicKey`,
+which checks the point for the EC and BLS key types and the length only for Ed25519 and X25519.
+Do not read keys with `NetCid.Multibase.Decode`: it also reads base32 and base36 (each in any case,
+mixed case included) and base64url, so several strings decode to the same key.
+
 With dependency injection (`Microsoft.Extensions.DependencyInjection`):
 
 ```csharp
@@ -243,7 +251,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | Capability | Algorithm(s) | Backend | Specification | Vectors in test suite |
 |---|---|---|---|---|
 | Signatures | EdDSA (Ed25519) | NSec (libsodium) | RFC 8032 | §7.1 TEST 1–3 |
-| Signatures | ECDSA P-256 / P-384 / P-521, DER and IEEE P1363 | .NET BCL | FIPS 186-5 | cross-format + round-trip |
+| Signatures | ECDSA P-256 / P-384 / P-521, DER and IEEE P1363 | .NET BCL | FIPS 186-5 | cross-format + round-trip; strict DER against RFC 6979 A.2.5–A.2.7 published signatures (one accepted spelling per `(r, s)`, checked before the platform verifier) |
 | Signatures | ECDSA secp256k1 (SHA-256 prehash, 64-byte compact; low-S signing, low/high-S verification) | NBitcoin.Secp256k1 | SEC 2 / RFC 8812 ES256K | round-trip + high-S interop |
 | Signatures | Recoverable secp256k1 over a caller-supplied digest | NBitcoin.Secp256k1 | SEC 2; raw recovery id (no EVM `v`-encoding) | EIP-155 example vector |
 | Signatures | BLS12-381 (G1 and G2 variants, hash-to-curve) | Nethermind.Crypto.Bls | RFC 9380 DSTs; public-key import per draft-10 §4.2.4.6 / `KeyValidate` | round-trip + parity; import accepts the draft-10 §8.4.1 public key, BP1, BP2 and §7.2.2 P1, and refuses the identity, off-curve, outside-the-subgroup and non-canonical encodings |
@@ -259,7 +267,7 @@ Every primitive is tested against the test vectors of its governing specificatio
 | AEAD | XChaCha20-Poly1305 (`XC20P`) | NSec | draft-irtf-cfrg-xchacha-03 | Appendix A.3 |
 | Key wrap | AES Key Wrap (`A256KW`) | managed | RFC 3394 | §4.3, §4.6 |
 | Random bytes | CSPRNG output for salts, nonces and IVs (`IRandomSource`) | BCL `RandomNumberGenerator` (CNG on Windows, OpenSSL on Linux, CommonCrypto on macOS) | — | none (the output is random): length, argument, isolation and wiring tests |
-| Key model | `KeyType` ⇄ multicodec, `MultibasePublicKey` | NetCid | multiformats | golden parity values |
+| Key model | `KeyType` ⇄ multicodec, `MultibasePublicKey` | NetCid | multiformats | golden parity values; `Multikey.TryDecode` round-trip per key type and refusal of other spellings |
 | Key repr. | JWK ⇄ raw key bytes (all key types) | Microsoft.IdentityModel.Tokens | RFC 7517 | round-trips |
 
 **ECDSA signatures are not unique per message.** For every ECDSA key type above — P-256, P-384,
@@ -269,6 +277,8 @@ a Bitcoin/BIP-62 convention. Two consequences worth designing around:
 
 - **Never key a replay cache, dedup set, or idempotency check on signature bytes.** Re-submitting
   the other encoding defeats it. Bind replay protection to the message — a nonce, `jti`, or digest.
+  DER verification is strict, so each `(R, S)` has exactly one accepted DER spelling (#83), but that
+  fixes how a pair is written, not which pair: `(R, n − S)` still verifies.
 - **If your protocol requires BIP-62/EIP-2 canonical signatures, enforce `S ≤ n/2` yourself** at
   your boundary. NetCrypto's own `KeyInstanceSigner` does exactly this for recoverable EVM output.
 
@@ -278,6 +288,25 @@ RFC 8812 ES256K peers interoperate ([#23](https://github.com/moisesja/crypto-dot
 This aligned secp256k1 with the NIST curves' long-standing behavior rather than introducing a new
 one. `Secp256k1Recoverable` is likewise high-S tolerant and documents that recovery hands the
 canonicality decision to the caller.
+
+**Compare decoded values, not spellings.** Deny lists, key pinning, replay caches, deduplication and
+RFC 7638 JWK thumbprints all compare bytes or text, so they need to know which inputs have one
+accepted spelling. Since 2.0.0 ([#83](https://github.com/moisesja/crypto-dotnet/issues/83)), NetCrypto
+accepts only one spelling of:
+
+- an EC JWK's `x` and `y`: exactly the curve's coordinate width, in unpadded base64url;
+- a NIST-curve DER signature in `Verify`: the DER encoding of its `(r, s)`;
+- a multibase key read with `NetCid.Multikey.TryDecode`: the one base58btc string
+  `MultibasePublicKey` writes for a key in the compressed form the key model stores.
+
+It also no longer accepts the hybrid spelling (`0x06`/`0x07`) of a secp256k1 public key in `Verify`,
+`ToUncompressed` and `IsValidEcPoint`. These still have more than one accepted spelling: `(R, S)` and `(R, n − S)` on every ECDSA key type;
+a SEC1 key compressed and uncompressed; Ed25519 and X25519 keys, which are checked for length only
+(RFC 7748 masks bit 255 of an X25519 key); and anything read with `NetCid.Multibase.Decode`. So bind
+replay protection to the signed message, never to signature or key bytes, and compare keys only after
+decoding them to one canonical form: for an EC key, `NormalizeToCompressed` and then
+`IKeyGenerator.FromPublicKey`, which accepts only a valid compressed point.
+[NFR-3](netcrypto-prd.md#nfr-3--input-validation) has the full list.
 
 > **BBS terminology.** "BBS" is the CFRG name for the scheme historically called BBS+.
 > Conformance is pinned to draft-10 via zkryptium 0.9; the `BbsCiphersuite` parameter

@@ -30,9 +30,10 @@ public interface ICryptoProvider
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data);
 
     /// <summary>
-    /// Verify a DER-encoded ECDSA signature (or the algorithm-native format for non-ECDSA
-    /// key types). Use the <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte}, EcdsaSignatureFormat)"/>
-    /// overload to verify IEEE P1363 signatures.
+    /// Verify a signature: DER for NIST-curve ECDSA (P-256, P-384, P-521), and the
+    /// algorithm-native format for the other key types, which for secp256k1 is 64-byte compact
+    /// <c>R‖S</c>. Use the <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte}, EcdsaSignatureFormat)"/>
+    /// overload to verify NIST-curve IEEE P1363 signatures.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -41,12 +42,24 @@ public interface ICryptoProvider
     /// Either overload returns <c>false</c> for an uncompressed key or signature.
     /// </para>
     /// <para>
-    /// <b>ECDSA signatures are not unique per message.</b> For every ECDSA key type here
+    /// <b>DER is strict.</b> For P-256, P-384 and P-521 a DER signature is accepted only as the
+    /// DER encoding of <c>SEQUENCE { INTEGER r, INTEGER s }</c> with <c>r</c> and <c>s</c>
+    /// positive, so each <c>(r, s)</c> has exactly one accepted spelling. This method returns
+    /// <c>false</c>, and does not throw, for a missing or an extra leading zero byte on <c>r</c> or
+    /// <c>s</c> (without its zero byte, a value whose first byte is <c>0x80</c> or more is
+    /// negative), a negative or zero value, a length not in its shortest form, any element other
+    /// than the two <c>INTEGER</c>s, and any byte after the <c>SEQUENCE</c>.
+    /// <see cref="DefaultCryptoProvider"/> applies this rule before the platform verifier runs, so
+    /// the answer is the same on every operating system (issue #83).
+    /// </para>
+    /// <para>
+    /// <b>ECDSA signatures are still not unique per message.</b> For every ECDSA key type here
     /// (P-256/384/521 and secp256k1), both <c>(R, S)</c> and <c>(R, n-S)</c> are valid signatures
-    /// over the same key and message, and this method accepts both. Never treat accepted signature
-    /// bytes as a unique identifier: keying a replay cache, deduplication set, or idempotency
-    /// check on them is defeated by re-submitting the other encoding. Bind replay protection to
-    /// the message (a nonce, JTI, or digest), not to the signature.
+    /// over the same key and message, and this method accepts both: strict DER fixes how a pair is
+    /// written, not which pair. Never treat accepted signature bytes as a unique identifier:
+    /// keying a replay cache, deduplication set, or idempotency check on them is defeated by
+    /// re-submitting the other signature. Bind replay protection to the message (a nonce, JTI, or
+    /// digest), not to the signature.
     /// </para>
     /// <para>
     /// secp256k1 uses fixed-width 64-byte compact <c>R‖S</c> and signing emits low-S, but
@@ -54,6 +67,13 @@ public interface ICryptoProvider
     /// RFC 8812 nor FIPS 186-5 imposes a low-S rule; it is a Bitcoin/BIP-62 convention. Protocols
     /// that genuinely require BIP-62/EIP-2 canonical signatures must enforce <c>S ≤ n/2</c>
     /// themselves at their own boundary — as <see cref="KeyInstanceSigner"/> does for recoverable output.
+    /// </para>
+    /// <para>
+    /// <b>secp256k1 public keys.</b> <see cref="DefaultCryptoProvider"/> decodes a secp256k1 key
+    /// only in the SEC1 grammar <see cref="KeyTypeExtensions.ToUncompressed"/> accepts: compressed
+    /// (33 bytes, prefix <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes, prefix <c>0x04</c>).
+    /// It returns <c>false</c> for a hybrid encoding (prefix <c>0x06</c> or <c>0x07</c>), even of
+    /// the signing key's own point (issue #83).
     /// </para>
     /// </remarks>
     /// <exception cref="TypeInitializationException">The default BLS implementation cannot
@@ -68,7 +88,7 @@ public interface ICryptoProvider
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 
     /// <summary>
-    /// Sign data with an explicit NIST-curve ECDSA signature format. Non-ECDSA key types
+    /// Sign data with an explicit NIST-curve ECDSA signature format. The other key types
     /// (Ed25519, secp256k1, BLS12-381) ignore <paramref name="format"/> and return their
     /// algorithm-native wire format — secp256k1 already returns 64-byte compact (R‖S),
     /// which matches <see cref="EcdsaSignatureFormat.IeeeP1363"/>.
@@ -85,12 +105,17 @@ public interface ICryptoProvider
     /// <summary>
     /// Verify a NIST-curve ECDSA signature in the specified format. A DER signature passed
     /// with <see cref="EcdsaSignatureFormat.IeeeP1363"/> (or vice versa) returns
-    /// <c>false</c> — not an exception. Non-ECDSA key types ignore <paramref name="format"/>.
+    /// <c>false</c> — not an exception. The other key types (Ed25519, secp256k1, BLS12-381) ignore
+    /// <paramref name="format"/>.
     /// </summary>
     /// <remarks>
     /// For secp256k1, <paramref name="format"/> is ignored and the signature is always fixed-width
-    /// compact <c>R‖S</c>. As with the other overload, every ECDSA key type accepts both
-    /// <c>(R, S)</c> and <c>(R, n-S)</c> over the same key and message — see
+    /// compact <c>R‖S</c>. For P-256, P-384 and P-521, <see cref="EcdsaSignatureFormat.Der"/> is
+    /// strict exactly as on the other overload — one accepted encoding per <c>(r, s)</c>, and
+    /// <c>false</c> for any other spelling — and <see cref="EcdsaSignatureFormat.IeeeP1363"/> takes
+    /// exactly twice the field length (64, 96 or 132 bytes). As with the other overload, every
+    /// ECDSA key type accepts both <c>(R, S)</c> and <c>(R, n-S)</c> over the same key and message,
+    /// so signature bytes are still not a unique identifier — see
     /// <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>
     /// for what that means for replay caches and canonicality-sensitive protocols.
     /// </remarks>

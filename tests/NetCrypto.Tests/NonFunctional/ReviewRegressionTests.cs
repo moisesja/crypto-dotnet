@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Microsoft.IdentityModel.Tokens;
@@ -164,26 +165,31 @@ public class ReviewRegressionTests
     }
 
     // ── JwkConverter.ExtractPublicKey formerly built a short SEC1 point from a left-trimmed X ──
+    // The first fix padded the trimmed X back to full width. RFC 7518 §6.2.1.2-3 requires the full
+    // coordinate width, so since issue #83 a trimmed X is refused as a malformed encoding instead.
 
     [Fact]
-    public void ExtractPublicKey_LeftTrimmedEcCoordinate_PadsBackToFullWidth()
+    public void ExtractPublicKey_LeftTrimmedEcCoordinate_ThrowsArgumentException()
     {
-        // Find a P-256 key whose X coordinate has a 0x00 most-significant byte; a base64url
-        // encoder that strips leading zeros would then emit a 31-byte X for it.
-        var kp = KeyGen.Generate(KeyType.P256);
-        for (var i = 0; i < 100_000 && kp.PublicKey[1] != 0x00; i++)
-            kp = KeyGen.Generate(KeyType.P256);
+        // The P-256 key from the fixed scalar 379, the smallest scalar whose X starts with 0x00 (the same
+        // key JwkConverterTests pins). An encoder that strips leading zeros would emit a 31-byte X for it.
+        var privateKey = new byte[32];
+        BinaryPrimitives.WriteInt32BigEndian(privateKey.AsSpan(28), 379);
+        using var kp = KeyGen.FromPrivateKey(KeyType.P256, privateKey);
+        kp.PublicKey.Should().HaveCount(33);
         kp.PublicKey[1].Should().Be(0x00, "the test requires a leading-zero X coordinate");
 
         var jwk = JwkConverter.ToPublicJwk(KeyType.P256, kp.PublicKey);
-        var xFull = Base64UrlDecode(jwk.X);   // 32 bytes, xFull[0] == 0x00
-        jwk.X = Base64UrlEncode(xFull[1..]);   // re-encode trimmed (31 bytes)
+        var xFull = Base64UrlDecode(jwk.X);
+        xFull.Should().HaveCount(32);
+        xFull[0].Should().Be(0x00);
+        JwkConverter.ExtractPublicKey(jwk).PublicKey.Should().Equal(kp.PublicKey, "the full-width JWK round-trips");
 
-        var (keyType, publicKey) = JwkConverter.ExtractPublicKey(jwk);
+        jwk.X = Base64UrlEncode(xFull[1..]);   // re-encode trimmed (31 bytes): same value, still on the curve
 
-        keyType.Should().Be(KeyType.P256);
-        publicKey.Length.Should().Be(33, "the SEC1 compressed point must be padded to full field width");
-        publicKey.Should().Equal(kp.PublicKey, "the padded point must round-trip to the original key");
+        ((Action)(() => JwkConverter.ExtractPublicKey(jwk)))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk")
+            .WithMessage("JWK 'x' coordinate is 31 bytes; a P-256 coordinate is 32 bytes.*");
     }
 
     // ── DefaultCryptoProvider.Verify formerly threw CryptographicException on an off-curve key ──

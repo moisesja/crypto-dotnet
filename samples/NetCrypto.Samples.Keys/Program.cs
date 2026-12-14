@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using NetCid;
 using NetCrypto;
 
 // ============================================================
@@ -52,6 +53,18 @@ Console.WriteLine($"  PrivateKey:        (kept secret, {ed25519.PrivateKey.Lengt
 Console.WriteLine($"  MultibasePublicKey: {ed25519.MultibasePublicKey}");
 Check(ed25519.MultibasePublicKey.StartsWith("z6Mk"), "Ed25519 multibase starts with z6Mk");
 
+// Reading it back: NetCid's Multikey.TryDecode is the strict inverse. It returns the multicodec
+// and the raw key, and accepts this one spelling only. The same bytes in base32 (or base36,
+// base64url), which Multibase.Decode would read as the same key, are refused, so one key has one
+// string. TryDecode does not check the point: pass the result to FromPublicKey (section 3).
+Check(Multikey.TryDecode(ed25519.MultibasePublicKey, out var decodedCodec, out var decodedKey)
+      && decodedCodec == KeyType.Ed25519.GetMulticodec()
+      && decodedKey.AsSpan().SequenceEqual(ed25519.PublicKey),
+    "Multikey.TryDecode returns the Ed25519 multicodec and the raw public key");
+var base32Spelling = Multibase.Encode(Multicodec.Prefix(decodedCodec, decodedKey), MultibaseEncoding.Base32Lower);
+Console.WriteLine($"  Same key in base32: {base32Spelling}");
+Check(!Multikey.TryDecode(base32Spelling, out _, out _), "Multikey.TryDecode refuses the base32 spelling of the same key");
+
 // Restoring from a stored private key (a vault, a seed backup) must
 // reproduce exactly the same public identity — verify that it does.
 var restored = keyGenerator.FromPrivateKey(KeyType.Ed25519, ed25519.PrivateKey);
@@ -70,13 +83,39 @@ Console.WriteLine("=== 3. PublicKeyReference — FromPublicKey (no private mater
 // wrong lengths or off-curve points throw ArgumentException instead of
 // propagating garbage into multibase/JWK output. Uncompressed EC points can
 // be converted first with KeyTypeExtensions.NormalizeToCompressed.
-var reference = keyGenerator.FromPublicKey(KeyType.Ed25519, ed25519.PublicKey);
+//
+// This is the second half of reading a multikey: the codec and key that
+// Multikey.TryDecode returned in section 2 go to FromPublicKey, with the key
+// type taken from the codec. For an Ed25519 key that checks the length only
+// (any 32 bytes are accepted); for an EC key it checks the point, as the P-256
+// example below shows.
+var reference = keyGenerator.FromPublicKey(KeyTypeExtensions.FromMulticodec(decodedCodec), decodedKey);
 
 Console.WriteLine($"  KeyType:            {reference.KeyType}");
 Console.WriteLine($"  MultibasePublicKey: {reference.MultibasePublicKey}");
 // Both sides must agree on the encoded form, or identifiers would diverge.
-Check(reference.MultibasePublicKey == ed25519.MultibasePublicKey,
-    "KeyPair and PublicKeyReference encode the same multibase string");
+Check(reference.KeyType == KeyType.Ed25519 && reference.MultibasePublicKey == ed25519.MultibasePublicKey,
+    "the decoded multikey gives a PublicKeyReference with the same type and multibase string");
+
+// Multikey.TryDecode checks the base, the codec, the length and the SEC1 prefix,
+// never whether the point is on the curve. 0x02 || x with x = 1 has the length and prefix of a
+// compressed P-256 key, but no P-256 point has x = 1 (1 - 3 + b is not a square
+// mod p), so TryDecode accepts it and FromPublicKey refuses it.
+byte[] notAPoint = [0x02, .. new byte[31], 0x01];
+var notAPointMultikey = Multikey.Encode(KeyType.P256.GetMulticodec(), notAPoint);
+Check(Multikey.TryDecode(notAPointMultikey, out var p256Codec, out var p256Key)
+      && KeyTypeExtensions.FromMulticodec(p256Codec) == KeyType.P256,
+    "Multikey.TryDecode accepts a P-256 multikey whose key is not a point");
+try
+{
+    keyGenerator.FromPublicKey(KeyTypeExtensions.FromMulticodec(p256Codec), p256Key);
+    Check(false, "FromPublicKey refuses the P-256 key that is not a point");
+}
+catch (ArgumentException ex) when (ex.ParamName == "publicKey")
+{
+    Console.WriteLine($"  P-256 key with x = 1:  refused by FromPublicKey ({ex.GetType().Name}, {ex.ParamName})");
+    Check(true, "FromPublicKey refuses the P-256 key that is not a point");
+}
 Console.WriteLine();
 
 // -------------------------------------------------------
