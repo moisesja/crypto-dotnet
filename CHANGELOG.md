@@ -311,7 +311,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and commit nothing. An import refused because the generator disposed the store has already
   consumed its material. One refused because the clock disposed it has not, because the clock is
   now read before acceptance (#114). (#39)
-- `JwkConverter.ExtractPublicKey` no longer repeats the JWK's `kty` or `crv` in its exception
+- `JwkConverter.ExtractPublicKey` no longer repeats an unsupported `kty` or `crv` in its exception
   messages. An unsupported key type or curve was reported with the JWK's own text, so the message
   was as long as the sender's string and carried its CR, LF, NUL and ESC into any log or console
   that printed it. A JWK usually comes from another party: a JWE `epk`, a DID document, a JWKS. The
@@ -320,7 +320,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still `ArgumentException` naming `jwk`. `kty` and `crv` are read once each, so a later message
   that names the curve, such as a coordinate-width refusal, names the supported curve the JWK
   matched even if another thread rewrites the JWK during the call. `Hkdf.Extract`, `Expand` and
-  `DeriveKey` no longer repeat an unsupported `HashAlgorithmName` either. NFR-3 now states the
+  `DeriveKey` no longer repeat an unsupported `HashAlgorithmName` either; their message names the
+  accepted names, `SHA256`, `SHA384` and `SHA512`. NFR-3 now states the
   rule: a message never repeats caller-supplied text the method has not matched or validated.
   (#139)
 
