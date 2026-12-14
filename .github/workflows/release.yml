@@ -272,15 +272,16 @@ jobs:
           path: artifacts
 
       # NuGet Trusted Publishing (OIDC): exchange the GitHub OIDC token for a short-lived
-      # (1-hour) NuGet API key — no long-lived secret stored in the repo. Requires a Trusted
-      # Publishing policy scoped to NetCrypto on nuget.org for owner=moisesja,
-      # repo=crypto-dotnet, workflow=release.yml, environment=nuget-release.
+      # (1-hour) NuGet API key — no long-lived secret stored in the repo. Requires an
+      # OpaqAI-owned Trusted Publishing policy on nuget.org scoped to NetCrypto, for repository
+      # owner=OpaqAI, repo=crypto-dotnet, workflow=release.yml, environment=nuget-release.
       # Run this immediately before the push so the temporary key does not expire.
       - name: NuGet login (OIDC → short-lived API key)
         id: nuget-login
         uses: NuGet/login@v1
         with:
-          user: moisesja   # nuget.org account/profile name (public package owner), not an email
+          # nuget.org profile name (not an email) of the OpaqAI member who created the policy
+          user: moisesja
 
       - name: Push to NuGet (gated on all prior jobs)
         run: |

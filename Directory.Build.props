@@ -17,8 +17,8 @@
   <PropertyGroup>
     <Authors>Moises E Jaramillo</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/moisesja/crypto-dotnet</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/moisesja/crypto-dotnet</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/OpaqAI/crypto-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OpaqAI/crypto-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>

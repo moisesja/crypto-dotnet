@@ -278,7 +278,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
        measured `Verify` at 3.4, 15.1 and 44.0 ms and `DeriveProof` at 4.0, 20.2 and 63.1 ms
        for 3, 30 and 100 messages, respectively, over 200 iterations after warm-up. Adding
        the measured verification time would increase raw derivation time by about 70–85%.
-       [PR #134 review and timings](https://github.com/moisesja/crypto-dotnet/pull/134#pullrequestreview-6313374022)
+       [PR #134 review and timings](https://github.com/OpaqAI/crypto-dotnet/pull/134#pullrequestreview-6313374022)
      - Option (c), adding an opt-in verification parameter or options type, would expand the
        public API. It would still require the holder to resolve a trusted issuer key and call
        verification separately on receipt. The existing `Verify` API already supports either
@@ -418,7 +418,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       public commitment and live for a single process. The built-in provider requires both handles
       to present a credential, so a process restart makes previously issued credentials unusable
       with it. The built-in implementation wipes its pinned and temporary secret buffers. The Rust
-      backend manages copies in its operations. [Durable holder state](https://github.com/moisesja/crypto-dotnet/issues/141)
+      backend manages copies in its operations. [Durable holder state](https://github.com/OpaqAI/crypto-dotnet/issues/141)
     - The profile caps issuer messages at 4096, including verification before native generator
       work. The built-in verifier also accepts a lower `MaxProofMessageCount`. It infers the
       issuer count from the disclosed indexes and framed proof length, with both the holder
@@ -980,7 +980,7 @@ surface as `Unavailable`. A provider argument fault naming the agreement peer (`
 surfaces as `ArgumentException(request)`. The reference store currently applies that same
 classification to any provider `CryptographicException` during agreement, since providers also
 use that exception for off-curve and low-order peer points. The ambiguity when the provider fails
-internally with a valid peer is tracked in [#110](https://github.com/moisesja/crypto-dotnet/issues/110).
+internally with a valid peer is tracked in [#110](https://github.com/OpaqAI/crypto-dotnet/issues/110).
 
 **Generator output in the reference store (issue #39, 2.0.0).** The request-based
 `GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)` never keep the instance
@@ -1828,7 +1828,7 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    to wipe the scalar it owns. The pinned NBitcoin.Secp256k1 4.0.0 leaves two complete
    copies of the private key in uncleared backend-owned managed hash buffers after every
    successful ordinary or recoverable signing operation. The external review also observed
-   this in 4.0.1 and 4.0.5. Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
+   this in 4.0.1 and 4.0.5. Backend buffer cleanup is tracked in [#107](https://github.com/OpaqAI/crypto-dotnet/issues/107).
    BLS generation, restoration and signing also wipe the caller-backed, stack-allocated
    storage of the Nethermind `SecretKey`.
    Both groups derive the public point directly from that secret key using blst. The EC scalar range check
@@ -1899,7 +1899,7 @@ clones, and strings (JWK `d`) are outside the library's control; the XML docs of
   created is kept alive. Each test fails with its fix
   reverted (issue #122).
 - [ ] Ordinary and recoverable secp256k1 signing wipe private key material from
-  backend-owned buffers on return and exception. Tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107).
+  backend-owned buffers on return and exception. Tracked in [#107](https://github.com/OpaqAI/crypto-dotnet/issues/107).
 - [ ] Public surface changes are additive only (PublicAPI.Unshipped.txt; semver minor).
 
 ### FR-19 — Public EC point decompression (1.3.0, issue #19)
@@ -2369,20 +2369,27 @@ The release workflow calls the FR-20 Rust audit before building native artifacts
 The package step runs `dotnet pack -warnaserror` so that NuGet audit warnings
 during the release restore fail the package step.
 
-The publish job runs in `nuget-release`. The environment admits `v*` tags and names `moisesja`,
-the GitHub release and NuGet account owner, as its reviewer. The owner can approve deployments
-they start, and administrator bypass is enabled. The GitHub tag ruleset names `moisesja` as the
-sole bypass actor for creating, updating and deleting `v*` tags. The reviewer verifies that the
-run's head SHA is the intended release commit on `main` and that `release-metadata` succeeded.
-`main` currently has no branch protection. The CI result is for the `build.yml` at the tagged
-commit. A compromised owner credential with access to the workflows, tags and deployment
-approval can still publish.
+The repository belongs to the `OpaqAI` GitHub organization, which sponsors the project. `NetCrypto`
+on nuget.org is owned by `moisesja` and the `OpaqAI` organization. The publish job runs in
+`nuget-release`. The environment admits `v*` tags and names `moisesja`, who runs releases, as its
+reviewer. The reviewer can approve deployments they start. Administrator bypass is enabled, so
+any repository admin (today, the OpaqAI organization admins) can skip that review for a run that
+reaches the environment. The GitHub tag ruleset names `moisesja` as the sole bypass actor for
+creating, updating and deleting `v*` tags. Admins can change the ruleset, the environment and the
+workflows. The reviewer verifies that the run's head SHA is the intended release commit on `main`
+and that `release-metadata` succeeded. `main` currently has no branch protection. The CI result is
+for the `build.yml` at the tagged commit. A compromised organization admin credential can still
+publish.
 
 NuGet's package-scoped Trusted Publishing policy enforces the environment requirement even when
-the tagged workflow lacks it. The policy must match `moisesja/crypto-dotnet`, `release.yml` and
-`nuget-release`, with the exact pattern `NetCrypto` for updates to the existing package. The
-workflow exchanges OIDC for a short-lived NuGet API key. Broader matching policies and legacy
-long-lived keys for `NetCrypto` must be removed for that policy to govern all publishing.
+the tagged workflow lacks it. The policy is owned by the `OpaqAI` nuget.org organization and must
+match `OpaqAI/crypto-dotnet`, `release.yml` and `nuget-release`, with the exact pattern
+`NetCrypto` for updates to the existing package. The workflow exchanges OIDC for a short-lived
+NuGet API key. `NetCrypto` has two owners, and a policy covers every package its owner holds, so
+any other policy owned by `moisesja` or `OpaqAI` that covers `NetCrypto`, the pre-transfer policy
+for `moisesja/crypto-dotnet`, and legacy long-lived keys for `NetCrypto` must be removed for that
+policy to govern all publishing. The policy goes inactive if its creator, the `user` named in
+`release.yml`, leaves the OpaqAI nuget.org organization.
 
 The publish job authenticates and pushes to NuGet before creating the GitHub release and
 attaching assets. A failed NuGet step leaves GitHub release creation pending. The NuGet push
@@ -2450,10 +2457,10 @@ The removal of the alias-only key-store layer. `IKeyStore`, `InMemoryKeyStore`,
 `KeyStoreSigner`, and the alias-only members of `CapableInMemoryKeyStore` are gone;
 `ICapableKeyStore` no longer extends `IKeyStore`, gains `GetInfoAsync(alias)`, and (issue #117)
 three request-based members an implementer must add; `StoredKeyInfo.InstanceId` is required and
-non-nullable. The CHANGELOG maps every removed member to its replacement. ([#118](https://github.com/moisesja/crypto-dotnet/issues/118), [#117](https://github.com/moisesja/crypto-dotnet/issues/117))
+non-nullable. The CHANGELOG maps every removed member to its replacement. ([#118](https://github.com/OpaqAI/crypto-dotnet/issues/118), [#117](https://github.com/OpaqAI/crypto-dotnet/issues/117))
 
 The BBS derivation change, which aligns proof derivation with the strictly ascending disclosure
-indices required by draft-10 and the existing verifier. ([#49](https://github.com/moisesja/crypto-dotnet/issues/49))
+indices required by draft-10 and the existing verifier. ([#49](https://github.com/OpaqAI/crypto-dotnet/issues/49))
 
 One consequence of honoring the documented cancellation token, which the maintainer chose to
 label a breaking change. Members that used to ignore their token now throw
@@ -2465,27 +2472,27 @@ are:
 A replay of a request-based mutation is still answered. The request-based mutations already
 honored their token, so code migrating from the removed alias-only `DeleteAsync` to
 `DeleteAsync(KeyDeleteRequest)` meets this in cleanup code: a delete in a `finally` block that
-passes an already-cancelled token deletes nothing, unless it replays a recorded delete. ([#48](https://github.com/moisesja/crypto-dotnet/issues/48))
+passes an already-cancelled token deletes nothing, unless it replays a recorded delete. ([#48](https://github.com/OpaqAI/crypto-dotnet/issues/48))
 
 The maintainer's label rule makes one #39 change breaking as well, because a custom key generator
 can observe it. The capable store's request-based `GenerateAsync` and `ImportAsync` now check the
 shape of the key pair an `IKeyGenerator` returns, copy it, and dispose the generator's instance before the call returns.
 They refuse the instance as `Unavailable` if the generator returns it again after that.
-([#39](https://github.com/moisesja/crypto-dotnet/issues/39))
+([#39](https://github.com/OpaqAI/crypto-dotnet/issues/39))
 
 The label rule makes #114 breaking too, because a caller whose valid `TimeProvider` can fail, such
 as one backed by a time service, observes it. The capable store's request-based mutations report
 a failure of the injected `TimeProvider` as `KeyStoreException(Unavailable)`, with the clock's
 exception inside, instead of letting it escape. They read the clock before they change anything,
 so a clock that throws without disposing anything leaves no effect: import material stays unread,
-and a delete leaves the key in place. ([#114](https://github.com/moisesja/crypto-dotnet/issues/114))
+and a delete leaves the key in place. ([#114](https://github.com/OpaqAI/crypto-dotnet/issues/114))
 
 The label rule makes #122 breaking as well, because a caller that interrupts a thread observes it.
 `Thread.Interrupt` no longer skips the wipe in `KeyPair.Dispose`, `TransferableKeyMaterial.Dispose`
 and `Discard`, the cleanup of `TransferableKeyMaterial.Consume`, or `InMemoryKeyStoreBackend.Dispose`
 (FR-18 item 6). An interrupted thread waiting in one of them keeps waiting, completes the call, and
 has the interrupt still pending afterwards, where it used to get `ThreadInterruptedException` with
-the material unwiped. ([#122](https://github.com/moisesja/crypto-dotnet/issues/122))
+the material unwiped. ([#122](https://github.com/OpaqAI/crypto-dotnet/issues/122))
 
 ---
 
