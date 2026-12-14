@@ -279,10 +279,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `true` was not a forgery, since it needed a signature valid for that point, but it gave one key a
   second byte string, so code that compares public-key bytes (a deny list, a cache key) could treat
   it as another key. A caller that receives hybrid keys converts them itself: check that the prefix
-  parity matches Y, then replace the prefix with `0x04`. `Verify` also checks and parses one private
-  copy of the key, so a prefix written to the caller's array during the call is no longer read
-  as the other point with the same X, as #138 did for `ToUncompressed` and
-  `JwkConverter.ToPublicJwk`. (#83)
+  parity matches Y, then replace the prefix with `0x04`. The same change closes a race; see
+  Security. (#83)
 - **Breaking change.** NIST-curve ECDSA verification accepts only strict DER (owner decision D3).
   `Verify` for P-256, P-384 and P-521 with `EcdsaSignatureFormat.Der`, and the four-argument
   `Verify`, whose format is DER, accept a signature only if it is the DER encoding of
@@ -369,6 +367,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted names, `SHA256`, `SHA384` and `SHA512`. NFR-3 now states the
   rule: a message never repeats caller-supplied text the method has not matched or validated.
   (#139)
+- secp256k1 `DefaultCryptoProvider.Verify` could return `true` for a public key the caller's array
+  never held. It parsed the caller's array with NBitcoin, which can read the prefix byte more than
+  once, so with the array holding `0x03 ‖ X` (the odd-Y point) while another thread wrote `0x06` or
+  `0x07` to byte 0, a signature by the even-Y point with the same X could verify. `Verify` now checks
+  and parses one private copy of the key through the gate `ToUncompressed` uses (#138), which
+  refuses hybrid prefixes. Only a caller whose array changes during the call was affected. (#83)
 
 ### Internal
 
@@ -530,8 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inverse of NetCrypto's output: it refuses any other base, a non-minimal multicodec varint, a codec
   that is not a public-key type, a wrong length and an EC key that is not compressed, so one key has
   one string. It does not check the point, so follow it with `IKeyGenerator.FromPublicKey`.
-  Do not read keys with `NetCid.Multibase.Decode`: it reads the same key from base32, base36 (in
-  any case, mixed case included) and base64url as well as base58btc. An uncompressed EC key held by
+  Do not read keys with `NetCid.Multibase.Decode`: it reads the same key from base32 and base36
+  (each in any case, mixed case included) and base64url as well as base58btc. An uncompressed EC key held by
   a `KeyPair`, `PublicKeyReference`, `StoredKeyInfo` or `KeyInstanceSigner` is encoded as given, and
   `Multikey.TryDecode` refuses it. Tests pin this NetCid 1.6.0 behavior for every `KeyType`. No API
   or behavior changed. (#83)

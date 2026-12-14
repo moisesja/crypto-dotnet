@@ -1590,7 +1590,8 @@ public sealed class CapableInMemoryKeyStore : ICapableKeyStore, IDisposable
             throw new KeyStoreException(
                 KeyStoreError.Unavailable,
                 "The cryptographic provider returned a signature that does not verify under the public " +
-                $"key this store advertises for alias '{entry.Info.Alias}'.");
+                $"key this store advertises for alias '{entry.Info.Alias}'. The provider may have signed " +
+                "with a different key or returned a non-canonical DER encoding.");
     }
 
     /// <summary>

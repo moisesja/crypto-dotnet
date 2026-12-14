@@ -44,8 +44,8 @@ To read a `MultibasePublicKey` back, use `NetCid.Multikey.TryDecode(value, out v
 It is the strict inverse, so one key has one string: it refuses any other base, a non-minimal varint,
 a non-key multicodec, a wrong length and an EC key that is not compressed. It does not check the
 point, so pass `KeyTypeExtensions.FromMulticodec(codec)` and `key` to `IKeyGenerator.FromPublicKey`.
-Do not read keys with `NetCid.Multibase.Decode`: it also reads base32, base36 (in any case) and
-base64url, so several strings decode to the same key.
+Do not read keys with `NetCid.Multibase.Decode`: it also reads base32 and base36 (each in any case,
+mixed case included) and base64url, so several strings decode to the same key.
 
 With dependency injection (`Microsoft.Extensions.DependencyInjection`):
 
@@ -294,12 +294,12 @@ accepted spelling. Since 2.0.0 ([#83](https://github.com/moisesja/crypto-dotnet/
 accepts only one spelling of:
 
 - an EC JWK's `x` and `y`: exactly the curve's coordinate width, in unpadded base64url;
-- a secp256k1 public key in `Verify`, `ToUncompressed` and `IsValidEcPoint`: SEC1 compressed or
-  uncompressed, never hybrid (`0x06`/`0x07`);
 - a NIST-curve DER signature in `Verify`: the DER encoding of its `(r, s)`;
-- a `MultibasePublicKey`: one base58btc string per key, read back by `NetCid.Multikey.TryDecode`.
+- a multibase key read with `NetCid.Multikey.TryDecode`: the one base58btc string
+  `MultibasePublicKey` writes for a key in the compressed form the key model stores.
 
-These still have more than one accepted spelling: `(R, S)` and `(R, n − S)` on every ECDSA key type;
+It also no longer accepts the hybrid spelling (`0x06`/`0x07`) of a secp256k1 public key in `Verify`,
+`ToUncompressed` and `IsValidEcPoint`. These still have more than one accepted spelling: `(R, S)` and `(R, n − S)` on every ECDSA key type;
 a SEC1 key compressed and uncompressed; Ed25519 and X25519 keys, which are checked for length only
 (RFC 7748 masks bit 255 of an X25519 key); and anything read with `NetCid.Multibase.Decode`. So bind
 replay protection to the signed message, never to signature or key bytes, and compare keys only after

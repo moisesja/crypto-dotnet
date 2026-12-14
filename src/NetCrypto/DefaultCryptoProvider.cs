@@ -253,8 +253,10 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     /// <summary>
     /// Whether <paramref name="signature"/> is the DER encoding of
     /// <c>SEQUENCE { INTEGER r, INTEGER s }</c> with <c>r &gt; 0</c> and <c>s &gt; 0</c>, byte for
-    /// byte: the encoding X.690 §10 allows for that pair and no other. A value of <c>r</c> or
-    /// <c>s</c> at or above the group order passes here; the platform verifier refuses it.
+    /// byte: the encoding X.690 §10 allows for that pair and no other, as long as each value takes
+    /// at most 127 content bytes and the <c>SEQUENCE</c> at most 255. A longer canonical encoding,
+    /// whose value is far above every curve order here, is refused too. A value at or above the
+    /// group order that fits passes here; the platform verifier refuses it.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -278,9 +280,10 @@ public sealed class DefaultCryptoProvider : ICryptoProvider
     /// header bytes and refuses any input whose length is not the header plus the content length
     /// they declare, at most 255, before it reads further. So an over-long input is refused
     /// without being read, and the platform never receives more than 258 bytes. A separate cap at
-    /// the longest signature a curve can produce (72, 104 and 141 bytes) would change no result —
-    /// a longer canonical encoding holds a value at or above the order, which the platform refuses
-    /// — and would hide the trailing-byte rule behind it for a signature of that longest length.
+    /// the DER upper bounds <c>KeyInstanceSigner</c> applies (72, 104 and 141 bytes) would change
+    /// no result — a longer canonical encoding holds a value at or above the order, which the
+    /// platform refuses — and would hide the trailing-byte rule behind it for a signature of that
+    /// length.
     /// </para>
     /// </remarks>
     /// <param name="signature">The caller's signature bytes.</param>

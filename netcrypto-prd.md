@@ -2225,17 +2225,20 @@ before it reads `rawKey`, so this holds for a `null` key too (issue #78, FR-1).
 
 **One accepted encoding, and what is still not unique (issue #83).** Code that compares keys or
 signatures as bytes or text (deny lists, key pinning, replay caches, deduplication, RFC 7638 JWK
-thumbprints) needs to know which inputs NetCrypto accepts in one spelling only. Since 2.0.0:
+thumbprints) needs to know which spellings NetCrypto accepts. Since 2.0.0 it accepts one spelling
+of each of these:
 
 - An EC JWK's `x` and `y` must be the curve's full coordinate width (FR-8), in unpadded base64url
   whose unused bits are zero, so two EC JWKs that `ExtractPublicKey` accepts for the same point
   carry the same `x` and `y` strings. `ToPublicJwk` writes that form.
-- A secp256k1 public key is decoded by `Verify`, `ToUncompressed` and `IsValidEcPoint` only as SEC1
-  compressed or uncompressed, never hybrid (FR-3, FR-19).
 - A NIST-curve DER signature is accepted by `Verify` only as the DER encoding of its `(r, s)`
   (FR-3).
-- `MultibasePublicKey` writes one string per key, and `NetCid.Multikey.TryDecode` reads only that
-  string (FR-1).
+- `NetCid.Multikey.TryDecode` reads one string per key: the one `MultibasePublicKey` writes for a
+  key in the compressed form the key model stores (FR-1).
+
+It also no longer accepts the hybrid spelling (`0x06`/`0x07`) of a secp256k1 public key in
+`Verify`, `ToUncompressed` and `IsValidEcPoint` (FR-3, FR-19), which leaves the compressed and
+uncompressed spellings listed below.
 
 Still more than one accepted spelling, by specification or by design:
 
@@ -2244,7 +2247,8 @@ Still more than one accepted spelling, by specification or by design:
   `Verify`, `ToUncompressed` and `IsValidEcPoint`, and the NIST curves also by `DeriveSharedSecret`.
 - Ed25519 and X25519 public keys are checked for length only (above), and RFC 7748 masks bit 255 of
   an X25519 public key, so two 32-byte strings give the same shared secret.
-- `NetCid.Multibase.Decode` reads one key from six bases, and base32 and base36 in any case.
+- `NetCid.Multibase.Decode` reads one key from four bases under six prefixes (`z`, `b`, `B`, `k`,
+  `K`, `u`), with base32 and base36 bodies in any case, mixed case included.
 
 So replay protection binds to the signed message (a nonce, `jti` or digest), never to signature
 or key bytes, and keys are compared only after decoding to one canonical form: for an EC key,
