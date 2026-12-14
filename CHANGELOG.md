@@ -348,7 +348,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ArgumentException`s for unsupported input now name the parameter that carries it, as NFR-3
   requires. Before, `ParamName` was `null`. The exception type and message text are unchanged,
-  except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`.
+  except that the runtime now appends the parameter to `Message`, as in `(Parameter 'keyType')`,
+  and that `JwkConverter.ExtractPublicKey`'s three messages for an unsupported `kty` or `crv` now
+  name the supported values instead (#139, see Security).
   (#113)
   - `DefaultCryptoProvider.Sign` and `Verify`, all four overloads, name `keyType` for X25519 or a
     key type outside the enum. So does `KeyPairSigner.SignAsync` over `DefaultCryptoProvider`, for
