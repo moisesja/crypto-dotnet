@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider returns through a private `DefaultCryptoProvider`, so a non-canonical one is now refused:
   `KeyInstanceSigner.SignAsync` throws `CryptographicException`, and `CapableInMemoryKeyStore.SignAsync`
   (and a signer it creates) throws `KeyStoreException` with `KeyStoreError.Unavailable`. (#83)
+- The repository moved from `github.com/moisesja/crypto-dotnet` to
+  [`github.com/OpaqAI/crypto-dotnet`](https://github.com/OpaqAI/crypto-dotnet), sponsored by
+  OpaqAI. The package's `RepositoryUrl` and `PackageProjectUrl` now point to the new location, so
+  its SourceLink and nuget.org project links do too, starting with this release; earlier versions
+  keep their old links. Changelog links were updated. Old repository, pull request, compare and
+  release URLs redirect, but old issue links may return 404 for signed-out visitors. Releases
+  publish through an OpaqAI-owned nuget.org Trusted Publishing policy for `OpaqAI/crypto-dotnet`.
+  Vulnerabilities are now reported through GitHub private vulnerability reporting (see
+  `SECURITY.md`). Nothing else changes: the package ID, namespaces, public API and Apache-2.0
+  license are unchanged, and copyright stays with the project's authors.
 
 ### Security
 
@@ -344,7 +354,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cleanup. With the pinned NBitcoin.Secp256k1 4.0.0, every successful ordinary or recoverable
   signing operation leaves two complete copies of the private key in uncleared backend-owned
   managed hash buffers. The external review also observed this in 4.0.1 and 4.0.5.
-  Backend buffer cleanup is tracked in [#107](https://github.com/moisesja/crypto-dotnet/issues/107). (#38, #101)
+  Backend buffer cleanup is tracked in [#107](https://github.com/OpaqAI/crypto-dotnet/issues/107). (#38, #101)
 - `CapableInMemoryKeyStore.GenerateAsync(KeyGenerateRequest)` and `ImportAsync(KeyImportRequest)`
   no longer leave a key pair unwiped when they do not store it. They left the generated or
   derived pair unwiped when an injected `TimeProvider` threw before the commit. When the
@@ -1330,18 +1340,18 @@ library stack behind stable interfaces, so no domain library binds directly to a
 - **Native BBS distribution** for five RIDs (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`,
   `win-x64`), packed into the single NuGet package; the repository stays source-only.
 
-[Unreleased]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.1...HEAD
-[1.9.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.9.0...v1.9.1
-[1.9.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.8.0...v1.9.0
-[1.8.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.1...v1.8.0
-[1.7.1]: https://github.com/moisesja/crypto-dotnet/compare/v1.7.0...v1.7.1
-[1.7.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.6.0...v1.7.0
-[1.6.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.5.0...v1.6.0
-[1.5.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.4.0...v1.5.0
-[1.4.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/moisesja/crypto-dotnet/compare/v1.0.0-preview.2...v1.0.0
-[1.0.0-preview.2]: https://github.com/moisesja/crypto-dotnet/compare/v1.0.0-preview.1...v1.0.0-preview.2
-[1.0.0-preview.1]: https://github.com/moisesja/crypto-dotnet/releases/tag/v1.0.0-preview.1
+[Unreleased]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.9.0...v1.9.1
+[1.9.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.8.0...v1.9.0
+[1.8.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.7.1...v1.8.0
+[1.7.1]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.7.0...v1.7.1
+[1.7.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.6.0...v1.7.0
+[1.6.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.0.0-preview.2...v1.0.0
+[1.0.0-preview.2]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.0.0-preview.1...v1.0.0-preview.2
+[1.0.0-preview.1]: https://github.com/OpaqAI/crypto-dotnet/releases/tag/v1.0.0-preview.1

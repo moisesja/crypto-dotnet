@@ -284,14 +284,14 @@ a Bitcoin/BIP-62 convention. Two consequences worth designing around:
 
 secp256k1 signing remains deterministic and low-S; only verification is permissive, normalizing a
 valid high-S signature to its equivalent low-S form before the Bitcoin-oriented backend check so
-RFC 8812 ES256K peers interoperate ([#23](https://github.com/moisesja/crypto-dotnet/issues/23)).
+RFC 8812 ES256K peers interoperate ([#23](https://github.com/OpaqAI/crypto-dotnet/issues/23)).
 This aligned secp256k1 with the NIST curves' long-standing behavior rather than introducing a new
 one. `Secp256k1Recoverable` is likewise high-S tolerant and documents that recovery hands the
 canonicality decision to the caller.
 
 **Compare decoded values, not spellings.** Deny lists, key pinning, replay caches, deduplication and
 RFC 7638 JWK thumbprints all compare bytes or text, so they need to know which inputs have one
-accepted spelling. Since 2.0.0 ([#83](https://github.com/moisesja/crypto-dotnet/issues/83)), NetCrypto
+accepted spelling. Since 2.0.0 ([#83](https://github.com/OpaqAI/crypto-dotnet/issues/83)), NetCrypto
 accepts only one spelling of:
 
 - an EC JWK's `x` and `y`: exactly the curve's coordinate width, in unpadded base64url;
@@ -383,7 +383,7 @@ repository that needs Node.
 
 ### BBS verification
 
-**Versions through 1.7.1 accept forged proofs — upgrade to 1.8.0** ([#51](https://github.com/moisesja/crypto-dotnet/issues/51)).
+**Versions through 1.7.1 accept forged proofs — upgrade to 1.8.0** ([#51](https://github.com/OpaqAI/crypto-dotnet/issues/51)).
 They built the native library against zkryptium 0.6.1, which did not reject the identity point of
 G1 where the draft requires it. A proof whose `Abar` and `Bbar` are the identity passes the
 pairing check for every public key, and the rest of it can be solved from the public key alone,
@@ -421,14 +421,14 @@ of 32-byte scalars (draft-10 §4.2.4.5), one for each undisclosed message (§3.7
 Through 1.7.1 (zkryptium 0.6.1), 1 to 31 appended bytes were ignored and the proof still verified,
 so a verifier on those versions that compares, de-duplicates or caches proofs by their bytes — for
 example to detect replay — would see one proof under many encodings
-([#41](https://github.com/moisesja/crypto-dotnet/issues/41)).
+([#41](https://github.com/OpaqAI/crypto-dotnet/issues/41)).
 
 **Proofs from the network: bound the work they can cost.** Verifying a proof costs work for every
 message it covers — about 0.42 ms of CPU per message on an Apple M3 Max core, whether the proof is
 valid or not. That count is the revealed messages plus the hidden ones the proof's length implies,
 and the sender chooses both. Through 1.8.0 a 960 KB proof cost 12.6 s before `VerifyProof`
 returned `false`, and needed no key, signature or credential to send
-([#56](https://github.com/moisesja/crypto-dotnet/issues/56)).
+([#56](https://github.com/OpaqAI/crypto-dotnet/issues/56)).
 `DefaultBbsCryptoProvider.MaxProofMessageCount` caps it. A proof that covers more messages returns
 `false` at once, without the native work. The default is **4096**, the cap `CapableInMemoryKeyStore`
 puts on BBS signing, so every proof derived from a signature that store can make still verifies.
@@ -453,7 +453,7 @@ services.AddNetCrypto();
 - `Sign`, `Verify` and `DeriveProof` are not capped. They cost the same per message, but there the
   count is that of a list you built, so bound it yourself where the list comes from untrusted
   input — for example a holder verifying a credential it received. Whether the raw provider gets a
-  general message limit is [#50](https://github.com/moisesja/crypto-dotnet/issues/50).
+  general message limit is [#50](https://github.com/OpaqAI/crypto-dotnet/issues/50).
 
 ## Blind BBS holder binding
 
@@ -473,7 +473,7 @@ holder-binding provider explicitly.
 The built-in holder secret and each issuance's blinding factor live only in the current process.
 Keep both handles live for verification and presentation, and dispose them when finished.
 After the process exits, a credential issued with those handles cannot be presented through
-the built-in provider. [Durable holder state](https://github.com/moisesja/crypto-dotnet/issues/141)
+the built-in provider. [Durable holder state](https://github.com/OpaqAI/crypto-dotnet/issues/141)
 
 The issuer receives the public commitment and can blind-sign it using
 `ICapableKeyStore.SignBbsBlindAsync` and the `bbs-blind-bls12381-sha256-draft05` algorithm.
@@ -582,19 +582,23 @@ the admission check, it blocks native builds unless the exact tagged commit is o
 and has a successful `build.yml` push run on `main`. The metadata check also runs before the
 native build. These checks catch tagging mistakes only on commits that carry them.
 
-`moisesja` owns the publishing process and the NuGet account for `NetCrypto`. The GitHub `v*`
-tag ruleset names `moisesja` as the sole account allowed to create, update or delete those tags.
-The `nuget-release` environment admits `v*` tags and names `moisesja` as its reviewer. The owner
-can approve deployments they start, and administrator bypass is enabled. `main` currently has
-no branch protection, and the CI result comes from the `build.yml` at the release commit. A
-compromised owner credential that can change workflows, create tags and approve deployments
-can still publish.
+The repository belongs to the `OpaqAI` GitHub organization. `NetCrypto` on nuget.org is owned by
+`moisesja` and the `OpaqAI` organization, and `moisesja` runs the publishing process. The GitHub
+`v*` tag ruleset names `moisesja` as the sole account allowed to create, update or delete those
+tags. The `nuget-release` environment admits `v*` tags and names `moisesja` as its reviewer, who
+can approve deployments they start. Administrator bypass is enabled, so any repository admin
+(today, the OpaqAI organization admins) can skip that review for a run that reaches the
+environment. Admins can also change the ruleset, the environment and the workflows. `main`
+currently has no branch protection, and the CI result comes from the `build.yml` at the release
+commit. A compromised organization admin credential can therefore still publish.
 
 The NuGet Trusted Publishing policy is what enforces the environment requirement across tagged
-commits. Before releasing, confirm the policy matches owner `moisesja`, repository `crypto-dotnet`,
-workflow `release.yml` and environment `nuget-release`, with the exact package pattern `NetCrypto`
-for updates to the existing package. Confirm there is no broader matching policy and revoke any
-long-lived API keys for the package that predate Trusted Publishing.
+commits. Before releasing, confirm the OpaqAI-owned policy matches repository owner `OpaqAI`,
+repository `crypto-dotnet`, workflow `release.yml` and environment `nuget-release`, with the exact
+package pattern `NetCrypto` for updates to the existing package, and that it is active. Confirm
+that no other policy owned by `moisesja` or `OpaqAI` covers `NetCrypto`, that the pre-transfer
+policy for `moisesja/crypto-dotnet` is deleted, and that no long-lived API key for the package
+remains.
 [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
 
 Before approving the deployment, verify that the run's head SHA is the intended release commit
@@ -683,4 +687,5 @@ dotnet test NetCrypto.sln --filter "Category!=NativeFFI"
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+NetCrypto is open source under the [Apache License 2.0](LICENSE) and is sponsored by
+[OpaqAI](https://github.com/OpaqAI).
