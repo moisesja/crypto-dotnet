@@ -30,9 +30,10 @@ public interface ICryptoProvider
     byte[] Sign(KeyType keyType, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data);
 
     /// <summary>
-    /// Verify a DER-encoded ECDSA signature (or the algorithm-native format for non-ECDSA
-    /// key types). Use the <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte}, EcdsaSignatureFormat)"/>
-    /// overload to verify IEEE P1363 signatures.
+    /// Verify a signature: DER for NIST-curve ECDSA (P-256, P-384, P-521), and the
+    /// algorithm-native format for the other key types, which for secp256k1 is 64-byte compact
+    /// <c>R‖S</c>. Use the <see cref="Verify(KeyType, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte}, EcdsaSignatureFormat)"/>
+    /// overload to verify NIST-curve IEEE P1363 signatures.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -87,7 +88,7 @@ public interface ICryptoProvider
     bool Verify(KeyType keyType, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 
     /// <summary>
-    /// Sign data with an explicit NIST-curve ECDSA signature format. Non-ECDSA key types
+    /// Sign data with an explicit NIST-curve ECDSA signature format. The other key types
     /// (Ed25519, secp256k1, BLS12-381) ignore <paramref name="format"/> and return their
     /// algorithm-native wire format — secp256k1 already returns 64-byte compact (R‖S),
     /// which matches <see cref="EcdsaSignatureFormat.IeeeP1363"/>.
@@ -104,7 +105,8 @@ public interface ICryptoProvider
     /// <summary>
     /// Verify a NIST-curve ECDSA signature in the specified format. A DER signature passed
     /// with <see cref="EcdsaSignatureFormat.IeeeP1363"/> (or vice versa) returns
-    /// <c>false</c> — not an exception. Non-ECDSA key types ignore <paramref name="format"/>.
+    /// <c>false</c> — not an exception. The other key types (Ed25519, secp256k1, BLS12-381) ignore
+    /// <paramref name="format"/>.
     /// </summary>
     /// <remarks>
     /// For secp256k1, <paramref name="format"/> is ignored and the signature is always fixed-width

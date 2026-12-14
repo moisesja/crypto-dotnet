@@ -2242,7 +2242,9 @@ uncompressed spellings listed below.
 
 Still more than one accepted spelling, by specification or by design:
 
-- Every ECDSA key type accepts `(R, S)` and `(R, n − S)`, in both signature formats (FR-3).
+- Every ECDSA key type (P-256, P-384, P-521 and secp256k1) accepts `(R, S)` and `(R, n − S)`
+  (FR-3): P-256, P-384 and P-521 in both signature formats (DER and IEEE P1363), and secp256k1 in
+  its only format, 64-byte compact `R‖S`, under either `EcdsaSignatureFormat`.
 - A P-256, P-384, P-521 or secp256k1 public key is accepted both compressed and uncompressed by
   `Verify`, `ToUncompressed` and `IsValidEcPoint`, and the NIST curves also by `DeriveSharedSecret`.
 - Ed25519 and X25519 public keys are checked for length only (above), and RFC 7748 masks bit 255 of
