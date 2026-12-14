@@ -179,6 +179,10 @@ public static class JwkConverter
                 _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}", nameof(jwk))
             };
             var coordLen = CoordinateLength(keyType);
+            // x and y are each read from the JWK once. Every check below and the returned key use
+            // these decoded copies, so a caller that rewrites the JWK during the call cannot make the
+            // bytes checked differ from the bytes returned (pinned by
+            // JwkConverterTests.ExtractPublicKey_ReadsEachCoordinateOnce).
             var x = DecodeBase64UrlCoordinate(jwk.X, "x");
             RequireEcCoordinateWidth(x, "x", coordLen, jwk.Crv);
             var y = DecodeBase64UrlCoordinate(jwk.Y, "y");

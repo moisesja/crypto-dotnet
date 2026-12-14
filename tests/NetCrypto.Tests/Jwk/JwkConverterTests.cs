@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Microsoft.IdentityModel.Tokens;
 using NetCrypto;
+using NetCrypto.Tests.NonFunctional;
 
 namespace NetCrypto.Tests.Jwk;
 
@@ -353,8 +355,8 @@ public class JwkConverterTests
                 "0051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00"),
             _ => throw new ArgumentOutOfRangeException(nameof(keyType)),
         };
-        var p = BigInteger.Parse(pHex, NumberStyles.HexNumber);
-        var b = BigInteger.Parse(bHex, NumberStyles.HexNumber);
+        var p = BigInteger.Parse(pHex, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        var b = BigInteger.Parse(bHex, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
         var width = EcCoordinateWidth(keyType);
         p.GetByteCount(isUnsigned: true).Should().Be(width);
 
@@ -434,6 +436,54 @@ public class JwkConverterTests
 
         FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(tampered))
             .Should().ThrowExactly<CryptographicException>().WithMessage("*not on the stated curve*");
+    }
+
+    [Fact]
+    public void ExtractPublicKey_ReadsEachCoordinateOnce()
+    {
+        // JsonWebKey is mutable and its properties are not virtual, so ExtractPublicKey reads x and y
+        // once each and checks and returns those decoded bytes. A second read, even one that means
+        // the same thing single-threaded (a width check on the base64url string's length, say), lets
+        // a caller that rewrites the JWK during the call make the bytes checked differ from the bytes
+        // returned. This reads the compiled code. It is a tripwire for one kind of change, an extra
+        // read of a coordinate anywhere in JwkConverter, not a proof that the converter is thread-safe.
+        const BindingFlags AllDeclared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+            BindingFlags.Static | BindingFlags.DeclaredOnly;
+        var xProperty = typeof(JsonWebKey).GetProperty(nameof(JsonWebKey.X))!;
+        var yProperty = typeof(JsonWebKey).GetProperty(nameof(JsonWebKey.Y))!;
+        MethodBase[] accessors = [xProperty.GetMethod!, xProperty.SetMethod!, yProperty.GetMethod!, yProperty.SetMethod!];
+        var extract = typeof(JwkConverter).GetMethod(nameof(JwkConverter.ExtractPublicKey), [typeof(JsonWebKey)])!;
+
+        // Every method and constructor on JwkConverter and on any nested type, so a lambda or local
+        // function the compiler moves into a nested type is read too.
+        static IEnumerable<Type> WithNested(Type type) =>
+            type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic).SelectMany(WithNested).Prepend(type);
+        var uses = WithNested(typeof(JwkConverter))
+            .SelectMany(type => type.GetMethods(AllDeclared).Cast<MethodBase>().Concat(type.GetConstructors(AllDeclared)))
+            .SelectMany(method => RandomSourceWiringTests.Instructions(method)
+                .Select(instruction => instruction.Member)
+                .OfType<MethodBase>()
+                .Where(member => accessors.Any(accessor => Same(accessor, member)))
+                .Select(member => (Method: method, Accessor: member.Name)))
+            .ToList();
+
+        // Canary for the reader, and proof that sets are not counted as reads: ToPublicJwk's helpers
+        // only set X and Y.
+        uses.Where(use => use.Accessor.StartsWith("set_", StringComparison.Ordinal))
+            .Select(use => $"{use.Method.Name}.{use.Accessor}")
+            .Should().BeEquivalentTo("CreateOkpJwk.set_X", "CreateEcJwk.set_X", "CreateEcJwk.set_Y");
+
+        var reads = uses.Where(use => use.Accessor.StartsWith("get_", StringComparison.Ordinal)).ToList();
+        reads.Where(use => !Same(use.Method, extract))
+            .Select(use => $"{use.Method.DeclaringType!.Name}.{use.Method.Name}.{use.Accessor}")
+            .Should().BeEmpty("only ExtractPublicKey reads a coordinate; another read lets a concurrent writer " +
+                "make the bytes checked differ from the bytes returned");
+        reads.Where(use => Same(use.Method, extract)).Select(use => use.Accessor)
+            .Should().Equal(new[] { "get_X", "get_X", "get_Y" },
+                "in IL order, ExtractPublicKey reads x once in the OKP branch, then x and y once each in the EC " +
+                "branch; a second read lets a concurrent writer make the bytes checked differ from the bytes returned");
+
+        static bool Same(MemberInfo a, MemberInfo b) => a.Module == b.Module && a.MetadataToken == b.MetadataToken;
     }
 
     private static int EcCoordinateWidth(KeyType keyType) => keyType switch
