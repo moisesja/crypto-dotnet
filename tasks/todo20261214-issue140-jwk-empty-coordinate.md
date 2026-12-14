@@ -90,8 +90,10 @@ Recorded from source at `9b6dc2f`. Every row was then run on base and head by th
 - [x] Gate: `adversarial-pass` (fresh blocking agents: round 1 plus a completion run for the two
       attacks round 1 did not reach).
 - [x] Gate: `input-validation-sweep` (fresh blocking agent).
-- [ ] Commit, push, open the PR against `fix/keytype-exhaustive-dispatch-issue-78` (no closing
-      keywords), confirm `closingIssuesReferences` is empty.
+- [x] Commit, push, open the PR against `fix/keytype-exhaustive-dispatch-issue-78` (no closing
+      keywords), confirm `closingIssuesReferences` is empty: PR #144, opened at head `e9ea00c`, base
+      `fix/keytype-exhaustive-dispatch-issue-78` @ `9b6dc2f`; `gh pr view 144 --json closingIssuesReferences`
+      → `[]`.
 
 ## Revert proofs
 
