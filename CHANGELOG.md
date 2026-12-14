@@ -403,6 +403,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   consumed import material behind. This applies to calls still waiting for the lock. A call that
   already holds the lock when `Dispose` runs still completes. (#48)
 
+- `KeyTypeExtensions.IsValidEcPoint(Secp256k1, …)` returns `false` for a SEC1 hybrid encoding
+  (`0x06`/`0x07` ‖ X ‖ Y). Before, it returned `true` when the prefix parity matched Y, while
+  `ToUncompressed`, `FromPublicKey`, `JwkConverter.ToPublicJwk` and the P-256, P-384 and P-521
+  arms of the same predicate refused it. The secp256k1 arm now applies `ToUncompressed`'s
+  grammar — 33 bytes with `0x02`/`0x03`, or 65 bytes with `0x04` — before parsing.
+  `DefaultCryptoProvider.Verify` still accepts a hybrid secp256k1 key (#83). (#138)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

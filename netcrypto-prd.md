@@ -1841,6 +1841,14 @@ had no public entry point, forcing the consumer into a direct `NBitcoin.Secp256k
   Other encodings, including compressed input and the one-byte SEC1 infinity encoding, pass
   through as the caller's original array. Strict import and decompression reject the infinity
   encoding (issue #129).
+- [ ] For the four EC key types, `ToUncompressed` and `IsValidEcPoint` accept one SEC1 grammar:
+  compressed (`0x02`/`0x03`, 33/49/67 bytes) or uncompressed (`0x04`, 65/97/133 bytes). They
+  refuse a hybrid encoding (`0x06`/`0x07`) even when it is a point on the curve with matching
+  parity: `ToUncompressed` throws `ArgumentException(publicKey)` and `IsValidEcPoint` returns
+  `false`. For secp256k1 both apply one shared internal gate before parsing, because NBitcoin's
+  parser also accepts hybrid encodings (issue #138). `NormalizeToCompressed` does not recognize a
+  hybrid input and passes it through unchanged, like any other encoding it does not convert.
+  Tests cover both prefixes with matching parity on all four types.
 - [ ] No NBitcoin type in the public signature (NFR-1); declared in `PublicAPI.Unshipped.txt`
   (additive; semver minor → 1.3.0).
 - [ ] The `Keys` sample demonstrates the API (FR-17 coverage check), including the
@@ -2081,7 +2089,8 @@ uncompressed point fails with `ArgumentException(publicKey)` (FR-19, issue #129)
 `ArgumentNullException(rawKey)` for these key types and tests the encoding length of non-null
 inputs. The result is `true` for 32 bytes and `false` for other lengths. The SEC1 and BLS
 branches treat null as a failed point check, preserving their existing predicate contract
-(FR-6, FR-19 and issues #54 and #59).
+(FR-6, FR-19 and issues #54 and #59). For the SEC1 types the predicate accepts only FR-19's
+grammar, so a hybrid encoding is `false` (issue #138).
 
 **BLS native dependency.** Failure to load blst is an environment fault with a specific
 exception contract. With blst missing, the default BLS `Generate`, `FromPrivateKey` and
