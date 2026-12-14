@@ -129,6 +129,12 @@ public static class JwkConverter
     /// compressed encoding (48 or 96 bytes) of a point in the prime-order subgroup other than the
     /// identity. Anything else is an <see cref="ArgumentException"/>.
     /// </para>
+    /// <para>
+    /// <b>Unsupported key type or curve.</b> An unsupported <c>kty</c>, or a <c>crv</c> that its
+    /// <c>kty</c> does not support, is reported by naming the supported values; the message does not
+    /// repeat the JWK's text. A later message that names the curve, such as the refusal of a coordinate,
+    /// names the supported curve that <c>crv</c> matched.
+    /// </para>
     /// </remarks>
     /// <exception cref="CryptographicException">An EC JWK whose coordinates pass the length check but are
     /// off-curve, out of range, or the point at infinity.</exception>
@@ -143,22 +149,31 @@ public static class JwkConverter
     {
         ArgumentNullException.ThrowIfNull(jwk);
 
-        if (jwk.Kty == "OKP")
+        // kty and crv come from another party, so no message repeats them unless they matched a
+        // supported name (NFR-3, issue #139). Each is read from the JWK once, so a caller that
+        // rewrites the JWK during the call cannot put a curve name the switch never matched into a
+        // later message (pinned by
+        // JwkConverterMessageTests.ExtractPublicKey_IsTheOnlyNetCryptoReaderOfKtyAndCrv_OneReadEach).
+        var kty = jwk.Kty;
+        var crv = jwk.Crv;
+
+        if (kty == "OKP")
         {
-            var keyType = jwk.Crv switch
+            var keyType = crv switch
             {
                 "Ed25519" => KeyType.Ed25519,
                 "X25519" => KeyType.X25519,
                 "BLS12381G1" => KeyType.Bls12381G1,
                 "BLS12381G2" => KeyType.Bls12381G2,
-                _ => throw new ArgumentException($"Unsupported OKP curve: {jwk.Crv}", nameof(jwk))
+                _ => throw new ArgumentException(
+                    "Unsupported OKP curve; expected one of Ed25519, X25519, BLS12381G1, BLS12381G2.", nameof(jwk))
             };
             var publicKey = DecodeBase64UrlCoordinate(jwk.X, "x");
             if (keyType is KeyType.Bls12381G1 or KeyType.Bls12381G2)
             {
                 // Match FromPublicKey's length, encoding, point and subgroup checks.
                 if (BlsPublicKeyValidator.Problem(keyType, publicKey) is { } problem)
-                    throw new ArgumentException($"JWK 'x' is not a valid {jwk.Crv} public key: {problem}.", nameof(jwk));
+                    throw new ArgumentException($"JWK 'x' is not a valid {crv} public key: {problem}.", nameof(jwk));
             }
             else
             {
@@ -168,15 +183,16 @@ public static class JwkConverter
             return (keyType, publicKey);
         }
 
-        if (jwk.Kty == "EC")
+        if (kty == "EC")
         {
-            var keyType = jwk.Crv switch
+            var keyType = crv switch
             {
                 "P-256" => KeyType.P256,
                 "P-384" => KeyType.P384,
                 "P-521" => KeyType.P521,
                 "secp256k1" => KeyType.Secp256k1,
-                _ => throw new ArgumentException($"Unsupported EC curve: {jwk.Crv}", nameof(jwk))
+                _ => throw new ArgumentException(
+                    "Unsupported EC curve; expected one of P-256, P-384, P-521, secp256k1.", nameof(jwk))
             };
             var coordLen = CoordinateLength(keyType);
             // x and y are each read from the JWK once. Every check below and the returned key use
@@ -184,9 +200,9 @@ public static class JwkConverter
             // bytes checked differ from the bytes returned (pinned by
             // JwkConverterTests.ExtractPublicKey_ReadsEachCoordinateOnce).
             var x = DecodeBase64UrlCoordinate(jwk.X, "x");
-            RequireEcCoordinateWidth(x, "x", coordLen, jwk.Crv);
+            RequireEcCoordinateWidth(x, "x", coordLen, crv);
             var y = DecodeBase64UrlCoordinate(jwk.Y, "y");
-            RequireEcCoordinateWidth(y, "y", coordLen, jwk.Crv);
+            RequireEcCoordinateWidth(y, "y", coordLen, crv);
 
             // Invalid-curve defense (RFC 7518 §6.2.2): reject any (x, y) that is not actually
             // on the stated curve, BEFORE the caller can use these bytes for ECDH. Failing here
@@ -206,7 +222,7 @@ public static class JwkConverter
             return (keyType, publicKey);
         }
 
-        throw new ArgumentException($"Unsupported JWK key type: {jwk.Kty}", nameof(jwk));
+        throw new ArgumentException("Unsupported JWK key type; expected one of OKP, EC.", nameof(jwk));
     }
 
     private static int CoordinateLength(KeyType keyType) => keyType switch
@@ -220,7 +236,7 @@ public static class JwkConverter
     // An empty coordinate is a malformed encoding, not the integer zero, so it must not reach the
     // on-curve check; nor may one longer than the curve's coordinate width. Issue #83 widens this
     // one condition to exact width (!= coordLen), per RFC 7518 §6.2.1.2-3.
-    private static void RequireEcCoordinateWidth(byte[] coordinate, string member, int coordLen, string? crv)
+    private static void RequireEcCoordinateWidth(byte[] coordinate, string member, int coordLen, string crv)
     {
         if (coordinate.Length == 0 || coordinate.Length > coordLen)
             throw new ArgumentException(

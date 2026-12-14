@@ -8,8 +8,8 @@ gate. The PR targets `fix/keytype-exhaustive-dispatch-issue-78`.
 
 ## Contract
 
-- `JwkConverter.ExtractPublicKey`, EC branch: after `crv` selects the curve and both coordinates
-  decode, **one coordinate-width check** runs on `x` and then `y`, **before**
+- `JwkConverter.ExtractPublicKey`, EC branch: after `crv` selects the curve, `x` is decoded and
+  **width-checked**, then `y` is decoded and width-checked, all **before**
   `EcPointValidator.EnsureOnCurve`. A decoded coordinate of length 0, or longer than the curve's
   coordinate width (32 bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521), throws
   `ArgumentException` with `ParamName == "jwk"`. It is a malformed encoding, not the integer zero,
@@ -24,8 +24,10 @@ gate. The PR targets `fix/keytype-exhaustive-dispatch-issue-78`.
   when that value is a point on the curve (`x` is padded back to full width), otherwise refused by
   the on-curve check with `CryptographicException`. The guard's condition is
   `length == 0 || length > width`; #83 widens it to `length != width` and changes nothing else.
-- Precedence is unchanged for the missing and non-base64url cases: `x` is decoded and checked, then
-  `y`. Each refusal names `jwk`.
+- Precedence (see S2): `JwkConverter.cs` checks the width of `x` before it decodes `y`. So with an
+  empty `x` and a missing `y`, the base reported the missing `y` and this revision reports the empty
+  `x`; the same holds when `x` is too long or `y` is not valid base64url. Both revisions throw
+  `ArgumentException` naming `jwk`; only the diagnostic changes.
 
 ## Findings at the base (`9b6dc2f`), before the fix
 
