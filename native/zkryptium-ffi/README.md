@@ -4,12 +4,26 @@ C-ABI wrapper around [zkryptium](https://github.com/Cybersecurity-LINKS/zkryptiu
 
 This crate compiles to a native shared library (`cdylib`) consumed by NetCrypto via P/Invoke.
 
+The separate `bbs_nym_*` exports wrap BLS12-381 SHA-256 Per Verifier Linkability draft-05.
+They use one nym scalar, an optional always-hidden holder message, and ordered issuer
+disclosures. The proof framing accounts for the hidden blinding factor and nym in both
+profiles. Work is bounded before proof verification. The separate probe resolves all six
+exports before managed callers advertise the pseudonym capability.
+
 ## Error reporting
 
-With ABI-valid buffers, all twelve BBS exports return input-validation errors
-without writing to stderr. The return value is `-1` for a general input error.
-Holder-binding signing uses `-2` for an invalid commitment or commitment proof and
-`-3` for an invalid issuer secret scalar. Discard the outputs after any error. The crate requires the unwind panic strategy at compile time. It keeps its
+With ABI-valid buffers, all 18 exports report input-validation errors without
+writing to stderr. Discard all outputs on failure.
+
+| Status | Meaning |
+|---|---|
+| `0` | Success |
+| `-1` | General failure, including a commitment length inconsistent with the profile |
+| `-2` | Invalid commitment or commitment proof in `bbs_holder_binding_sign` or `bbs_nym_sign` |
+| `-3` | Invalid issuer secret scalar in either signing export above |
+| `-4` | Invalid issuer entropy in `bbs_nym_sign` |
+
+The crate requires the unwind panic strategy at compile time. It keeps its
 default Rust panic hook to retain diagnostics for unexpected faults in the native
 library. Such a panic can therefore print to the host's stderr before the FFI
 wrapper catches the unwind.
@@ -83,8 +97,7 @@ The local `build-all.sh --all` uses the GNU Windows cross toolchain
 
 ## Exported functions
 
-Functions return `0` on success and `-1` on error. The holder-binding signing export also
-uses `-2` for an invalid commitment or commitment proof and `-3` for an invalid issuer secret scalar.
+See [Error reporting](#error-reporting) for the status codes.
 
 | Function | Description |
 |----------|-------------|
@@ -100,6 +113,19 @@ uses `-2` for an invalid commitment or commitment proof and `-3` for an invalid 
 | `bbs_holder_binding_verify_signature` | Verify issuance using the holder secret and blinding factor. Rejects a zero signature scalar. |
 | `bbs_holder_binding_proof_gen` | Derive a draft-05 presentation proof that always hides the holder message. Rejects a zero signature scalar. |
 | `bbs_holder_binding_proof_verify` | Verify a draft-05 presentation and the disclosed issuer messages |
+| `bbs_nym_secret_gen` | Generate a nonzero 32-byte prover contribution or issuer entropy |
+| `bbs_nym_commit` | Commit one nym, optionally with a hidden holder message, and return the private blind |
+| `bbs_nym_sign` | Check the commitment and sign the issuer messages with the issuer contribution |
+| `bbs_nym_finalize` | Verify issuance and return the nonzero finalized nym secret |
+| `bbs_nym_proof_gen` | Produce a presentation proof and 48-byte pseudonym for a verifier context |
+| `bbs_nym_proof_verify` | Check the proof, pseudonym, disclosures and context |
+
+The pseudonym profile byte is 0 for a nym alone and 1 for a nym plus one
+hidden holder message. The respective commitment sizes are 144 and 176 bytes.
+Both profiles require 1 through 1,048,576 context bytes. The draft-05
+`nymProof004` fixture has five committed messages, three disclosed. Only the
+underlying primitive verifies this fixture. A separate interoperability test
+checks profile 1 in both directions against the primitive.
 
 Holder binding uses one HASH holder message and allows up to 4096 HASH issuer messages.
 Presentation proofs use draft-05 framing and contain no committed disclosures. The native

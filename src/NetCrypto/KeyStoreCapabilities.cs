@@ -34,6 +34,9 @@ public enum KeyStoreOperation
 
     /// <summary>Blind-sign a holder commitment with a stored BLS12-381 G2 key.</summary>
     BbsBlindSign,
+
+    /// <summary>Sign a draft-05 BBS pseudonym commitment and issuer contribution.</summary>
+    BbsPseudonymSign,
 }
 
 /// <summary>
@@ -53,7 +56,8 @@ public enum KeyStoreOperation
 /// <param name="Algorithm">
 /// The algorithm identifier, which also binds the observable encoding. Required for
 /// <see cref="KeyStoreOperation.Sign"/>, <see cref="KeyStoreOperation.KeyAgreement"/>, and
-/// <see cref="KeyStoreOperation.BbsSign"/> and <see cref="KeyStoreOperation.BbsBlindSign"/>; must be <c>null</c> for
+/// <see cref="KeyStoreOperation.BbsSign"/>, <see cref="KeyStoreOperation.BbsBlindSign"/> and
+/// <see cref="KeyStoreOperation.BbsPseudonymSign"/>; must be <c>null</c> for
 /// <see cref="KeyStoreOperation.Generate"/>, <see cref="KeyStoreOperation.Import"/>, and
 /// <see cref="KeyStoreOperation.SignDigest"/>, which select no algorithm.
 /// </param>
@@ -66,7 +70,8 @@ public enum KeyStoreOperation
 /// <see cref="KeyStoreOperation.KeyAgreement"/>; the total of all
 /// <see cref="KeyBbsSignRequest.Messages"/> plus <see cref="KeyBbsSignRequest.Header"/> for
 /// <see cref="KeyStoreOperation.BbsSign"/>; that same byte count plus the commitment and its proof for
-/// <see cref="KeyStoreOperation.BbsBlindSign"/>; and <see cref="KeySignDigestRequest.Digest32"/> for
+/// <see cref="KeyStoreOperation.BbsBlindSign"/>; and the messages, header, commitment and issuer
+/// entropy for <see cref="KeyStoreOperation.BbsPseudonymSign"/>. Also bounds <see cref="KeySignDigestRequest.Digest32"/> for
 /// <see cref="KeyStoreOperation.SignDigest"/>, which is always exactly 32 bytes, so a
 /// <see cref="KeyStoreOperation.SignDigest"/> capability carries exactly 32. Always positive and
 /// finite — neither <c>null</c> nor zero is available to mean "unbounded", because an unbounded
@@ -230,7 +235,7 @@ public sealed record KeyStoreCapability(
         // Sign, KeyAgreement and the BBS operations name an algorithm; Generate, Import and SignDigest
         // select none, so for them the identifier must be absent.
         var required = operation is KeyStoreOperation.Sign or KeyStoreOperation.KeyAgreement
-            or KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign;
+            or KeyStoreOperation.BbsSign or KeyStoreOperation.BbsBlindSign or KeyStoreOperation.BbsPseudonymSign;
         if (required && algorithm is null)
             throw new ArgumentException($"Operation {operation} requires an algorithm identifier.", nameof(algorithm));
         if (!required && algorithm is not null)

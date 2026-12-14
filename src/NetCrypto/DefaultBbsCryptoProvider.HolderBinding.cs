@@ -53,14 +53,6 @@ public sealed partial class DefaultBbsCryptoProvider
         }
     }
 
-    internal static bool MatchesHolderBindingIssuerKey(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
-    {
-        Span<byte> derivedKey = stackalloc byte[PublicKeySize];
-        return privateKey.Length == SecretKeySize && publicKey.Length == PublicKeySize
-            && TryDerivePublicKey(privateKey, derivedKey)
-            && CryptographicOperations.FixedTimeEquals(derivedKey, publicKey);
-    }
-
     /// <inheritdoc />
     public byte[] SignHolderBinding(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> commitmentWithProof,
         IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default)
@@ -70,7 +62,7 @@ public sealed partial class DefaultBbsCryptoProvider
         RawKeyGuard.RequireLength(privateKey, SecretKeySize, nameof(privateKey), "A BBS issuer secret key");
         RawKeyGuard.RequireLength(commitmentWithProof, HolderBindingCommitmentLength, nameof(commitmentWithProof),
             "A holder-binding commitment and proof");
-        var encodedMessages = EncodeHolderMessages(messages, ReadHolderMessageCount(messages, nameof(messages)), nameof(messages));
+        var encodedMessages = EncodeHolderMessages(messages, ReadProfileMessageCount(messages, nameof(messages), "holder-binding"), nameof(messages));
         var signature = new byte[SignatureSize];
         var result = ZkryptiumNative.bbs_holder_binding_sign(privateKey, commitmentWithProof, (nuint)commitmentWithProof.Length,
             header, (nuint)header.Length, encodedMessages, (nuint)encodedMessages.Length, signature);
@@ -93,7 +85,7 @@ public sealed partial class DefaultBbsCryptoProvider
         RawKeyGuard.RequireLength(publicKey, PublicKeySize, nameof(publicKey), "A BBS issuer public key");
         if (signature.Length != SignatureSize)
             return false;
-        var encoded = EncodeHolderMessages(messages, ReadHolderMessageCount(messages, nameof(messages)), nameof(messages));
+        var encoded = EncodeHolderMessages(messages, ReadProfileMessageCount(messages, nameof(messages), "holder-binding"), nameof(messages));
 
         Span<byte> material = stackalloc byte[2 * SecretKeySize];
         try
@@ -120,8 +112,8 @@ public sealed partial class DefaultBbsCryptoProvider
         RawKeyGuard.RequireLength(publicKey, PublicKeySize, nameof(publicKey), "A BBS issuer public key");
         RawKeyGuard.RequireLength(signature, SignatureSize, nameof(signature), "A BBS issuer signature");
 
-        var messageCount = ReadHolderMessageCount(messages, nameof(messages));
-        var indexCount = ReadHolderMessageCount(revealedIndices, nameof(revealedIndices));
+        var messageCount = ReadProfileMessageCount(messages, nameof(messages), "holder-binding");
+        var indexCount = ReadProfileMessageCount(revealedIndices, nameof(revealedIndices), "holder-binding");
         var indices = ReadDerivationIndices(revealedIndices, indexCount, messageCount, nameof(revealedIndices));
         var encoded = EncodeHolderMessages(messages, messageCount, nameof(messages));
         var encodedIndices = ZkryptiumNative.EncodeIndices(indices);
@@ -181,11 +173,11 @@ public sealed partial class DefaultBbsCryptoProvider
             ?? throw new ArgumentException("The holder commitment belongs to another implementation.", nameof(commitment));
     }
 
-    private static int ReadHolderMessageCount<T>(IReadOnlyList<T> messages, string paramName)
+    private static int ReadProfileMessageCount<T>(IReadOnlyList<T> messages, string paramName, string profile)
     {
         var count = ReadCount(messages, paramName);
         if (count > HolderBindingMaxIssuerMessages)
-            throw new ArgumentOutOfRangeException(paramName, "The list exceeds the holder-binding profile's message-count limit.");
+            throw new ArgumentOutOfRangeException(paramName, $"The list exceeds the {profile} profile's message-count limit.");
         return count;
     }
 

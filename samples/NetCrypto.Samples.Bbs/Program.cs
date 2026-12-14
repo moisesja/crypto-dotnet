@@ -18,14 +18,15 @@ using NetCrypto;
 // second BBS implementation can verify them. Without the switch the
 // sample behaves exactly as before and writes nothing.
 string? interopOutput = null;
+var expectBlindOnly = args is ["--expect-blind-only"];
 var expectBaselineOnly = args is ["--expect-baseline-only"];
 if (args.Length == 2 && args[0] == "--interop-output")
 {
     interopOutput = args[1];
 }
-else if (args.Length != 0 && !expectBaselineOnly)
+else if (args.Length != 0 && !expectBaselineOnly && !expectBlindOnly)
 {
-    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file> | --expect-baseline-only]");
+    Console.Error.WriteLine("usage: NetCrypto.Samples.Bbs [--interop-output <file> | --expect-baseline-only | --expect-blind-only]");
     return 2;
 }
 
@@ -51,6 +52,12 @@ Console.WriteLine();
 // throw BbsUnavailableException when the binary is missing.
 Console.WriteLine("=== 1. Capability probe (IsAvailable) ===");
 Console.WriteLine($"  IsAvailable: {bbs.IsAvailable}");
+
+if (expectBlindOnly)
+{
+    Check(bbs.IsAvailable && bbs.IsHolderBindingAvailable, "baseline and holder binding are available");
+    Check(!bbs.IsPseudonymAvailable, "the blind-only library has no pseudonym exports");
+}
 
 if (expectBaselineOnly)
 {
@@ -370,6 +377,51 @@ if (binding.IsHolderBindingAvailable)
 else
 {
     Console.WriteLine("  This native library does not provide the holder-binding profile.");
+}
+Console.WriteLine();
+
+Console.WriteLine("=== 12. BBS draft-05 per-verifier pseudonyms ===");
+IBbsPseudonymProvider nym = bbs;
+if (nym.IsPseudonymAvailable)
+{
+    using var issuerStore = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider(), bbs);
+    var issuer = (await issuerStore.GenerateAsync(new KeyGenerateRequest(new KeyOperationId(Guid.NewGuid().ToString("N")),
+        "nym-issuer", KeyType.Bls12381G2))).Info;
+    var capability = (await issuerStore.GetCapabilitiesAsync()).Find(KeyType.Bls12381G2,
+        KeyStoreOperation.BbsPseudonymSign, KeyStoreAlgorithms.BbsPseudonymBls12381Sha256);
+    Check(capability is not null, "the store advertises pseudonym issuance");
+    using IBbsPseudonymSecret contribution = nym.CreatePseudonymSecret();
+    using var holderBinding = nym.CreateHolderBindingSecret();
+    foreach (var profile in new[] { BbsPseudonymProfile.Pseudonym, BbsPseudonymProfile.HolderBindingPseudonym })
+    {
+        using IBbsPseudonymCommitment commitment = nym.CreatePseudonymCommitment(contribution,
+            profile == BbsPseudonymProfile.HolderBindingPseudonym ? holderBinding : null);
+        var entropy = nym.CreatePseudonymIssuerEntropy();
+        var pseudonymRequest = new KeyBbsPseudonymSignRequest(issuer.Alias, issuer.InstanceId,
+            KeyStoreAlgorithms.BbsPseudonymBls12381Sha256, messages.Select(message => (ReadOnlyMemory<byte>)message).ToArray(),
+            header, profile, commitment.CommitmentWithProof, entropy);
+        var nymSignature = await issuerStore.SignBbsPseudonymAsync(pseudonymRequest);
+        using IBbsPseudonymCredential credential = nym.VerifyAndFinalizePseudonym(
+            issuer.PublicKey, nymSignature, commitment, entropy, messages, header)
+            ?? throw new InvalidOperationException("The holder could not verify the received signature.");
+        BbsPseudonymPresentation presentation = nym.DerivePseudonymProof(
+            credential, "example verifier"u8, revealedIndices, nonce);
+        var verifiedPseudonym = nym.VerifyPseudonymProof(issuer.PublicKey, profile, presentation.Proof,
+            presentation.Pseudonym, "example verifier"u8, revealedMessages, revealedIndices, nonce, header);
+        Check(verifiedPseudonym is { Length: 48 }, $"the verifier validates the {profile} context-bound pseudonym");
+    }
+    // An issuer that already owns a key pair can sign directly. Use a fresh issuance.
+    using var directCommitment = nym.CreatePseudonymCommitment(contribution);
+    var directEntropy = nym.CreatePseudonymIssuerEntropy();
+    var directSignature = keyPair.WithPrivateKey(key => nym.SignPseudonym(key, directCommitment.Profile,
+        directCommitment.CommitmentWithProof, directEntropy, messages, header));
+    using var directCredential = nym.VerifyAndFinalizePseudonym(keyPair.PublicKey, directSignature,
+        directCommitment, directEntropy, messages, header);
+    Check(directCredential is not null, "the holder verifies direct issuer signing");
+}
+else
+{
+    Console.WriteLine("  This native library does not provide the pseudonym profiles.");
 }
 Console.WriteLine();
 

@@ -1115,3 +1115,29 @@ points. When the decode rule is the subject of the test, observe the next bounda
 and use a valid input to prove the observation works. A malformed input should
 never reach the backend. See [the re-review](https://github.com/moisesja/crypto-dotnet/pull/136#pullrequestreview-6316919550),
 [FR-9](../netcrypto-prd.md#fr-9--dependency-injection-registration), and [[L54]].
+
+## L58 — Check which layer a fixture exercises
+
+[PR #137's review](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6320386877)
+found that the published proof ran through a private helper. Its disclosures
+cannot be expressed by either exported profile. The exported round trips also
+used the same implementation on both sides. Name the layer beside each vector
+claim, and compare narrower profiles in both directions with the underlying
+primitive when no published fixture matches. See [FR-5](../netcrypto-prd.md)
+and [[L54]] for the separate decoder rule.
+
+The older-library test also predated holder binding. When adding an optional
+capability, exercise the last build with its immediate predecessor as well as
+the build with no optional features. The compatibility checks are in
+[FR-20](../netcrypto-prd.md#fr-20--buildyml-every-pr-and-push-to-main).
+
+## L59 — Follow the validation contract through each caller
+
+The [PR #137 re-review](https://github.com/moisesja/crypto-dotnet/pull/137#pullrequestreview-6321312041)
+found that the first follow-up covered the reviewer's examples but missed
+three issuer key widths. A direct test of the disclosure helper also failed to
+show whether the verifier export used it. Follow the
+[input-validation sweep](../.claude/skills/input-validation-sweep/SKILL.md) at
+each caller, including repeated parameters on different operations. Observe
+the handoff when the same return value can arise on either side. See [[L41]]
+and [[L54]].

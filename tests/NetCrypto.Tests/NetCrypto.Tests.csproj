@@ -23,6 +23,8 @@
 
   <!-- Test vectors read at run time (Crypto/Vectors/*.json keep their relative path in the output). -->
   <ItemGroup>
+    <None Include="../../native/zkryptium-ffi/tests/vectors/bbs-nym-draft05-sha256.json"
+          Link="Crypto/Vectors/bbs-nym-draft05-sha256.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Crypto/Vectors/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

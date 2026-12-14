@@ -1,6 +1,9 @@
 //! C-ABI wrapper around zkryptium's BBS (BLS12-381-SHA-256) implementation.
 //!
-//! Every function returns 0 on success and -1 on error.
+//! Every function returns 0 on success and -1 for general errors.
+//! Holder-binding and pseudonym signing also return -2 for invalid commitments
+//! or proofs and -3 for invalid issuer scalars. Pseudonym signing returns -4
+//! for invalid issuer entropy.
 //! Variable-length outputs (proofs) are written to caller-allocated buffers;
 //! the actual length is written to an `*out_len` parameter.
 
@@ -10,6 +13,7 @@ compile_error!("zkryptium-ffi requires panic=unwind to catch panics at the C ABI
 use std::slice;
 
 mod holder_binding;
+mod pseudonym;
 
 use zkryptium::{
     bbsplus::keys::{BBSplusPublicKey, BBSplusSecretKey},
