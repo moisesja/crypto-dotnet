@@ -1426,8 +1426,8 @@ Migrate `JwkConverter` verbatim (`ToPublicJwk(KeyType, byte[])`, `ToPublicJwk(Ke
   `y` before the on-curve check. An empty coordinate, or one longer than the curve's coordinate width
   (32 bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521), throws `ArgumentException(jwk)`. It is
   a malformed encoding. It is never read as the integer zero and never reported as the invalid-curve
-  `CryptographicException`, which stays the answer for well-formed coordinates that are out of range,
-  off the curve or the identity.
+  `CryptographicException`, which stays the answer for coordinates that pass this length check but are
+  out of range, off the curve or the identity.
   **Short, non-empty coordinate (decision, with issue #83).** RFC 7518 §6.2.1.2–3 requires the full
   coordinate width. Issue #83 requires exactly that width, so any other length, short or long, becomes
   `ArgumentException(jwk)`. Until then a short non-empty coordinate is read as a big-endian value with

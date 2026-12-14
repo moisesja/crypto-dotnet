@@ -64,8 +64,10 @@ public class JwkConverterTests
     {
         var jwk = new JsonWebKey { Kty = "OKP", Crv = curve };
 
+        // The message tells "missing" from the length check's refusal of an empty x.
         FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(jwk))
-            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk");
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk")
+            .WithMessage("*missing the required 'x' coordinate*");
     }
 
     [Theory]
@@ -301,6 +303,33 @@ public class JwkConverterTests
 
         // x is decoded and checked first, so both-empty names 'x'.
         ShouldRefuseAsMalformedEncoding(tampered, which == "y" ? "y" : "x");
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256, "x")]
+    [InlineData(KeyType.P256, "y")]
+    [InlineData(KeyType.P384, "x")]
+    [InlineData(KeyType.P384, "y")]
+    [InlineData(KeyType.P521, "x")]
+    [InlineData(KeyType.P521, "y")]
+    [InlineData(KeyType.Secp256k1, "x")]
+    [InlineData(KeyType.Secp256k1, "y")]
+    public void ExtractPublicKey_EcMissingCoordinate_NamesJwk(KeyType keyType, string member)
+    {
+        using var pair = DeterministicEcPair(keyType);
+        var jwk = JwkConverter.ToPublicJwk(pair);
+        var tampered = new JsonWebKey
+        {
+            Kty = jwk.Kty,
+            Crv = jwk.Crv,
+            X = member == "x" ? null : jwk.X,
+            Y = member == "y" ? null : jwk.Y,
+        };
+
+        // A missing member is distinct from an empty one: null is "missing", "" is the width check's "0 bytes".
+        FluentActions.Invoking(() => JwkConverter.ExtractPublicKey(tampered))
+            .Should().ThrowExactly<ArgumentException>().WithParameterName("jwk")
+            .WithMessage($"*missing the required '{member}' coordinate*");
     }
 
     [Theory]
