@@ -157,6 +157,9 @@ public class KeyTypeExtensionsToUncompressedTests
     [InlineData(KeyType.Secp256k1, 32)]
     [InlineData(KeyType.Secp256k1, 34)]
     [InlineData(KeyType.Secp256k1, 64)]
+    [InlineData(KeyType.Secp256k1, 66)]      // off-by-one uncompressed
+    [InlineData(KeyType.Secp256k1, 97)]      // P-384's uncompressed length
+    [InlineData(KeyType.Secp256k1, 1 << 20)] // far past any SEC1 length
     public void ToUncompressed_WrongLength_ThrowsArgumentException(KeyType keyType, int length)
     {
         // 0x02 prefix so only the length is wrong, not the prefix byte.
@@ -164,7 +167,7 @@ public class KeyTypeExtensionsToUncompressedTests
         if (length > 0) bytes[0] = 0x02;
 
         var act = () => keyType.ToUncompressed(bytes);
-        act.Should().Throw<ArgumentException>().WithParameterName("publicKey");
+        act.Should().ThrowExactly<ArgumentException>().WithParameterName("publicKey");
     }
 
     [Theory]
@@ -250,7 +253,7 @@ public class KeyTypeExtensionsToUncompressedTests
     {
         // SEC1 also defines *hybrid* encodings (0x06/0x07 ‖ X ‖ Y, parity in the prefix). The
         // documented grammar is compressed-or-uncompressed only; a hybrid form of a perfectly
-        // valid point must be rejected, not silently canonicalized (one point, one wire form).
+        // valid point must be rejected, not silently canonicalized.
         // Both prefixes run on every curve, each built from the point whose Y parity it states.
         var hybrid = Sec1HybridInputs.MatchingParityHybrid(keyType, prefix);
 

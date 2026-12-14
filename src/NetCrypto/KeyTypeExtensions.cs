@@ -91,14 +91,8 @@ public static class KeyTypeExtensions
             case KeyType.P521 when publicKey.Length == 133:
                 return NormalizeNistPoint(keyType, publicKey, 66);
 
-            case KeyType.Secp256k1 when publicKey.Length == 65 && publicKey[0] == 0x04:
-            {
-                if (!ECPubKey.TryCreate(publicKey, null, out _, out var pubKey))
-                    throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
-                var compressed = new byte[33];
-                pubKey.WriteToSpan(compressed: true, compressed, out _);
-                return compressed;
-            }
+            case KeyType.Secp256k1 when publicKey.Length == 65:
+                return NormalizeSecp256k1Point(publicKey);
 
             default:
                 return publicKey;
@@ -213,6 +207,22 @@ public static class KeyTypeExtensions
         return compressed;
     }
 
+    private static byte[] NormalizeSecp256k1Point(byte[] publicKey)
+    {
+        // Validate and compress the same bytes even if the source array is later modified.
+        Span<byte> uncompressed = stackalloc byte[65];
+        publicKey.AsSpan().CopyTo(uncompressed);
+        if (uncompressed[0] != 0x04)
+            return publicKey;
+
+        if (!TryParseSecp256k1PublicKey(uncompressed, out var pubKey))
+            throw new ArgumentException("Invalid secp256k1 uncompressed public key.", nameof(publicKey));
+
+        var compressed = new byte[33];
+        pubKey.WriteToSpan(compressed: true, compressed, out _);
+        return compressed;
+    }
+
     private static void EnsureValidUncompressedNistPoint(KeyType keyType, ReadOnlySpan<byte> publicKey, int coordLen)
     {
         try
@@ -228,10 +238,10 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
-    /// Parses a secp256k1 public key in the grammar NetCrypto accepts: a SEC1 point on the curve,
+    /// Parses a secp256k1 public key in the grammar this gate applies: a SEC1 point on the curve,
     /// either compressed (33 bytes, prefix <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes,
     /// prefix <c>0x04</c>). This gate exists because NBitcoin's parser also accepts the SEC1 hybrid
-    /// encodings (<c>0x06</c> or <c>0x07</c> ‖ X ‖ Y), which NetCrypto refuses.
+    /// encodings (<c>0x06</c> or <c>0x07</c> ‖ X ‖ Y), which this grammar excludes.
     /// </summary>
     /// <remarks>
     /// The input is copied first, and the copy is both checked and parsed, so the prefix that was

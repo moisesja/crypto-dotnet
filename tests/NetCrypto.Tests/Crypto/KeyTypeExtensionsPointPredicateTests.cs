@@ -74,4 +74,57 @@ public class KeyTypeExtensionsPointPredicateTests
 
         keyType.IsValidEcPoint(hybrid).Should().BeFalse();
     }
+
+    // -------- SEC1 grammar: a prefix belongs to one length, and a length to the curve --------
+
+    public static TheoryData<KeyType, bool, string> EcTypesByWrongShape
+    {
+        get
+        {
+            var data = new TheoryData<KeyType, bool, string>();
+            foreach (var keyType in new[] { KeyType.P256, KeyType.P384, KeyType.P521, KeyType.Secp256k1 })
+            {
+                data.Add(keyType, false, "empty");
+                foreach (var oddY in new[] { false, true })
+                {
+                    foreach (var shape in new[]
+                             {
+                                 "compressed + 1 trailing byte", "uncompressed + 1 trailing byte",
+                                 "uncompressed - last byte", "0x02/0x03 on uncompressed bytes",
+                                 "0x04 on compressed bytes",
+                             })
+                    {
+                        data.Add(keyType, oddY, shape);
+                    }
+                }
+            }
+
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(EcTypesByWrongShape))]
+    public void IsValidEcPoint_RealPointInAWrongShape_ReturnsFalse(KeyType keyType, bool oddY, string shape)
+    {
+        // Each input is a genuine point's compressed or uncompressed encoding with only its length or
+        // its prefix/length pairing broken, so a false here is the shape check and not the curve check.
+        var compressed = Sec1HybridInputs.Compressed(keyType, oddY);
+        var uncompressed = keyType.ToUncompressed(compressed);
+        keyType.IsValidEcPoint(compressed).Should().BeTrue("precondition: the compressed form of the point is valid");
+        keyType.IsValidEcPoint(uncompressed).Should().BeTrue("precondition: the uncompressed form of the point is valid");
+
+        byte[] input = shape switch
+        {
+            "empty" => [],
+            "compressed + 1 trailing byte" => [.. compressed, 0x00],
+            "uncompressed + 1 trailing byte" => [.. uncompressed, 0x00],
+            "uncompressed - last byte" => uncompressed[..^1],
+            "0x02/0x03 on uncompressed bytes" => Sec1HybridInputs.WithPrefix(uncompressed, compressed[0]),
+            "0x04 on compressed bytes" => [0x04, .. compressed.AsSpan(1)],
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+
+        keyType.IsValidEcPoint(input).Should().BeFalse($"{shape} is not a SEC1 encoding of a {keyType} point");
+    }
 }
