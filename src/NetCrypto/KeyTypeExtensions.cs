@@ -238,6 +238,21 @@ public static class KeyTypeExtensions
     }
 
     /// <summary>
+    /// The parse step of the secp256k1 gate, which receives the gate's checked copy and is a
+    /// parameter so tests can observe which buffer reaches it.
+    /// </summary>
+    internal delegate bool Secp256k1PublicKeyParser(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey);
+
+    /// <summary>
+    /// Applies the gate of
+    /// <see cref="TryParseSecp256k1PublicKey(ReadOnlySpan{byte}, Secp256k1PublicKeyParser, out ECPubKey)"/>
+    /// and parses the checked copy with NBitcoin.
+    /// </summary>
+    internal static bool TryParseSecp256k1PublicKey(
+        ReadOnlySpan<byte> publicKey, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        TryParseSecp256k1PublicKey(publicKey, ParseWithNBitcoin, out pubKey);
+
+    /// <summary>
     /// Parses a secp256k1 public key in the grammar this gate applies: a SEC1 point on the curve,
     /// either compressed (33 bytes, prefix <c>0x02</c> or <c>0x03</c>) or uncompressed (65 bytes,
     /// prefix <c>0x04</c>). This gate exists because NBitcoin's parser also accepts the SEC1 hybrid
@@ -248,7 +263,7 @@ public static class KeyTypeExtensions
     /// checked is the prefix that is parsed even if the caller's array changes during the call.
     /// </remarks>
     internal static bool TryParseSecp256k1PublicKey(
-        ReadOnlySpan<byte> publicKey, [NotNullWhen(true)] out ECPubKey? pubKey)
+        ReadOnlySpan<byte> publicKey, Secp256k1PublicKeyParser parse, [NotNullWhen(true)] out ECPubKey? pubKey)
     {
         pubKey = null;
         if (publicKey.Length is not (33 or 65))
@@ -259,8 +274,11 @@ public static class KeyTypeExtensions
         publicKey.CopyTo(copy);
 
         var wellFormed = copy.Length == 33 ? copy[0] is 0x02 or 0x03 : copy[0] == 0x04;
-        return wellFormed && ECPubKey.TryCreate(copy, null, out _, out pubKey);
+        return wellFormed && parse(copy, out pubKey);
     }
+
+    private static bool ParseWithNBitcoin(ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out ECPubKey? pubKey) =>
+        ECPubKey.TryCreate(encoded, null, out _, out pubKey);
 
     private static byte[] ToUncompressedSecp256k1(byte[] publicKey)
     {
