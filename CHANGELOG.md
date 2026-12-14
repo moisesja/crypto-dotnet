@@ -448,6 +448,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     change the meaning of every persisted or serialized integer key type. `default(KeyType)` is
     still `Ed25519`.
 
+- `JwkConverter.ExtractPublicKey` checks the length of an EC JWK's `x` and `y` before the on-curve
+  check. An empty coordinate, or one longer than the curve's coordinate width, now throws
+  `ArgumentException(jwk)`. Before, an empty coordinate was read as the integer zero and reached the
+  on-curve check. Next to the other coordinate of a real key it got `CryptographicException` ("not
+  on the stated curve", or "identity" when both were empty). On P-256, P-384 and P-521 an empty `x`
+  whose `y` is a square root of the curve's `b` was accepted as the point with x = 0. A coordinate
+  one byte too long got
+  `CryptographicException` ("out of range") when its first byte was not zero, and a zero-extended
+  `y` was accepted. `CryptographicException` is still the answer for coordinates of an accepted
+  length that are out of range, off the curve or the identity. A shorter, non-empty coordinate is
+  handled as before. (#140)
+
 ## [1.9.1] - 2026-12-03
 
 ### Security

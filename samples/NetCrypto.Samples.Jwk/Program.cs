@@ -93,6 +93,32 @@ Console.WriteLine($"  p256.ToPrivateJwk(): d {(viaKeyPairPrivate.D == null ? "ab
 Check(viaKeyPairPublic.X == p256PublicJwk.X && viaKeyPairPublic.Y == p256PublicJwk.Y, "convenience method matches JwkConverter output");
 Check(viaKeyPairPublic.D == null && viaKeyPairPrivate.D != null, "convenience public/private split is the same");
 
+// -------------------------------------------------------
+// 6. Refusals — malformed JWK vs. invalid-curve point
+// -------------------------------------------------------
+// A JWK from another party can be wrong in two ways, and the
+// exception type tells them apart. A malformed encoding (here an
+// empty 'y') is ArgumentException naming "jwk". Well-formed
+// coordinates that are not a point on the stated curve are
+// CryptographicException: the invalid-curve defense, so such a
+// point never comes back from ExtractPublicKey to reach ECDH.
+Console.WriteLine("=== 6. Refusals: malformed JWK vs. invalid-curve point ===");
+
+// Copies of the section-2 JWK, so p256PublicJwk stays untouched.
+var emptyY = new JsonWebKey { Kty = p256PublicJwk.Kty, Crv = p256PublicJwk.Crv, X = p256PublicJwk.X, Y = "" };
+var malformed = Refusal(() => JwkConverter.ExtractPublicKey(emptyY));
+Console.WriteLine($"  empty 'y':       {Describe(malformed)}");
+Check(malformed is ArgumentException { ParamName: "jwk" } && malformed.GetType() == typeof(ArgumentException),
+    "malformed JWK -> ArgumentException naming 'jwk'");
+
+var yBytes = Base64Url.Decode(p256PublicJwk.Y);
+yBytes[0] ^= 0x01; // flip one bit: still 32 bytes, but no longer a point on P-256
+var offCurve = new JsonWebKey { Kty = p256PublicJwk.Kty, Crv = p256PublicJwk.Crv, X = p256PublicJwk.X, Y = Base64Url.Encode(yBytes) };
+var invalidCurve = Refusal(() => JwkConverter.ExtractPublicKey(offCurve));
+Console.WriteLine($"  flipped 'y' bit: {Describe(invalidCurve)}");
+Check(invalidCurve is System.Security.Cryptography.CryptographicException,
+    "off-curve point -> CryptographicException");
+
 Console.WriteLine();
 Console.WriteLine("Done! All JWK conversion examples completed successfully.");
 return 0;
@@ -107,6 +133,25 @@ static string Render(JsonWebKey jwk)
     if (jwk.D != null) parts.Add($"\"d\":\"{jwk.D[..6]}...\"");
     return "{" + string.Join(",", parts) + "}";
 }
+
+// Run a call that should be refused and return what it threw, or
+// null if it returned normally — so a missing or wrong exception
+// fails through Check rather than escaping the sample.
+static Exception? Refusal(Action action)
+{
+    try
+    {
+        action();
+        return null;
+    }
+    catch (Exception ex)
+    {
+        return ex;
+    }
+}
+
+static string Describe(Exception? ex) =>
+    ex == null ? "accepted (no exception)" : $"{ex.GetType().Name}: {ex.Message}";
 
 // Print each expectation; any failure aborts with a non-zero exit
 // code so CI (and you) cannot mistake a broken sample for success.
