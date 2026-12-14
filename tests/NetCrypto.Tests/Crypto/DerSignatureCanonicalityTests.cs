@@ -677,6 +677,157 @@ public class DerSignatureCanonicalityTests
         accepted.Should().BeGreaterThan(500);
     }
 
+    // The size sweep's pairs again, with a SEQUENCE or INTEGER length in a form DER does not use.
+    // The sweep above spells every pair in DER, so nothing in it reaches the two length checks
+    // at their edges: a one-octet long form below 0x80, which the reader must refuse though it
+    // reads that form at 0x80, and the indefinite marker 0x80 as an INTEGER length, which a reader
+    // taking it as a short-form length would read as 128. Each row is the INTEGER content lengths,
+    // the three headers written by hand, and the encoded length; the arithmetic is in the comments.
+    [Theory]
+    // SEQUENCE content of 127 bytes (2 + 1 + 2 + 122, or 2 + 61 + 2 + 62), which DER writes in the
+    // short form 7F, written 81 7F: one below the smallest length the one-octet long form carries.
+    // 3 + 127 = 130 bytes. 62 + 61 holds the review's input 30 81 7F 02 3E 01 00.. 02 3D 01 00...
+    [InlineData(1, 122, "30817F", "0201", "027A", 130)]
+    [InlineData(122, 1, "30817F", "027A", "0201", 130)]
+    [InlineData(61, 62, "30817F", "023D", "023E", 130)]
+    [InlineData(62, 61, "30817F", "023E", "023D", 130)]
+    // Shorter SEQUENCE content in the one-octet long form: 2 + 1 + 2 + 121 = 126, and the smallest,
+    // 2 + 1 + 2 + 1 = 6.
+    [InlineData(1, 121, "30817E", "0201", "0279", 129)]
+    [InlineData(1, 1, "308106", "0201", "0201", 9)]
+    // The two-octet form 82 00 xx, which DER does not use below 256: content 6, 127, 128 (DER:
+    // 81 80, the first length the one-octet form carries) and 255 (DER: 81 FF, the reader's bound).
+    [InlineData(1, 1, "30820006", "0201", "0201", 10)]
+    [InlineData(1, 122, "3082007F", "0201", "027A", 131)]
+    [InlineData(1, 123, "30820080", "0201", "027B", 132)]
+    [InlineData(125, 126, "308200FF", "027D", "027E", 259)]
+    // The indefinite marker 80 as an INTEGER length, at 127 content bytes (DER: 7F) and 128 (DER:
+    // 81 80): 2 + 127 + 2 + 1 = 132 = 0x84 and 2 + 128 + 2 + 1 = 133 = 0x85 SEQUENCE content bytes.
+    // 128 + 123 holds the review's input 30 81 FF 02 80 00 80 00.. 02 7B 01 00..:
+    // 2 + 128 + 2 + 123 = 255.
+    [InlineData(127, 1, "308184", "0280", "0201", 135)]
+    [InlineData(1, 127, "308184", "0201", "0280", 135)]
+    [InlineData(128, 1, "308185", "0280", "0201", 136)]
+    [InlineData(1, 128, "308185", "0201", "0280", 136)]
+    [InlineData(128, 123, "3081FF", "0280", "027B", 258)]
+    [InlineData(123, 128, "3081FF", "027B", "0280", 258)]
+    // INTEGER lengths in 81 xx below 0x80 and in 82 00 xx: 3 + 1 + 2 + 1 = 7, 3 + 127 + 2 + 1 = 133
+    // = 0x85, 4 + 127 + 2 + 1 = 134 = 0x86 and 4 + 128 + 2 + 1 = 135 = 0x87.
+    [InlineData(1, 1, "3007", "028101", "0201", 9)]
+    [InlineData(127, 1, "308185", "02817F", "0201", 136)]
+    [InlineData(1, 127, "308185", "0201", "02817F", 136)]
+    [InlineData(127, 1, "308186", "0282007F", "0201", 137)]
+    [InlineData(1, 127, "308186", "0201", "0282007F", 137)]
+    [InlineData(128, 1, "308187", "02820080", "0201", 138)]
+    public void ReaderAndOracle_RefuseANonMinimalOrIndefiniteLengthAtTheBounds(
+        int rLength, int sLength, string sequenceHeaderHex, string rHeaderHex, string sHeaderHex, int encodedLength)
+    {
+        RefuseRespelledPairs(rLength, sLength, sequenceHeaderHex, rHeaderHex, sHeaderHex, encodedLength)
+            .Should().Be(ValuesWithContentLength(rLength).Length * ValuesWithContentLength(sLength).Length);
+    }
+
+    [Fact]
+    public void ReaderAndOracle_RefuseEveryNonMinimalLengthWithinTheBounds()
+    {
+        // The rows above at every length the reader's bounds allow: SEQUENCE content of 6 to 127
+        // bytes in 81 xx, 6 to 255 in 82 00 xx, and an INTEGER of 1 to 127 content bytes (next to a
+        // 1-byte one) in 81 xx and 82 00 xx. The expected headers are formatted from the lengths.
+        var inputs = 0;
+        for (var content = 6; content <= 255; content++)
+        {
+            var rLength = (content - 4) / 2;
+            var sLength = content - 4 - rLength;
+            var rHeader = Hex(0x02, rLength);
+            var sHeader = Hex(0x02, sLength);
+            if (content < 0x80)
+                inputs += RefuseRespelledPairs(rLength, sLength, Hex(0x30, 0x81, content), rHeader, sHeader, 3 + content);
+            inputs += RefuseRespelledPairs(rLength, sLength, Hex(0x30, 0x82, 0x00, content), rHeader, sHeader, 4 + content);
+        }
+
+        for (var length = 1; length <= 127; length++)
+        {
+            foreach (var integerHeader in new[] { Hex(0x02, 0x81, length), Hex(0x02, 0x82, 0x00, length) })
+            {
+                var content = integerHeader.Length / 2 + length + 3;
+                var sequenceHeader = content < 0x80 ? Hex(0x30, content) : Hex(0x30, 0x81, content);
+                var encodedLength = sequenceHeader.Length / 2 + content;
+                inputs += RefuseRespelledPairs(length, 1, sequenceHeader, integerHeader, "0201", encodedLength);
+                inputs += RefuseRespelledPairs(1, length, sequenceHeader, "0201", integerHeader, encodedLength);
+            }
+        }
+
+        // Each spelling over every pair of the sweep's values (two at 1 content byte, three above).
+        // SEQUENCE: 122 lengths in 81 xx, 4 + 6 + 120 * 9 = 1,090 inputs, and 250 in 82 00 xx,
+        // 4 + 6 + 248 * 9 = 2,242. INTEGER: 127 lengths, 2 forms, 2 sides, 4 * 4 + 126 * 4 * 6 = 3,040.
+        inputs.Should().Be(1_090 + 2_242 + 3_040);
+
+        static string Hex(params int[] octets) =>
+            string.Concat(octets.Select(octet => checked((byte)octet).ToString("X2", CultureInfo.InvariantCulture)));
+    }
+
+    // Every pair of the size sweep's values with these content lengths, under the given headers, of
+    // which at least one is not DER. Checks the input is the one described and only its spelling is
+    // wrong, then that the oracle and the reader both refuse it. Returns the number of inputs.
+    private static int RefuseRespelledPairs(
+        int rLength, int sLength, string sequenceHeaderHex, string rHeaderHex, string sHeaderHex, int encodedLength)
+    {
+        var sequenceHeader = Convert.FromHexString(sequenceHeaderHex);
+        var rHeader = Convert.FromHexString(rHeaderHex);
+        var sHeader = Convert.FromHexString(sHeaderHex);
+        var sOffset = sequenceHeader.Length + rHeader.Length + rLength;
+
+        // The DER of each pair is accepted exactly when it is within the reader's documented
+        // bounds: at most 127 content bytes for each INTEGER and 255 for the SEQUENCE.
+        var withinBounds = rLength <= 127 && sLength <= 127 && 2 + rLength + 2 + sLength <= 255;
+
+        var inputs = 0;
+        foreach (var r in ValuesWithContentLength(rLength))
+        {
+            foreach (var s in ValuesWithContentLength(sLength))
+            {
+                byte[] signature = [.. sequenceHeader, .. rHeader, .. Content(r), .. sHeader, .. Content(s)];
+                var hex = Convert.ToHexString(signature);
+
+                // Lesson L32: the length and the headers are the ones the row states, and each
+                // definite length is the number of bytes it heads, so the input is refused for its
+                // spelling and not for a length that does not match.
+                signature.Length.Should().Be(encodedLength, "the encoded length of {0}", hex);
+                Convert.ToHexString(signature, 0, sequenceHeader.Length + rHeader.Length)
+                    .Should().Be(sequenceHeaderHex + rHeaderHex, "the SEQUENCE and r headers of {0}", hex);
+                Convert.ToHexString(signature, sOffset, sHeader.Length).Should().Be(sHeaderHex, "the s header of {0}", hex);
+                DeclaredLength(sequenceHeader).Should().Be(signature.Length - sequenceHeader.Length, "the SEQUENCE length of {0}", hex);
+                if (DeclaredLength(rHeader) is { } rDeclared)
+                    rDeclared.Should().Be(rLength, "the r length of {0}", hex);
+                if (DeclaredLength(sHeader) is { } sDeclared)
+                    sDeclared.Should().Be(sLength, "the s length of {0}", hex);
+
+                // The same pair spelled in DER is a different byte string, and the reader and the
+                // oracle agree on it: both accept it within the bounds and refuse it beyond them.
+                var der = AsnWriterDer(r, s);
+                signature.Should().NotEqual(der, "{0} re-spells a header", hex);
+                Oracle(der).Should().Be(withinBounds, "the oracle on the DER of the pair in {0}", hex);
+                IsCanonical(der).Should().Be(withinBounds, "the reader on the DER of the pair in {0}", hex);
+
+                // Both refuse the re-spelled input, and so agree on it.
+                Oracle(signature).Should().BeFalse("the oracle refuses {0}", hex);
+                IsCanonical(signature).Should().BeFalse("the reader refuses {0}, as the oracle does", hex);
+                inputs++;
+            }
+        }
+        return inputs;
+    }
+
+    // The length a header written in this file declares: the short form, 81 and one octet, or 82
+    // and two octets; null for the indefinite marker 80, which declares none.
+    private static int? DeclaredLength(byte[] header) => header switch
+    {
+        [_, 0x80] => null,
+        [_, var length] when length < 0x80 => length,
+        [_, 0x81, var length] => length,
+        [_, 0x82, var high, var low] => (high << 8) | low,
+        _ => throw new ArgumentException("Not a header this file writes.", nameof(header)),
+    };
+
     [Theory]
     [InlineData(125, 126, "3081FF", 258, true)]
     [InlineData(126, 126, "30820100", 260, false)]

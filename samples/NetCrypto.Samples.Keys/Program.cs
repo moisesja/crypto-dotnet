@@ -98,7 +98,7 @@ Check(reference.KeyType == KeyType.Ed25519 && reference.MultibasePublicKey == ed
     "the decoded multikey gives a PublicKeyReference with the same type and multibase string");
 
 // Multikey.TryDecode checks the base, the codec, the length and the SEC1 prefix,
-// never the point. 0x02 || x with x = 1 has the length and prefix of a
+// never whether the point is on the curve. 0x02 || x with x = 1 has the length and prefix of a
 // compressed P-256 key, but no P-256 point has x = 1 (1 - 3 + b is not a square
 // mod p), so TryDecode accepts it and FromPublicKey refuses it.
 byte[] notAPoint = [0x02, .. new byte[31], 0x01];
