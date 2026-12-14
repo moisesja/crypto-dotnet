@@ -205,6 +205,74 @@ Convergence (L43): round 1 found no `src/` defect and no false claim; every item
 gap, applied directly. The `src/` edits since are XML docs, two exception messages and internal comments.
 No second round.
 
+## External review 1 (PR #146, moisesja, COMMENTED on `683037c`)
+
+[Review 6338468474](https://github.com/moisesja/crypto-dotnet/pull/146#pullrequestreview-6338468474): four
+required fixes, no inline comments, all six checks green on `683037c`. Each finding was checked
+against `683037c` before any change; none was refuted.
+
+| # | Finding | Verdict | Evidence on `683037c` | Fix |
+|---|---|---|---|---|
+| R1 | NFR-3 says every ECDSA key type accepts both S variants "in both signature formats"; secp256k1 has only compact `R‖S` | **Valid** (false claim) | `netcrypto-prd.md:2245`; `DefaultCryptoProvider.cs:54` ignores the format for secp256k1. README makes no format claim. The `ICryptoProvider` `Sign`/`Verify` summaries called secp256k1 DER or "non-ECDSA" (same contract, L42). | `f7c2b78` |
+| R2 | The DER test oracle bounds each INTEGER, not the 255-byte SEQUENCE | **Valid** (test gap) | Reproduced by `scratchpad/83-r1-oracle`: 125+126 content bytes → Oracle true, reader true (258 bytes); 126+126 → Oracle **true**, reader false (260 bytes, `30 82 01 00`). | `b4a0186` |
+| R3 | The signer and store "does not verify" messages blame non-canonical DER for every algorithm | **Valid** (false diagnostic) | `KeyInstanceSigner.cs:392–395`, `CapableInMemoryKeyStore.cs:1589–1594`; the algorithm table sets `Format = Der` for Ed25519, BLS and ECDH too. I added that clause in round 1 as "wording" and did not re-gate it (L62). | `f859734` |
+| R4 | The Keys sample imports the original key, not the decoded multikey | **Valid** | `samples/NetCrypto.Samples.Keys/Program.cs:86` used `FromPublicKey(KeyType.Ed25519, ed25519.PublicKey)`. | `1fb2b79` |
+
+- **R1:** the bullet keeps both S variants for all four curves and both formats for P-256, P-384 and
+  P-521 only; secp256k1 is "its only format, 64-byte compact `R‖S`, under either
+  `EcdsaSignatureFormat`". The `ICryptoProvider` summaries say the same. No CHANGELOG sentence
+  attributed DER to secp256k1.
+- **R2:** the oracle reads the SEQUENCE content length from its own `AsnReader` and refuses more than
+  255 bytes; two rows pin each side (125+126 accepted, 126+126 refused), and the agreement sweep
+  covers INTEGER contents 123–128 (which also reaches the oracle's INTEGER bound for the first time).
+- **R3 (decision: restrict, by identifier):** `KeyStoreAlgorithmTable.IsNistDerSignature` matches
+  `KeyStoreAlgorithms.Es256Der`/`Es384Der`/`Es512Der`, and both paths use it. For every other
+  algorithm the message ends "…may have signed with a different key." No caller value is added; the
+  store message still names only the validated alias. `KeyInstanceSigner.SignAsync`'s exception doc is
+  scoped the same way (L42). Tests: a signature under another key for all ten sign ids, in both paths
+  (20 rows), Ed25519 included.
+- **R4:** section 3 passes the decoded codec and key to `FromPublicKey(KeyTypeExtensions.FromMulticodec(…), …)`
+  and says Ed25519 is checked for length only; a P-256 multikey with x = 1 shows `TryDecode` accepting
+  and `FromPublicKey` refusing it (`ArgumentException`, `publicKey`). The README read-back paragraph
+  matches.
+
+**Revert proofs** (each restored and re-run green):
+
+| Fix | Mutant | Result |
+|---|---|---|
+| R2 | oracle's new SEQUENCE check removed | 2 of 166 fail: the 126+126 row ("Expected Oracle(signature) to be False … but found True") and `Reader_AgreesWithTheAsn1Oracle` |
+| R3 (a) | predicate always true (the shipped bug) | 14 of 20 fail, every non-DER row in both paths, at `NotContain("DER")`: "Did not expect message … to contain "DER" because 'es256k' signatures are not DER." Copied onto `683037c`, the new tests fail the same 14. |
+| R3 (b) | predicate always false | 6 of 20 fail, the DER rows, at `Contain("non-canonical DER encoding")` |
+| F1/F2 | reader mutants B (`>= 0x7F`) and E (`> 0x80`) | B: 5 fail; E: 4 fail; both at "Expected IsCanonical(signature) to be False because the reader refuses …, as the oracle does, but found True." |
+
+**Gate on the fix diff** (`683037c..1fb2b79`, fresh blocking adversarial agent, `scratchpad/83-r1-adv`,
+~50 min, 5/5 attacks): all ten sign ids through both paths with other-key, non-canonical, random and
+malformed signatures; the DER clause appears for exactly the three DER ids; exception type,
+`ParamName`, inner type and `KeyStoreError` identical to `683037c` on all 248 rows; no caller value in
+any message; no sibling message or doc names an encoding it does not cover; 126,252 oracle inputs, 0
+disagreements with the reader. **No `src/` defect and no false claim.**
+
+| # | Finding | Class | Verdict |
+|---|---|---|---|
+| F1 | Reader mutant B (`signature[2] >= 0x7F`, a 127-byte SEQUENCE in `81 7F` form) survives | test gap | Fixed (`9ebfe8e`): 22-row theory and a 6,372-input sweep of non-minimal headers. |
+| F2 | Reader mutant E (INTEGER length `> 0x80`, reads the `0x80` octet as 128) survives | test gap | Fixed (`9ebfe8e`). |
+| F3 | The non-DER message names only "a different key"; malformed signatures reach it too | wording | Not applied: both messages say "may", so they are true; the review asked for exactly this restriction; enumerating every cause is the mechanism-sentence pattern L43 warns about. |
+| F4 | Sample: "never the point", but `TryDecode` range-checks a P-521 x | wording | Fixed (`9ebfe8e`): "never whether the point is on the curve". |
+| F5 | `ICryptoProvider`: "ignore format", while an undefined format throws | wording (nit) | Not applied: the `<exception>` doc states it. |
+| F6 | The alias filter admits U+2028/2029/202E/FEFF/200B into store messages | pre-existing, NFR-3 compliant | Not in this diff; already a follow-up candidate from #139. |
+
+Convergence (L43): the gate found no `src/` defect or false claim; the later commit changes tests and
+one sample comment. No further round.
+
+**Verification on `9ebfe8e`:** build `-warnaserror` 0 warnings / 0 errors; `dotnet test NetCrypto.sln -c Release
+--no-build --filter "Category!=BbsAbsent"`: NetCrypto.Tests 3,604 passed (3,559 + 45: 20 message rows, 2
+oracle rows, 23 header rows), ExternalStore.Tests 49 passed; all eleven samples exit 0 with no `FAILED`
+(Keys 39 `[ok]`); `ApiCoverageCheck` "API coverage OK"; `DerSignatureCanonicality`,
+`KeyInstanceSignerTests` and `CapableKeyStoreBoundaryTests` under sv-SE: 482 passed ("Total time:
+10,0927 Seconds"). Logs: `scratchpad/83-final4/`.
+
+Lesson L62 records the pattern behind R1 and R3.
+
 ## Follow-up candidates (not filed)
 
 - `ICryptoProvider.DeriveSharedSecret` docs are stale: the `keyType` list says "P-521 added in issue #61"

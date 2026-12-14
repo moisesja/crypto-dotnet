@@ -1181,3 +1181,32 @@ matches them.
 [`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) has no step for message
 content — proposed: "to show a message omits the input, compare it with the message for a different
 input". See [[L30]], [[L41]].
+
+## L62 — A sentence written for one case is read on every path that reaches it
+
+PR #146's external review found three problems, and two had one cause. A gate had found that a
+non-canonical DER signature from a store got a misleading message. I appended "or returned a
+non-canonical DER encoding" to the two "does not verify" messages, called the edit wording, and
+sent it past no gate. Those messages fire for all ten signing algorithms, and seven of them have
+no DER. The same review found NFR-3's new bullet saying every ECDSA key type accepts both S
+variants "in both signature formats". That holds for the three NIST curves; secp256k1 has one
+format. I wrote both sentences with the NIST DER case in mind and put them where every case reads
+them.
+
+The third problem was the DER test oracle. It modelled the reader's limit on each INTEGER but not
+its 255-byte limit on the SEQUENCE, and its sweep reached neither, so "the reader agrees with the
+oracle" held only over inputs that could not tell them apart. The pass on the fix then found two
+more header mutants at the same boundary.
+
+Before adding a clause to a message or an item to a list, enumerate what reaches that sentence
+(every algorithm id through the path, every key type the list covers) and check it for each one.
+A change to a `src/` message made in answer to a finding is code, and it goes back through the
+gate. An oracle that stands in for a reader models every limit the reader documents, and its
+sweep crosses each one.
+
+→ Rule: [[L19]] (a fix for a finding is new code), [[L41]]. NFR-3 ("Caller text in exception
+messages") governs what a message may contain, not whether it is true on every path that reaches
+it. Proposed for the [`adversarial-pass`](../.claude/skills/adversarial-pass/SKILL.md) checklist:
+"for each message or doc sentence the change adds, list the inputs that reach it and check that it
+holds for each". See [[L43]] and
+[the review](https://github.com/moisesja/crypto-dotnet/pull/146#pullrequestreview-6338468474).
