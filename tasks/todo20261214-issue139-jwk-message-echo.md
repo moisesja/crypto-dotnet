@@ -130,8 +130,9 @@ Observations recorded as follow-up candidates (outside this issue's contract, no
       missing-y precedence note (`0d201a6`), as the orchestrator asked after #144's review.
 - [x] Build Release `-warnaserror`; full native-enabled suite; all eleven samples; `ApiCoverageCheck`; new
       tests under sv-SE — on `ad78cd3` (Review).
-- [ ] Commit, push, open the PR against `main` (no closing keywords); confirm `closingIssuesReferences`
-      is empty.
+- [x] Commit, push, open the PR against `main` (no closing keywords); confirm `closingIssuesReferences`
+      is empty: PR #145, opened at head `66a447c`, base `main` @ `ba6809b`;
+      `gh pr view 145 --json closingIssuesReferences` → `[]`.
 
 ## Revert proofs
 
