@@ -167,6 +167,8 @@ passed (3194 + 44 new: 43 rows and the tripwire), ExternalStore.Tests 49 passed,
 (14 `[ok]`), Keys (35 `[ok]`), Signing, Signers, EvmSigning, KeyAgreement, CapableKeyStore exit 0.
 `dotnet run --project tools/ApiCoverageCheck -c Release --no-build -- samples`: "API coverage OK".
 
+**After forward-merging #143 at `9e79f29` (merge `d0c5f4c`; #143 added a test-only sv-SE fix and its plan):** build 0 warnings / 0 errors; NetCrypto.Tests 3238 passed, ExternalStore.Tests 49 passed; `JwkConverterTests` and `KeyTypeDispatchTests` under sv-SE 167 passed ("Total time: 4,7588 Seconds"); Jwk sample 14 `[ok]`, exit 0.
+
 Suite duration follows machine load, not this change: 42 s idle on the base, 6.5 min and 17 min on head
 while gate agents were building and running in parallel. A TRX profile shows the JWK tests take about 2 s
 in total, and the slowest tests are the existing thread-safety and concurrency ones.
