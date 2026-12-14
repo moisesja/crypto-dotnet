@@ -1,15 +1,20 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using FluentAssertions;
 using NBitcoin.Secp256k1;
+using NetCrypto.Tests.NonFunctional;
 
 namespace NetCrypto.Tests.Crypto;
 
 /// <summary>
 /// Issue #138: the secp256k1 gate (<c>KeyTypeExtensions.TryParseSecp256k1PublicKey</c>) checks the
-/// SEC1 grammar on a private copy of the key and hands that copy to the parse step. These tests pass
-/// the parse step in, so they see which buffer reaches it, without a race:
+/// SEC1 grammar on a private copy of the key and hands that copy to the parse step. Most of these
+/// tests pass the parse step in, so they see which buffer reaches it, without a race:
 /// <see cref="Sec1PrefixChangingDuringCallTests"/> covers the same property through the public
-/// methods, but only when its writer thread happens to run at the moment of the parse.
+/// methods, but only when its writer thread happens to run at the moment of the parse. Two read the
+/// compiled code instead: NBitcoin's public-key parser is called only from the parse step that
+/// production code passes in and from <c>DefaultCryptoProvider.VerifySecp256k1</c> (issue #83), and
+/// the two-argument overload that production code calls hands the caller's span only to the gate.
 /// </summary>
 public class Secp256k1PublicKeyGateTests
 {
@@ -50,7 +55,7 @@ public class Secp256k1PublicKeyGateTests
             out var pubKey);
 
         overlapped.Should().BeFalse("the parser must receive the gate's copy, never the caller's memory");
-        received.Should().Equal(original, "the parser receives the bytes the gate checked");
+        received.Should().Equal(original, "the parser receives the caller's bytes as they were before the call");
         accepted.Should().BeTrue();
         Encode(pubKey, original.Length).Should().Equal(original);
     }
@@ -78,7 +83,7 @@ public class Secp256k1PublicKeyGateTests
     [Theory]
     [MemberData(nameof(InGrammar))]
     [MemberData(nameof(OutsideGrammar))]
-    public void Gate_NBitcoinParserOverload_AgreesWithTheTwoArgumentGate(byte lead, int length)
+    public void Gate_BothOverloadsParsingWithNBitcoin_AgreeOnInputThatDoesNotChange(byte lead, int length)
     {
         var input = Encoding(lead, length);
 
@@ -90,6 +95,76 @@ public class Secp256k1PublicKeyGateTests
 
         actual.Should().Be(expected);
         Encode(actualKey, length).Should().Equal(Encode(expectedKey, length));
+    }
+
+    [Fact]
+    public void OnlyTheGateParseStepAndVerifySecp256k1_CallNBitcoinsPublicKeyParser()
+    {
+        // The tests above pass their own parse step, so they cannot see a two-argument overload
+        // that checks the caller's span and then parses that span with NBitcoin directly (the
+        // original bug). The compiled code shows it: NBitcoin's parser would be called from
+        // somewhere other than the gate's parse step.
+        // NBitcoin.Secp256k1 4.0.0's public methods that build an ECPubKey from encoded bytes.
+        // TryCreateRawFormat takes X ‖ Y with no prefix and does not check that the point is on
+        // the curve.
+        var parsers = typeof(ECPubKey).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(method => method.Name is nameof(ECPubKey.Create) or nameof(ECPubKey.TryCreate)
+                or nameof(ECPubKey.TryCreateRawFormat))
+            .Concat(typeof(Context).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .Where(method => method.Name is nameof(Context.CreatePubKey) or nameof(Context.TryCreatePubKey)))
+            .ToList<MethodBase>();
+        parsers.Should().HaveCount(7, "precondition: ECPubKey.Create (two overloads), ECPubKey.TryCreate, " +
+            "ECPubKey.TryCreateRawFormat, Context.CreatePubKey and Context.TryCreatePubKey (two overloads)");
+
+        var callers = RandomSourceWiringTests.Calls
+            .Where(call => parsers.Contains(call.Callee))
+            .Select(call => $"{call.Caller.DeclaringType!.FullName}.{call.Caller.Name}")
+            .Distinct();
+
+        callers.Should().BeEquivalentTo(
+            new[] { "NetCrypto.KeyTypeExtensions.ParseWithNBitcoin", "NetCrypto.DefaultCryptoProvider.VerifySecp256k1" },
+            "every other parse of a secp256k1 public key must go through the gate; VerifySecp256k1 parses " +
+            "the caller's key directly, which issue #83 tracks and will remove from this list");
+    }
+
+    [Fact]
+    public void TwoArgumentOverload_OnlyPassesTheNBitcoinParseStepToTheGate()
+    {
+        // The test above cannot see a two-argument overload that checks the caller's span and then
+        // calls the NBitcoin parse step on that span itself, because the set of callers of NBitcoin
+        // does not change. So this pins the wiring the production callers rely on: the overload
+        // reads the parse step from its field and calls the three-argument gate, and only the
+        // field's initializer refers to the parse step's method.
+        const BindingFlags Declared = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        var overloads = typeof(KeyTypeExtensions).GetMethods(Declared)
+            .Where(method => method.Name == nameof(KeyTypeExtensions.TryParseSecp256k1PublicKey))
+            .ToList();
+        overloads.Should().HaveCount(2, "precondition: the gate and its two-argument overload");
+        var forwarder = overloads.Single(method => method.GetParameters().Length == 2);
+        var gate = overloads.Single(method => method.GetParameters().Length == 3);
+        var parserField = typeof(KeyTypeExtensions).GetField("NBitcoinParser", Declared);
+        var parseStep = typeof(KeyTypeExtensions).GetMethod("ParseWithNBitcoin", Declared);
+        parserField.Should().NotBeNull("precondition: the NBitcoin parse step is held in a field");
+        parseStep.Should().NotBeNull("precondition: the NBitcoin parse step is a method");
+
+        var referenced = RandomSourceWiringTests.Instructions(forwarder)
+            .Select(instruction => instruction.Member)
+            .OfType<MemberInfo>()
+            .Select(Name)
+            .Distinct();
+        referenced.Should().BeEquivalentTo(new[] { Name(parserField!), Name(gate) },
+            "the two-argument overload must hand the caller's span to the gate, never to a parser");
+
+        var referrers = RandomSourceWiringTests.Calls
+            .Where(call => call.Callee.Module == parseStep!.Module && call.Callee.MetadataToken == parseStep.MetadataToken)
+            .Select(call => $"{call.Caller.DeclaringType!.FullName}.{call.Caller.Name}")
+            .Distinct();
+        referrers.Should().BeEquivalentTo(new[] { "NetCrypto.KeyTypeExtensions..cctor" },
+            "only the field initializer may refer to the NBitcoin parse step");
+
+        static string Name(MemberInfo member) => member is MethodBase method
+            ? $"{member.DeclaringType!.Name}.{member.Name}({method.GetParameters().Length} parameters)"
+            : $"{member.DeclaringType!.Name}.{member.Name}";
     }
 
     /// <summary>
