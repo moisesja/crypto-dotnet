@@ -43,7 +43,8 @@ Console.WriteLine(keyPair.MultibasePublicKey); // z6Mk... (multicodec + base58bt
 To read a `MultibasePublicKey` back, use `NetCid.Multikey.TryDecode(value, out var codec, out var key)`.
 It is the strict inverse, so one key has one string: it refuses any other base, a non-minimal varint,
 a non-key multicodec, a wrong length and an EC key that is not compressed. It does not check the
-point, so pass `KeyTypeExtensions.FromMulticodec(codec)` and `key` to `IKeyGenerator.FromPublicKey`.
+point, so pass `KeyTypeExtensions.FromMulticodec(codec)` and `key` to `IKeyGenerator.FromPublicKey`,
+which checks the point for the EC and BLS key types and the length only for Ed25519 and X25519.
 Do not read keys with `NetCid.Multibase.Decode`: it also reads base32 and base36 (each in any case,
 mixed case included) and base64url, so several strings decode to the same key.
 

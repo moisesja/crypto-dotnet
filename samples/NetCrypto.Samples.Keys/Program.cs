@@ -83,13 +83,39 @@ Console.WriteLine("=== 3. PublicKeyReference — FromPublicKey (no private mater
 // wrong lengths or off-curve points throw ArgumentException instead of
 // propagating garbage into multibase/JWK output. Uncompressed EC points can
 // be converted first with KeyTypeExtensions.NormalizeToCompressed.
-var reference = keyGenerator.FromPublicKey(KeyType.Ed25519, ed25519.PublicKey);
+//
+// This is the second half of reading a multikey: the codec and key that
+// Multikey.TryDecode returned in section 2 go to FromPublicKey, with the key
+// type taken from the codec. For an Ed25519 key that checks the length only
+// (any 32 bytes are accepted); for an EC key it checks the point, as the P-256
+// example below shows.
+var reference = keyGenerator.FromPublicKey(KeyTypeExtensions.FromMulticodec(decodedCodec), decodedKey);
 
 Console.WriteLine($"  KeyType:            {reference.KeyType}");
 Console.WriteLine($"  MultibasePublicKey: {reference.MultibasePublicKey}");
 // Both sides must agree on the encoded form, or identifiers would diverge.
-Check(reference.MultibasePublicKey == ed25519.MultibasePublicKey,
-    "KeyPair and PublicKeyReference encode the same multibase string");
+Check(reference.KeyType == KeyType.Ed25519 && reference.MultibasePublicKey == ed25519.MultibasePublicKey,
+    "the decoded multikey gives a PublicKeyReference with the same type and multibase string");
+
+// Multikey.TryDecode checks the base, the codec, the length and the SEC1 prefix,
+// never the point. 0x02 || x with x = 1 has the length and prefix of a
+// compressed P-256 key, but no P-256 point has x = 1 (1 - 3 + b is not a square
+// mod p), so TryDecode accepts it and FromPublicKey refuses it.
+byte[] notAPoint = [0x02, .. new byte[31], 0x01];
+var notAPointMultikey = Multikey.Encode(KeyType.P256.GetMulticodec(), notAPoint);
+Check(Multikey.TryDecode(notAPointMultikey, out var p256Codec, out var p256Key)
+      && KeyTypeExtensions.FromMulticodec(p256Codec) == KeyType.P256,
+    "Multikey.TryDecode accepts a P-256 multikey whose key is not a point");
+try
+{
+    keyGenerator.FromPublicKey(KeyTypeExtensions.FromMulticodec(p256Codec), p256Key);
+    Check(false, "FromPublicKey refuses the P-256 key that is not a point");
+}
+catch (ArgumentException ex) when (ex.ParamName == "publicKey")
+{
+    Console.WriteLine($"  P-256 key with x = 1:  refused by FromPublicKey ({ex.GetType().Name}, {ex.ParamName})");
+    Check(true, "FromPublicKey refuses the P-256 key that is not a point");
+}
 Console.WriteLine();
 
 // -------------------------------------------------------
