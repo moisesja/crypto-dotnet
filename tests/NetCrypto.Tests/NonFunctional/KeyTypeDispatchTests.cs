@@ -1105,7 +1105,10 @@ public class KeyTypeDispatchTests
         thrown.Message.Should().Be($"Key type {(int)keyType} is not a defined KeyType. (Parameter 'KeyType')");
         thrown.InnerException.Should().BeNull("the record's exception reaches the caller unwrapped");
 
-        string WithKeyType(int value) => Replaced(json, $"\"KeyType\":{(int)KeyType.P256}}}", $"\"KeyType\":{value}}}");
+        // Each number is written as its JSON token, not in the current culture: under sv-SE −1 formats
+        // with U+2212 MINUS SIGN, which is not JSON, and Deserialize would throw before the record runs.
+        string WithKeyType(int value) => Replaced(
+            json, $"\"KeyType\":{JsonSerializer.Serialize((int)KeyType.P256)}}}", $"\"KeyType\":{JsonSerializer.Serialize(value)}}}");
     }
 
     [Theory]
@@ -1134,8 +1137,9 @@ public class KeyTypeDispatchTests
         thrown.Message.Should().Be($"Profile {(int)profile} is not a defined BbsPseudonymProfile. (Parameter 'Profile')");
         thrown.InnerException.Should().BeNull("the record's exception reaches the caller unwrapped");
 
-        string WithProfile(int value) =>
-            Replaced(json, $"\"Profile\":{(int)BbsPseudonymProfile.Pseudonym},", $"\"Profile\":{value},");
+        // Each number is written as its JSON token, not in the current culture (see WithKeyType).
+        string WithProfile(int value) => Replaced(
+            json, $"\"Profile\":{JsonSerializer.Serialize((int)BbsPseudonymProfile.Pseudonym)},", $"\"Profile\":{JsonSerializer.Serialize(value)},");
     }
 
     // The JSON with its one occurrence of a member replaced.
