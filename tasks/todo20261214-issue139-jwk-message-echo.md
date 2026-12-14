@@ -1,10 +1,12 @@
 # Issue #139 — `ExtractPublicKey` echoes caller-supplied `kty` and `crv` into exception messages
 
-Branch `fix/jwk-message-echo-issue-139`, worktree `/private/tmp/netcrypto-2.0.0-issue-139`, stacked on
-PR #144 (issue #140, `fix/jwk-empty-ec-coordinate-issue-140`) at `7ddb6fb`, which is stacked on PR #143
-(issue #78). Fourth of five stacked issues in the milestone 2.0.0 round-2 plan, which lives only in the
+Branch `fix/jwk-message-echo-issue-139`, worktree `/private/tmp/netcrypto-2.0.0-issue-139`. Started
+stacked on PR #144 (issue #140, `fix/jwk-empty-ec-coordinate-issue-140`) at `7ddb6fb`, which was stacked
+on PR #143 (issue #78). Forward-merged #144's later heads `f8fa89f` (`54a992c`) and `3012449`
+(`4691541`); after #143 merged at `8959450` and #144 merged at `ba6809b`, merged `origin/main` at `ba6809b`
+(`6ce0b10`). Fourth of five stacked issues in the milestone 2.0.0 round-2 plan, which lives only in the
 main checkout and is not committed on any branch. The owner approved that plan on 2026-12-13, so this
-issue has no separate plan gate. The PR targets `fix/jwk-empty-ec-coordinate-issue-140`.
+issue has no separate plan gate. The PR targets `main`.
 
 ## Contract
 
@@ -16,9 +18,16 @@ issue has no separate plan gate. The PR targets `fix/jwk-empty-ec-coordinate-iss
 
   No truncate-and-escape sanitizer. `ParamName` stays `jwk` (#113). Exception type stays
   `ArgumentException`.
-- **General rule, stated in NFR-3:** an exception message never echoes untrusted caller text taken
-  from a parsed document. A message may carry fixed text, names the method has matched the input
-  against, lengths, counts and enum values.
+- **General rule, stated in NFR-3:** a message NetCrypto builds never repeats caller-supplied text the
+  method has not matched against a supported name or validated. A message may carry fixed text, a name
+  the input matched, lengths, counts, and enum or codec values. Key-store identifiers appear in messages
+  only after validation (≤ 512 characters, an alias in `CapableInMemoryKeyStore` ≤ 512 UTF-8 bytes, no
+  control characters, no unpaired surrogates). Exceptions from caller-supplied code keep their own
+  messages.
+- **HKDF (sibling found by the sweep, L42).** `Hkdf.Extract`/`Expand`/`DeriveKey` refuse an unsupported
+  `HashAlgorithmName` with `Unsupported hash algorithm; expected one of SHA256, SHA384, SHA512.` — the
+  `Name` values the method matches, since `HashAlgorithmName` compares `Name` ordinally and a caller's
+  `"SHA-256"` is refused.
 - **Sibling sites in the same method (L42).** The BLS point message and the EC coordinate-width
   message interpolate `jwk.Crv` after it matched a supported name. On the base they read
   `jwk.Crv` again, so a writer that rewrites the JWK during the call could put any text there.
@@ -113,12 +122,16 @@ Observations recorded as follow-up candidates (outside this issue's contract, no
 - [x] Docs (`490941b`): NFR-3 rule; FR-8 #113 criterion; `ExtractPublicKey` XML doc; CHANGELOG `[Unreleased]`
       `### Security` (#139) and the #113 bullet's "message text unchanged" sentence; Jwk sample
       section 6 shows the unsupported-curve message.
-- [ ] Build Release `-warnaserror`; full native-enabled suite; Jwk and Keys samples (and the other
-      samples); `ApiCoverageCheck`; new tests under sv-SE.
-- [ ] Gate: `adversarial-pass` (fresh blocking agent).
-- [ ] Gate: `input-validation-sweep` (fresh blocking agent).
-- [ ] Commit, push, open the PR against `fix/jwk-empty-ec-coordinate-issue-140` (no closing keywords);
-      confirm `closingIssuesReferences` is empty.
+- [x] Gate: `adversarial-pass`, two rounds (fresh blocking agents).
+- [x] Gate: `input-validation-sweep`, two rounds (fresh blocking agents).
+- [x] Applied the gates' wording and test-gap items (`a45d04a`, `24e93a1`, `c411d34`, `ad78cd3`), each new
+      test with its own revert proof.
+- [x] Merged `origin/main` at `ba6809b` (`6ce0b10`); docs-only correction of the #140 plan's empty-x /
+      missing-y precedence note (`0d201a6`), as the orchestrator asked after #144's review.
+- [x] Build Release `-warnaserror`; full native-enabled suite; all eleven samples; `ApiCoverageCheck`; new
+      tests under sv-SE — on `ad78cd3` (Review).
+- [ ] Commit, push, open the PR against `main` (no closing keywords); confirm `closingIssuesReferences`
+      is empty.
 
 ## Revert proofs
 
@@ -150,10 +163,119 @@ new `JwkConverterMessageTests`, `JwkConverterTests` and the #113 `ExtractPublicK
 Every failure is at the intended assertion line, not at the setup checks (the unmodified JWK is
 accepted; SHA-256 with the same arguments succeeds; `ThrowExactly`/`WithParameterName`).
 
+**Tests added after gate round 1** (`a45d04a`; `scratchpad/139-r1fix/copy/`; filter the two classes, 35
+tests):
+
+| Mutation | Failing tests | First failure line |
+| --- | --- | --- |
+| V1: OKP refusal appends 7 printable characters of `crv` | the 3 OKP message rows | the new value-independence `Be(...)` line; the older assertions passed (7 `Z`s, no control characters, no marker) |
+| V2: same for HKDF | 6 (1 MiB and control rows × 3) | the value-independence line |
+| V3: unsupported-`kty` refusal gets an inner exception carrying the value | the 4 `kty` rows | `InnerException.Should().BeNull` in `Refusal` |
+| V4: a second `crv` read through a new internal helper class in NetCrypto | the tripwire | "… `JwkCurveNames.Of.get_Crv` …" |
+| V5: HKDF message back to `SHA-256, SHA-384, SHA-512` | the 3 drift rows | "Expected listed[0] to be "SHA256" … but "SHA-256"" |
+| extra: HKDF refusal puts the name in `Data` | all 9 HKDF refusal rows | `Data.Count.Should().Be(0)` |
+
+**Tests added after gate round 2** (`c411d34`; `scratchpad/139-r2fix/copy/`; the two classes plus
+`JwkConverterTests`, 138 tests). The previous test files survive P1, P2 and P3 (117/117 pass):
+
+| Mutation | Failing tests | First failure line |
+| --- | --- | --- |
+| P1: OKP/EC/`kty` echo a value of ≤ 10 characters of `[A-Za-z0-9-]` | 9 | value independence: "Expected message to be "Unsupported EC curve 'P-192'; …"" |
+| P2: HKDF echoes a name of 4–10 alphanumeric characters | 15 | value independence: "Expected message to be "Unsupported hash algorithm 'SHA1'; …"" |
+| P3: unsupported-EC-curve refusal appends `jwk.Kid` | 2 | "Expected message.Where(c => c is '\r' or …) to be empty" (the `kid` plant) |
+| P4: coordinate refusal appends the coordinate | 6 | coordinate theory, value independence; without that line, length 1048637 > 256 and CR/LF |
+| P4b: inner `FormatException(value)` | 6 | inner-chain checks: "FormatException message … found 1048576"; CR/LF/NUL/ESC |
+| P5a / P5b: width refusal passes `"EC"` / BLS message uses `"BLS"` | 4 / 2 | ""…a EC coordinate is 48 bytes…" to contain "a P-384 coordinate"" / "…valid BLS public key…" |
+| P6: `GetHashLength` accepts `"SHA-256"` | 3 | "Expected type to be System.ArgumentException, but found System.ArgumentOutOfRangeException" |
+
+The JWK sample's check (two different unsupported curves get the same message) fails by construction for
+any echo of the value; that is source-reviewed, not run as a mutant.
+
 ## Gates
 
-(Filled in as run.)
+Every gate agent was a fresh, blocking call with its own scratch directory and private archive copies of
+the revisions it compared, given the code and the contract (NFR-3, FR-8, FR-4), not my conclusions.
+
+**Round 1, on `f8d07f4`.** Adversarial pass (`scratchpad/139-adv1/`, about 15 min): 3,405 echo calls over
+every JWK member and 46 HKDF names, checking `Message`, the inner chain, `ToString()`, `Data` and every
+public string property — no hits; 31.5 million calls under 3 writer threads for 150 s — 0 echoes, 0
+forbidden types, 0 inconsistent keys (the same probe found 382,596 echoes on base in 60 s); a 2,904-case
+base/head differential — identical outcomes, only the four refusal messages differ; sv-SE and tr-TR
+confirmed in the test host. Input-validation sweep (`scratchpad/139-ivs1/`, about 10 min): three families
+on both methods, every documented fault reached except `TypeInitializationException` (needs blst
+unloadable), the whole public surface against the new rule, work before rejection (1 MiB `kty`: 784 B and
+3 µs on head against 2.1 MB on base).
+
+| # | Finding | Class | Action |
+| --- | --- | --- | --- |
+| A1 | CHANGELOG said `ExtractPublicKey` "no longer repeats the JWK's `kty` or `crv`"; the width message still names the matched curve | false claim (doc) | `24e93a1`: "an unsupported `kty` or `crv`" |
+| A2 | NFR-3 "a value the method does not support … is never repeated" read as universal; `FromMulticodec` and enum refusals print the number | wording | `24e93a1`: scoped to caller text |
+| A3 | FR-4 and the HKDF message said `SHA-256`, but a caller's `"SHA-256"` is refused | wording, message text in `src` | `a45d04a`: message lists `SHA256, SHA384, SHA512`; FR-4 says compared by `Name` |
+| A4 | sample section 6 said "two ways" then added a third | wording | `24e93a1` |
+| A5 | code comment: a rewriting caller "cannot change what a later message says" — too broad | wording | `a45d04a` |
+| A6 | drift tests' comments/`because` claimed accepted ⊆ listed, which they cannot check | test claim | `a45d04a`: narrowed |
+| A7 | mutants echoing a short or sanitized prefix survived (M2/M3/M12/M13) | test gap | `a45d04a`: value independence |
+| A8 | echo through `InnerException` or `Data` survived (M9/M10) | test gap | `a45d04a`: both asserted empty |
+| A9 | a second `crv` read through a helper class outside `JwkConverter` survived the tripwire (M5b) | test gap | `a45d04a`: tripwire scans the whole assembly |
+| A10 | accepting an unlisted alias (`secp256r1`, `"SHA-256"`) survives | test gap needing every string | claim narrowed (A6); listed survivor |
+| A11 | sample check passed under an echo of a short raw prefix | test gap | `24e93a1`, then `ad78cd3` (same message for two curves) |
+| S1 | NFR-3 cited FR-7b rule 12 for the whole identifier list | wording | `24e93a1` |
+| S2 | `Hkdf.Expand`'s short-`prk` fault and `ExtractPublicKey`'s `TypeInitializationException` have no committed test | pre-existing test gaps, other contract | follow-up candidates |
+| S3 | NetCid refuses valid base64url over 4,096 characters as "not valid base64url"; `"u" + value` costs 2 MB per 1 MiB coordinate before refusal | pre-existing | follow-up candidate (already raised by #140) |
+
+**Round 2, on `0d201a6`** (run because of A1 and the `src` message change A3). Adversarial pass
+(`scratchpad/139-adv2/`, about 18 min): every sentence the issue added checked for counterexamples; echo
+channels and 4 million concurrent-writer calls — 0 leaks (positive control on base: 1.1 million); 3,245-case
+differential identical apart from the four messages; mutants: prefix and sanitized echoes, inner/`Data`
+echoes, second reads via another type, a local function, a lambda or an expression tree, list drift and
+`ParamName` changes all killed. Input-validation sweep (`scratchpad/139-ivs2/`, about 7 min): 136 cases
+identical in type and `ParamName` on base and head; every documented fault reached (except
+`TypeInitializationException`); NFR-3 paragraph checked sentence by sentence against the public surface.
+No `src` defect and no false claim in either agent's report.
+
+| # | Finding | Class | Action |
+| --- | --- | --- | --- |
+| B1 | NFR-3 "unsupported caller text … never repeated" vs the store repeating a validated, unsupported algorithm id | wording | `ad78cd3`: names the values it covers; identifiers, an unsupported algorithm id included, may appear once validated |
+| B2 | "store messages" too narrow: `KeyInstanceSigner` and `KeyStoreCapabilitySet` also print validated identifiers | wording | `ad78cd3` |
+| B3 | test comment said `ToString()` prints `Data` | wording | `c411d34` |
+| B4 | sample "two ways" / "third refusal" | wording | `ad78cd3` |
+| B5 | tripwire name said "caller"; the helpers call the setters | wording | `c411d34`: `…OnlyNetCryptoReaderOfKtyAndCrv_OneReadEach` |
+| B6 | `Hkdf` exception docs said "SHA-256" | wording | `ad78cd3`: name the `HashAlgorithmName` values, compared by `Name` |
+| B7 | an echo only of values ≤ 10 characters survived (references were 11 and 3 characters long) | test gap | `c411d34`: references `Ed448`, `P-192`, `RSA`, `SHA1` |
+| B8 | an echo of `x`, `y` or `kid`, or an inner exception carrying `x`, survived the whole suite | test gap | `c411d34`: `kid` plant; coordinate theory over the inner chain |
+| B9 | the sample check passed under `Unsupported EC curve 'P-19'` | test gap | `ad78cd3` |
+| B10 | no test that a later message names the matched curve; none that other spellings of SHA256 are refused | test gap | `c411d34` |
+| B11 | survivors needing more machinery: a second `crv` read by reflection; `jwk.ToString()` in a message; echo through `HelpLink`/`Source` (not printed by `ToString()`) | listed survivors | not chased (L23) |
+
+Convergence (L43): round 2 found no `src` defect and no false claim, so its wording and test-gap items
+were applied directly and no third round was run. The only `src` changes after round 2 are XML docs in
+`Hkdf.cs` and a test name in a `JwkConverter.cs` comment.
+
+Not run: the blst-missing `TypeInitializationException` path; Windows and Linux (CI covers them).
 
 ## Review
 
-(Filled in at the end.)
+All results macOS arm64, .NET SDK 10.0.404, Release, native `libzkryptium_ffi.dylib` built in this
+worktree with `cargo build --release --locked`.
+
+**Baseline on `7ddb6fb`:** build 0 warnings / 0 errors; NetCrypto.Tests 3238 passed, ExternalStore.Tests 49.
+
+**Final, on `ad78cd3`** (after the merge of `origin/main` at `ba6809b`; clean tree):
+- `dotnet build NetCrypto.sln -c Release -warnaserror`: 0 warnings, 0 errors.
+- `dotnet test NetCrypto.sln -c Release --no-build --filter "Category!=BbsAbsent"`: NetCrypto.Tests 3281
+  passed (3238 + 43: 25 in `JwkConverterMessageTests`, 18 in `HkdfTests`), ExternalStore.Tests 49 passed.
+- `JwkConverterMessageTests` and `HkdfTests` with `--environment LANG=sv_SE.UTF-8 --environment
+  LC_ALL=sv_SE.UTF-8`: 56 passed. Earlier probes in the test host showed the culture as sv-SE.
+- All eleven samples exit 0: Jwk 15 `[ok]`, Keys 35, Hashing 14, Bbs 28, DependencyInjection 16; Signing,
+  Signers, EvmSigning, KeyAgreement, CapableKeyStore and Encryption print no `[ok]` lines. No `[FAIL]`.
+- `dotnet run --project tools/ApiCoverageCheck -c Release --no-build -- samples`: "API coverage OK".
+- Logs: `scratchpad/139-final/`.
+
+Not run locally: the no-native leg and Windows/Linux; CI covers them.
+
+Follow-up candidates (not filed): U+2028/U+2029/U+202E pass `KeyStoreIdentifier` and appear in store
+messages; negative numbers in messages use U+2212 under sv-SE; `StoredKeyInfo.Alias` is unvalidated (its
+record `ToString()` prints it); `KeyInstanceSigner` checks `info.Alias` with no length bound and reports
+the store's refusal as `Unavailable`; `Hkdf.Expand`'s short-`prk` `ArgumentException(prk)` and
+`ExtractPublicKey`'s `TypeInitializationException` have no committed test; NetCid's 4,096-character cap
+gives a misleading "not valid base64url" and costs 2 MB per 1 MiB coordinate before refusal.

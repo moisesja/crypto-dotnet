@@ -1159,3 +1159,25 @@ otherwise.
 and say to refer to it in plain text, never as a link or path. Before opening a PR, check
 the task plan's relative links against the branch tree. See [[L39]] and
 [[L51]].
+
+## L61 — "The message omits the input" needs a second input to compare with
+
+#139 removed caller text from refusal messages. The first tests fed a 1 MiB value and a value with
+control characters, then checked that the message was short, held no control character and did not
+contain a run of eight `Z`s or the planted words. A mutant that echoed the first seven printable
+characters passed every one of them. The fix was to assert that the message equals the message for
+another unsupported value. The second round then showed the reference values ("unsupported", `MD5`)
+sat outside a mutant that echoed only values of 4 to 10 characters, so the references became realistic
+names (`P-192`, `RSA`, `SHA1`). An absence check covers only the marker it looks for; equality with
+another input's message covers every echo that differs between the two.
+
+The same change made one message misleading. `Hkdf` used to say "Unsupported hash algorithm 'SHA-256'.
+Supported: SHA-256, …"; without the echo, a caller who passed "SHA-256" read "expected one of SHA-256".
+`HashAlgorithmName` compares `Name` ordinally, so the message now lists `SHA256, SHA384, SHA512`. When a
+message stops showing the caller's value, the names it lists must be spelled exactly as the method
+matches them.
+
+→ Rule: NFR-3 ("Caller text in exception messages"). The
+[`input-validation-sweep`](../.claude/skills/input-validation-sweep/SKILL.md) has no step for message
+content — proposed: "to show a message omits the input, compare it with the message for a different
+input". See [[L30]], [[L41]].
