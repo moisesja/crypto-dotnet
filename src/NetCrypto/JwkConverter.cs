@@ -11,7 +11,9 @@ public static class JwkConverter
 {
     /// <summary>Convert a key type and raw public key bytes to a public-only JWK.</summary>
     /// <remarks>
-    /// For EC key types the point is checked as the exceptions below describe. For OKP keys
+    /// For EC key types the point is checked as the exceptions below describe, and <c>x</c> and
+    /// <c>y</c> are always written at the curve's full coordinate width, leading zero bytes
+    /// included (RFC 7518 §6.2.1.2–3), so <see cref="ExtractPublicKey"/> accepts the JWK. For OKP keys
     /// the converter checks the encoding length: 32 bytes for Ed25519 and X25519, 48 for
     /// BLS12-381 G1, or 96 for BLS12-381 G2. BLS point validation takes place on extraction.
     /// </remarks>
@@ -106,18 +108,19 @@ public static class JwkConverter
     /// validates that the supplied <c>(x, y)</c> coordinates actually lie on the stated curve — via
     /// <see cref="EcPointValidator.EnsureOnCurve"/> — <em>before</em> returning, throwing
     /// <see cref="CryptographicException"/> for an off-curve, out-of-range, or identity point whose
-    /// coordinates pass the length check described under <b>EC coordinate encoding</b>. This makes
+    /// coordinates pass the exact-width check described under <b>EC coordinate encoding</b>. This makes
     /// the import boundary the chokepoint for the invalid-curve defense (RFC 7518 §6.2.2; Antipa et al.,
     /// PKC 2003; Jager–Schwenk–Somorovsky, ESORICS 2015), so a consumer that does
     /// <c>ExtractPublicKey → ICryptoProvider.DeriveSharedSecret</c> on an attacker-supplied JWK (e.g. a
     /// JWE <c>epk</c>) inherits the protection by default and need not remember a separate validation call.
     /// </para>
     /// <para>
-    /// <b>EC coordinate encoding.</b> Before the on-curve check, each decoded coordinate's length is
-    /// checked against the curve's coordinate width: 32 bytes for P-256 and secp256k1, 48 for P-384,
-    /// 66 for P-521. An empty coordinate, or one longer than that width, is a malformed encoding and
-    /// throws <see cref="ArgumentException"/>; it is never read as the integer zero. A shorter, non-empty
-    /// coordinate is read as a big-endian value whose leading zero bytes were omitted.
+    /// <b>EC coordinate encoding.</b> Before the on-curve check, each decoded coordinate must be
+    /// exactly the curve's coordinate width (RFC 7518 §6.2.1.2–3, "the full size of a coordinate for
+    /// the curve"): 32 bytes for P-256 and secp256k1, 48 for P-384, 66 for P-521. A coordinate of any
+    /// other length is a malformed encoding and throws <see cref="ArgumentException"/>: an empty one is
+    /// never read as the integer zero, and a shorter one is never read as a value whose leading zero
+    /// bytes were omitted, even when that value is on the curve.
     /// </para>
     /// <para>
     /// <b>Ed25519 and X25519 keys</b> (OKP) require a decoded <c>x</c> of exactly 32 bytes.
@@ -136,11 +139,11 @@ public static class JwkConverter
     /// names the supported curve that <c>crv</c> matched.
     /// </para>
     /// </remarks>
-    /// <exception cref="CryptographicException">An EC JWK whose coordinates pass the length check but are
-    /// off-curve, out of range, or the point at infinity.</exception>
+    /// <exception cref="CryptographicException">An EC JWK whose coordinates are each exactly the curve's
+    /// coordinate width but are off-curve, out of range, or the point at infinity.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="jwk"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">A coordinate is missing or malformed, an EC <c>x</c> or
-    /// <c>y</c> is empty or longer than the curve's coordinate width, the key type or curve is
+    /// <c>y</c> is not exactly the curve's coordinate width (empty, shorter or longer), the key type or curve is
     /// unsupported, an Ed25519 or X25519 <c>x</c> has the wrong length, or a BLS12-381 <c>x</c> is invalid.
     /// Each names <paramref name="jwk"/>.</exception>
     /// <exception cref="TypeInitializationException">The default BLS validator reached the native
@@ -209,16 +212,12 @@ public static class JwkConverter
             // protects every downstream consumer that does ExtractPublicKey → DeriveSharedSecret.
             EcPointValidator.EnsureOnCurve(keyType, x, y);
 
-            // Reconstruct compressed SEC1 public key: 0x02/0x03 || x. A short x is left-padded to
-            // the curve's fixed field width: EnsureOnCurve compares integer *values*, so an x whose
-            // leading zero bytes were trimmed passes validation but would otherwise yield a short
-            // (e.g. 32- instead of 33-byte) SEC1 point, breaking the ToPublicJwk → ExtractPublicKey
-            // round-trip and every downstream length check. RequireEcCoordinateWidth has already
-            // refused an x longer than the field width.
+            // Reconstruct compressed SEC1 public key: 0x02/0x03 || x. RequireEcCoordinateWidth has
+            // made x and y exactly coordLen bytes, so x fills the key after the prefix.
             var prefix = (y[^1] & 1) == 0 ? (byte)0x02 : (byte)0x03;
             var publicKey = new byte[1 + coordLen];
             publicKey[0] = prefix;
-            x.CopyTo(publicKey.AsSpan(1 + coordLen - x.Length));
+            x.CopyTo(publicKey, 1);
             return (keyType, publicKey);
         }
 
@@ -233,12 +232,13 @@ public static class JwkConverter
         _ => throw new ArgumentException($"No EC coordinate length for key type: {keyType}", nameof(keyType))
     };
 
-    // An empty coordinate is a malformed encoding, not the integer zero, so it must not reach the
-    // on-curve check; nor may one longer than the curve's coordinate width. Issue #83 widens this
-    // one condition to exact width (!= coordLen), per RFC 7518 §6.2.1.2-3.
+    // RFC 7518 §6.2.1.2-3: an EC JWK coordinate "MUST be the full size of a coordinate for the
+    // curve". Any other length is a malformed encoding and must not reach the on-curve check: an
+    // empty coordinate is not the integer zero, and a short one is not a value whose leading zero
+    // bytes were omitted, even when that value is on the curve (issues #140, #83).
     private static void RequireEcCoordinateWidth(byte[] coordinate, string member, int coordLen, string crv)
     {
-        if (coordinate.Length == 0 || coordinate.Length > coordLen)
+        if (coordinate.Length != coordLen)
             throw new ArgumentException(
                 $"JWK '{member}' coordinate is {coordinate.Length} bytes; a {crv} coordinate is {coordLen} bytes.",
                 "jwk");
