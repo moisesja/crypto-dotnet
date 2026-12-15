@@ -208,6 +208,65 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void AddNetCrypto_ADisposableCustodyRegistrationIsDisposedOnlyByItsOwnLifetime()
+    {
+        // A container-owned singleton: a scope that resolves the holder-binding view must not dispose it.
+        var singleton = Substitute.For<IBbsPseudonymCustody, IDisposable>();
+        using (var provider = new ServiceCollection()
+            .AddSingleton<IBbsPseudonymCustody>(_ => singleton)
+            .AddNetCrypto()
+            .BuildServiceProvider(validateScopes: true))
+        {
+            using (var scope = provider.CreateScope())
+                scope.ServiceProvider.GetRequiredService<IBbsHolderBindingCustody>().Should().NotBeAssignableTo<IDisposable>();
+            ((IDisposable)singleton).DidNotReceive().Dispose();
+        }
+        ((IDisposable)singleton).Received(1).Dispose();
+
+        // A transient: the scope disposes it once, not once per interface it was resolved through.
+        var transients = new List<IBbsPseudonymCustody>();
+        using var transientProvider = new ServiceCollection()
+            .AddTransient(_ =>
+            {
+                var custody = Substitute.For<IBbsPseudonymCustody, IDisposable>();
+                transients.Add(custody);
+                return custody;
+            })
+            .AddNetCrypto()
+            .BuildServiceProvider();
+        using (var scope = transientProvider.CreateScope())
+            scope.ServiceProvider.GetRequiredService<IBbsHolderBindingCustody>();
+        transients.Should().ContainSingle();
+        ((IDisposable)transients[0]).Received(1).Dispose();
+    }
+
+    [Fact]
+    public async Task AddNetCrypto_TheNonOwningCustodyViewForwardsEveryMember()
+    {
+        var custody = Substitute.For<IBbsPseudonymCustody, IDisposable>();
+        using var provider = new ServiceCollection().AddSingleton(custody).AddNetCrypto().BuildServiceProvider();
+        var view = provider.GetRequiredService<IBbsHolderBindingCustody>();
+        view.Should().NotBeSameAs(custody);
+        var secret = new BbsHolderBindingSecretReference("hbs-" + new string('1', 32));
+        var issuance = new BbsHolderBindingIssuanceReference("hbi-" + new string('2', 32));
+        using var source = new CancellationTokenSource();
+        var token = source.Token;
+        custody.IsHolderBindingAvailable.Returns(true);
+        custody.CreateHolderBindingSecretAsync(token).Returns(secret);
+        custody.DeleteHolderBindingCommitmentAsync(issuance, token).Returns(true);
+        custody.DeleteHolderBindingSecretAsync(secret, token).Returns(true);
+
+        view.IsHolderBindingAvailable.Should().BeTrue();
+        (await view.CreateHolderBindingSecretAsync(token)).Should().Be(secret);
+        await view.CreateHolderBindingCommitmentAsync(secret, token);
+        await view.OpenHolderBindingCommitmentAsync(secret, issuance, token);
+        (await view.DeleteHolderBindingCommitmentAsync(issuance, token)).Should().BeTrue();
+        (await view.DeleteHolderBindingSecretAsync(secret, token)).Should().BeTrue();
+        await custody.Received(1).CreateHolderBindingCommitmentAsync(secret, token);
+        await custody.Received(1).OpenHolderBindingCommitmentAsync(secret, issuance, token);
+    }
+
+    [Fact]
     public void AddNetCrypto_PreservesAnExplicitHolderBindingCustodyRegistration()
     {
         var custody = Substitute.For<IBbsHolderBindingCustody>();

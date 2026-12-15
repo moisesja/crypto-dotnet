@@ -476,7 +476,11 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       pseudonym profile, or a missing one on the holder-binding profile is
       `KeyNotFoundException`, the key-store rule for an alias that holds a different instance.
       Another issuance under the right secret opens, and then fails receipt verification and
-      proof verification. Create and open read every secret record they name on each call.
+      proof verification. Create and open read every secret record they name on each call. The
+      checks on read do not prove that a holder-binding issuance's secret, blinding factor and
+      commitment belong together, and proof generation does not check the signature. So a caller
+      verifies the stored credential with the reopened handle before deriving, as on receipt;
+      pseudonym finalization re-verifies by itself.
     - **Disposal and deletion.** Reopened handles are ordinary built-in
       `IBbsHolderBindingCommitment` and `IBbsPseudonymCommitment` instances. Each owns copies of
       its secrets and wipes them on disposal. A holder-binding pseudonym credential finalized from
@@ -492,8 +496,9 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       and protecting them at rest is the store's job (owner decision, 2026-12-14). A store can seal
       each record itself; the BBS sample shows AES-256-GCM with the id as associated data.
     - **Store contract.** Ids are 36 ASCII characters, safe as file names. `CreateAsync` never
-      overwrites and copies the record before its task completes. `ReadAsync` returns a fresh
-      array, which NetCrypto then owns and wipes, or `null`. `DeleteAsync` destroys the record and
+      overwrites and copies the record before its task completes. NetCrypto reads nothing back
+      from that buffer, so a store may seal it in place. `ReadAsync` returns a fresh array,
+      preferably pinned, which NetCrypto then owns, copies and wipes at once, or `null`. `DeleteAsync` destroys the record and
       reports whether it existed. `InMemoryBbsHolderStateStore` is the reference store for tests
       and development. It copies into pinned buffers and wipes them on delete and disposal.
     - **Checks on read** (NFR-6.1). Every record read back is checked before use: the exact
@@ -510,7 +515,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       store accepts a create, the call returns its result and reports no cancellation. A create
       that fails ambiguously may leave a record the caller never received a reference for.
       Without the native holder-binding or pseudonym exports, create and open throw
-      `BbsUnavailableException` with the load error as `InnerException`.
+      `BbsUnavailableException` with the load error as `InnerException`. A native generation
+      failure is `CryptographicException`, as on the provider.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -1577,7 +1583,8 @@ current scope unless the application registers a holder-binding service explicit
 Holder binding reports unavailable when the configured provider offers only plain BBS. `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
 `IBbsPseudonymCustody → BbsHolderStateCustody` is registered as transient over the `IBbsHolderStateStore`
 resolved in the current scope, and `IBbsHolderBindingCustody` resolves through the final
-`IBbsPseudonymCustody` registration (issue #141). NetCrypto registers no store, for the same reason it
+`IBbsPseudonymCustody` registration (issue #141), through a non-owning view when that registration is
+disposable, so the container disposes it only by its own lifetime. NetCrypto registers no store, for the same reason it
 registers no key store. Without one, resolving custody throws the container's
 `InvalidOperationException`.
 

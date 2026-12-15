@@ -11,7 +11,8 @@ using NetCrypto;
 /// <remarks>
 /// The sample generates its key in memory. A real wallet gets it from the platform: an OS keychain or keystore,
 /// DPAPI, or a data key unwrapped by a KMS. The inner store can then be any blob store: files, a database, cloud
-/// storage.
+/// storage. Sealing gives confidentiality and binds each record to its id. It does not detect rollback: a deleted
+/// or older sealed record restored under its id opens again.
 /// </remarks>
 internal sealed class SealedHolderStateStore(IBbsHolderStateStore inner, byte[] key) : IBbsHolderStateStore
 {
@@ -33,9 +34,13 @@ internal sealed class SealedHolderStateStore(IBbsHolderStateStore inner, byte[] 
             return null;
         if (sealedRecord.Length < NonceSize + TagSize)
             throw new CryptographicException("The sealed record is truncated.");
-        // A fresh plaintext array, which NetCrypto owns and wipes once it has read it.
-        return AesGcmCipher.Decrypt(key, sealedRecord.AsSpan(0, NonceSize), sealedRecord.AsSpan(NonceSize + TagSize),
+        var plaintext = AesGcmCipher.Decrypt(key, sealedRecord.AsSpan(0, NonceSize), sealedRecord.AsSpan(NonceSize + TagSize),
             sealedRecord.AsSpan(NonceSize, TagSize), Encoding.UTF8.GetBytes(id));
+        // Hand NetCrypto a fresh pinned array, which it owns and wipes, and wipe the decrypted copy at once.
+        var pinned = GC.AllocateArray<byte>(plaintext.Length, pinned: true);
+        plaintext.CopyTo(pinned, 0);
+        CryptographicOperations.ZeroMemory(plaintext);
+        return pinned;
     }
 
     public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => inner.DeleteAsync(id, ct);

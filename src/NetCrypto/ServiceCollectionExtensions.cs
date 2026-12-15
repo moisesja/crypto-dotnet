@@ -42,7 +42,8 @@ public static class ServiceCollectionExtensions
     /// backend by registering one, before or after <see cref="AddNetCrypto"/>. Without a store, resolving either
     /// custody interface throws <see cref="InvalidOperationException"/>. Custody does not own the store, so the
     /// container disposes the store according to its own registration. An explicit registration of either custody
-    /// interface takes precedence.
+    /// interface takes precedence. A disposable <see cref="IBbsPseudonymCustody"/> registration is reached through
+    /// <see cref="IBbsHolderBindingCustody"/> without changing who disposes it.
     /// </para>
     /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
@@ -81,7 +82,11 @@ public static class ServiceCollectionExtensions
         services.TryAddTransient<IBbsPseudonymCustody>(static provider =>
             new BbsHolderStateCustody(provider.GetRequiredService<IBbsHolderStateStore>()));
         services.TryAddTransient<IBbsHolderBindingCustody>(static provider =>
-            provider.GetRequiredService<IBbsPseudonymCustody>());
+        {
+            var custody = provider.GetRequiredService<IBbsPseudonymCustody>();
+            // As for the holder-binding provider: a disposable returned from a second factory would be owned twice.
+            return custody is not (IDisposable or IAsyncDisposable) ? custody : new BbsHolderBindingCustodyView(custody);
+        });
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();
 

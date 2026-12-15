@@ -118,6 +118,58 @@ public sealed class InMemoryBbsHolderStateStoreTests
     }
 
     [Fact]
+    public void AnInterruptWhileCreateWaitsForTheLockNeitherDropsNorLeaksTheCopy()
+    {
+        // FR-18 rule 6: Monitor.Enter throws ThreadInterruptedException before taking a contended lock, which would
+        // drop the pinned copy unwiped. Another thread holds the store's lock while this one is interrupted.
+        using var store = new InMemoryBbsHolderStateStore();
+        var gate = typeof(InMemoryBbsHolderStateStore)
+            .GetField("_gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(store)!;
+        using var holding = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (gate)
+            {
+                holding.Set();
+                release.Wait();
+            }
+        });
+        holder.Start();
+        holding.Wait();
+        Exception? seen = null;
+        var interruptStillPending = false;
+        var creator = new Thread(() =>
+        {
+            try
+            {
+                store.CreateAsync("a", new byte[] { 1, 2, 3 }).GetAwaiter().GetResult();
+                Thread.Sleep(0);
+            }
+            catch (ThreadInterruptedException)
+            {
+                interruptStillPending = seen is null;
+            }
+            catch (Exception error)
+            {
+                seen = error;
+            }
+        });
+        creator.Start();
+        SpinWait.SpinUntil(() => (creator.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5));
+        creator.Interrupt();
+        Thread.Sleep(50);
+        release.Set();
+        holder.Join();
+        creator.Join();
+
+        seen.Should().BeNull();
+        interruptStillPending.Should().BeTrue("the interrupt is re-raised after the record is stored");
+        store.Count.Should().Be(1, "the interrupt did not skip the add");
+    }
+
+    [Fact]
     public async Task ItHonorsCancellationAndRefusesANullId()
     {
         using var store = new InMemoryBbsHolderStateStore();

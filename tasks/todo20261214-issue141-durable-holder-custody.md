@@ -287,36 +287,28 @@ No native (Rust) change: every export the design needs already exists.
 - [x] Read #141, #35, PR #136, FR-5 item 10, the handle classes, the provider, the DI wiring, and
       L35, L38, L42, L47, L56, L57 and L59 to L62.
 - [x] **Approval gate**: approved on 2026-12-14 (Q1 plaintext, Q2 pseudonym in scope, Q3 as planned).
-- [ ] `src/`: the two reference types (validated on `init`, as in L11); `IBbsHolderStateStore`;
-      `IBbsHolderBindingCustody`; `IBbsStoredHolderBindingCommitment`; `BbsHolderBindingCustody`; the
-      internal v1 record codec; `InMemoryBbsHolderStateStore`; the handle refactor so a stored
-      commitment owns and wipes its secret copy; the DI registration; and `PublicAPI.Unshipped.txt`.
-- [ ] Tests, in-process: a round trip through a new custody instance over the same store (the
-      existing "restart" stand-in), the association rules, the deletion rules, the full v1 integrity
-      matrix with one case per check, the hygiene observations on both buffers, cancellation and the
-      order of checks, the store-fault classification, a sweep of the three NFR-3 input families on
-      both references, the DI matrix (both registration orders, override, missing store, ownership),
-      BBS-absent behavior (create and open throw, deletes work), and the golden v1 records.
-- [ ] Test, fresh process (the issue's acceptance): the test assembly gets a small entry point
-      (`GenerateProgramFile=false`) that runs `issue` or `present` against a test-only directory store.
-      The xunit test starts it twice as separate `dotnet` processes. `issue` creates secrets A and B and
-      issuances 1 and 2 under A, has a `CapableInMemoryKeyStore` issuer blind-sign issuance 1, verifies
-      on receipt, and writes only public data to disk. `present` reopens (A, 1), re-verifies, derives and
-      verifies the proof. It then shows that (B, 1) is `KeyNotFoundException`, that (A, 2) fails both
-      receipt verification and proof verification, and that deletion is enforced. A control run of
-      `present` against an empty directory must fail, so the test cannot pass vacuously. Fallback if
-      the entry point clashes with VSTest: a separate probe project under `tests/`.
-- [ ] Sample (FR-17): a new section in `NetCrypto.Samples.Bbs` for durable custody over
-      `InMemoryBbsHolderStateStore`, with a restart stand-in, and its unavailable path for
-      `--expect-baseline-only`. The API coverage check passes.
-- [ ] Docs: PRD FR-5 item 10 and its acceptance criterion, FR-9, FR-18 and NFR-6; the README
-      "Blind BBS holder binding" section, replacing the single-process paragraph and adding the
-      store-implementer contract; the CHANGELOG `[Unreleased]` entry.
-- [ ] Gates: `dotnet build -warnaserror`; the full suite with native present; the suite with
-      `Category!=NativeFFI` and no native library; every sample; the API coverage check; the
-      `input-validation-sweep` skill; the `adversarial-pass` skill run by an independent agent; each
-      integrity and association check proven genuine by mutating it and watching its test fail at the
-      intended assertion; plan links checked against the branch tree (L60).
+- [x] `src/`: four validated reference types (L11 `init` validation), `IBbsHolderStateStore`,
+      `IBbsHolderBindingCustody`, `IBbsPseudonymCustody`, the two stored-commitment interfaces,
+      `BbsHolderStateCustody`, the internal v1 record codec, `InMemoryBbsHolderStateStore`, handle
+      ownership in `BbsHolderBindingCommitment` and `BbsPseudonymCommitment`, the DI registration, and
+      `PublicAPI.Unshipped.txt`. Ids come from `Guid.NewGuid()`, because FR-23 keeps the platform
+      generator behind `DefaultRandomSource` (the wiring test caught a `RandomNumberGenerator` call).
+- [x] Tests, in-process: `BbsHolderBindingCustodyTests`, `BbsPseudonymCustodyTests`,
+      `BbsHolderStateRecordTests` (the integrity matrix), `BbsHolderStateReferenceTests` (the
+      references and the in-memory store, no native library needed), the DI tests in
+      `ServiceCollectionExtensionsTests`, BBS-absent and blind-only tests in `BbsUnavailableTests`, and
+      `BbsHolderStateGoldenTests` over the committed `Crypto/Vectors/bbs-holder-state-v1.json`.
+- [x] Test, fresh process: `BbsHolderStateProcessTests` runs `dotnet exec NetCrypto.Tests.dll
+      holder-state-probe issue|present <dir>` through `Program.cs`, with `GenerateProgramFile=false`.
+      VSTest was unaffected, so the fallback probe project was not needed. The control run against the
+      public data without records exits 1 with `KeyNotFoundException`.
+- [x] Sample (FR-17): section 13 of `NetCrypto.Samples.Bbs`, over a `SealedHolderStateStore`
+      (AES-256-GCM, id as associated data) wrapping `InMemoryBbsHolderStateStore`. It covers holder
+      binding, pseudonyms, association and deletion, plus the baseline-only and blind-only paths.
+- [x] Docs: PRD FR-5 item 10 and 11 wording, new item 12 and its acceptance criterion, FR-9 text and
+      criterion, FR-18 rule 7, and an NFR-6 paragraph; the README "Durable holder state" section and
+      its cross-links; the CHANGELOG `[Unreleased]` entry.
+- [x] Gates: see §6. The adversarial pass is recorded in §7.
 - [ ] Commit on the branch, push, and open a PR to `main` with `Refs #141`. Check
       `closingIssuesReferences` (L47). The owner merges.
 
@@ -330,9 +322,44 @@ No native (Rust) change: every export the design needs already exists.
   join this PR?
 - **Q3, finish line.** Push and open the PR to `main`, with the owner merging. Is that right?
 
-## 6. Acceptance evidence (filled in during implementation)
+## 6. Acceptance evidence
 
-_Pending._
+All runs on macOS arm64, .NET 10 SDK, worktree `/private/tmp/netcrypto-2.0.0-issue-141`, at `e24b4be`
+unless noted.
+
+- **Build:** `dotnet build NetCrypto.sln -c Release -warnaserror`, with 0 warnings and 0 errors.
+- **Full suite, native present (CI filter `Category!=BbsAbsent`):** NetCrypto.Tests 3,679 passed,
+  NetCrypto.ExternalStore.Tests 49 passed, 0 failed.
+- **Fresh process (the issue's acceptance):** `BbsHolderStateProcessTests` passed. A manual run of both
+  phases printed `issued pid=68848`, then 20 PASS lines and `presented pid=68849 issuer-pid=68848`.
+  The PASS lines cover: the reopened issuance verifies the stored credential; the presentation
+  verifies; another holder secret is refused; another holder's issuance is refused; a sibling
+  issuance fails receipt and proof verification; both pseudonym profiles finalize again with
+  unchanged pseudonyms and verify; a missing or wrong holder reference on a bound pseudonym is
+  refused; deleted state stays deleted.
+- **No-native leg** (test and sample outputs copied to a scratch directory without the dylib,
+  `--filter Category!=NativeFFI`): 3,100 passed, 1 failed. The failure is
+  `AesCbcHmacCipherTests.DecryptSource_…`, which walks up from its output directory to find the
+  repository's `src/`; the scratch copy has none, and the test passed in-tree. The BBS sample exits 0
+  through its BBS-absent path.
+- **Blind-only leg** (native library built from `61b5e8f`): the sample with `--expect-blind-only`
+  exits 0, and section 13 runs holder-binding custody and reports pseudonyms unavailable.
+  `BbsPseudonymUnavailableTests` with `NETCRYPTO_EXPECT_BLIND_ONLY=1`: 3 passed.
+- **Baseline-only leg** (native library from `40b1232`): the sample with `--expect-baseline-only` exits
+  0, and section 13 reports `BbsUnavailableException` caused by `EntryPointNotFoundException`.
+- **Every sample** exits 0. **API coverage check:** OK.
+- **Mutation proof** (script `mutate.py` in the session scratchpad; each mutant removes or weakens one
+  check, rebuilds, and runs the custody, record, process and DI tests): 37 of 37 killed. The first
+  run left one survivor, "a stored commitment disposes its owned secret": the test observed the
+  already-disposed blinding factor, not the secret. The test now reads the owned secret through an
+  internal accessor, and that mutant is killed. The three NFR-6.3 fixes and the refused-handle
+  disposal each have a test that fails with the fix reverted. The first try at the returned-array
+  mutant was killed for the wrong reason, because it also wiped the array it then used. It was
+  re-run as "return the store's array without copying or wiping", which fails exactly the two
+  intended tests.
+- **Input-validation sweep:** every public member that takes a reference, an id or a store has a
+  parameter-named test for absent, wrong-shape and structurally-valid-but-wrong input. The sweep added
+  `WithParameterName("id")` to the in-memory store's null-id tests. No allow-list.
 
 ## 7. Review
 

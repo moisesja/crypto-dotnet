@@ -41,6 +41,7 @@ public interface IBbsHolderBindingProvider : IBbsCryptoProvider
     /// <param name="messages">All ordered issuer messages.</param>
     /// <param name="header">The signature header used by the issuer.</param>
     /// <returns>Whether the signature verifies.</returns>
+    /// <exception cref="ObjectDisposedException">The commitment or its holder secret has been disposed.</exception>
     bool VerifyHolderBindingSignature(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> signature,
         IBbsHolderBindingCommitment commitment, IReadOnlyList<byte[]> messages, ReadOnlySpan<byte> header = default);
 
@@ -54,6 +55,7 @@ public interface IBbsHolderBindingProvider : IBbsCryptoProvider
     /// <param name="presentationHeader">The intended verifier's presentation header.</param>
     /// <param name="header">The signature header used by the issuer.</param>
     /// <returns>The draft-05 presentation proof.</returns>
+    /// <exception cref="ObjectDisposedException">The commitment or its holder secret has been disposed.</exception>
     byte[] DeriveHolderBindingProof(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> signature,
         IBbsHolderBindingCommitment commitment, IReadOnlyList<byte[]> messages, IReadOnlyList<int> revealedIndices,
         ReadOnlySpan<byte> presentationHeader = default, ReadOnlySpan<byte> header = default);

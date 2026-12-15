@@ -26,9 +26,12 @@ namespace NetCrypto;
 /// <item><description><see cref="DeleteAsync"/> destroys the record. Wipe the bytes where the medium allows
 /// it.</description></item>
 /// <item><description>Buffer ownership: copy the <c>record</c> passed to <see cref="CreateAsync"/> before the
-/// returned task completes, because NetCrypto wipes its buffer afterwards. The array
-/// <see cref="ReadAsync"/> returns belongs to NetCrypto from then on, and NetCrypto wipes it. Return a fresh
-/// array each time.</description></item>
+/// returned task completes, because NetCrypto wipes its buffer afterwards. NetCrypto reads nothing from that
+/// buffer once it has handed it over, so a store that writes to it, for example to seal it in place, changes
+/// nothing NetCrypto holds. The array <see cref="ReadAsync"/> returns belongs to NetCrypto from then on.
+/// NetCrypto copies it and wipes it as soon as the read completes. Return a fresh array each time, and
+/// preferably a pinned one (<c>GC.AllocateArray&lt;byte&gt;(length, pinned: true)</c>), so the garbage
+/// collector cannot leave copies of it behind before then.</description></item>
 /// <item><description>Faults: throw. <see cref="BbsHolderStateCustody"/> passes a <see cref="KeyStoreException"/>
 /// through unchanged, and an <see cref="OperationCanceledException"/> when the caller's token is cancelled. It
 /// reports anything else as <see cref="KeyStoreException"/> with <see cref="KeyStoreError.Unavailable"/> and

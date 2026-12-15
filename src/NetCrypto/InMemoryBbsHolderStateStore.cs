@@ -15,7 +15,9 @@ namespace NetCrypto;
 /// </para>
 /// <para>
 /// Operations are serialized by one lock and complete synchronously. A cancelled token is honored before the
-/// call changes anything. After disposal, every operation throws <see cref="ObjectDisposedException"/>.
+/// call changes anything. After disposal, every operation throws <see cref="ObjectDisposedException"/>. An
+/// interrupt while <see cref="CreateAsync"/>, <see cref="DeleteAsync"/> or <see cref="Dispose"/> waits for the lock
+/// does not skip its copy or wipe; the interrupt stays pending on the thread.
 /// </para>
 /// </remarks>
 public sealed class InMemoryBbsHolderStateStore : IBbsHolderStateStore, IDisposable
@@ -54,7 +56,8 @@ public sealed class InMemoryBbsHolderStateStore : IBbsHolderStateStore, IDisposa
         ct.ThrowIfCancellationRequested();
         var copy = GC.AllocateArray<byte>(record.Length, pinned: true);
         record.Span.CopyTo(copy);
-        lock (_gate)
+        // Taken without letting an interrupt skip the wipe or the add, as for Delete and Dispose (#122).
+        using (UninterruptibleLock.Enter(_gate))
         {
             if (!_disposed && _records.TryAdd(id, copy))
                 return Task.CompletedTask;

@@ -43,6 +43,7 @@ public interface IBbsHolderBindingCustody
     /// <returns>The new secret's reference.</returns>
     /// <exception cref="BbsUnavailableException">The native holder-binding library is unavailable.</exception>
     /// <exception cref="KeyStoreException">The store failed.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">Native generation failed.</exception>
     Task<BbsHolderBindingSecretReference> CreateHolderBindingSecretAsync(CancellationToken ct = default);
 
     /// <summary>Creates and stores a fresh issuance commitment for a stored holder-binding secret.</summary>
@@ -54,10 +55,18 @@ public interface IBbsHolderBindingCustody
     /// <exception cref="KeyNotFoundException">The store holds no secret under <paramref name="secret"/>.</exception>
     /// <exception cref="BbsUnavailableException">The native holder-binding library is unavailable.</exception>
     /// <exception cref="KeyStoreException">The record failed NetCrypto's checks, or the store failed.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">Native generation failed.</exception>
     Task<IBbsStoredHolderBindingCommitment> CreateHolderBindingCommitmentAsync(
         BbsHolderBindingSecretReference secret, CancellationToken ct = default);
 
     /// <summary>Reopens one issuance's state, for receipt verification or presentation after a restart.</summary>
+    /// <remarks>
+    /// The checks on read cover each record's shape, identity and scalar ranges. They do not prove that the stored
+    /// secret, blinding factor and commitment belong together, and proof generation does not check the signature.
+    /// So verify the stored credential with <see cref="IBbsHolderBindingProvider.VerifyHolderBindingSignature"/>
+    /// on the reopened handle before deriving from it, as on receipt. <see cref="IBbsHolderBindingCommitment.CommitmentWithProof"/>
+    /// returns the stored public commitment as stored.
+    /// </remarks>
     /// <param name="secret">The holder-binding secret the issuance was created under.</param>
     /// <param name="issuance">The issuance to reopen.</param>
     /// <param name="ct">A token to cancel the operation.</param>
@@ -114,6 +123,7 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
     /// <returns>The new secret's reference.</returns>
     /// <exception cref="BbsUnavailableException">The native pseudonym library is unavailable.</exception>
     /// <exception cref="KeyStoreException">The store failed.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">Native generation failed.</exception>
     Task<BbsPseudonymSecretReference> CreatePseudonymSecretAsync(CancellationToken ct = default);
 
     /// <summary>Creates and stores a fresh pseudonym issuance commitment.</summary>
@@ -127,6 +137,7 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
     /// <exception cref="KeyNotFoundException">The store holds no record under a supplied reference.</exception>
     /// <exception cref="BbsUnavailableException">The native pseudonym library is unavailable.</exception>
     /// <exception cref="KeyStoreException">A record failed NetCrypto's checks, or the store failed.</exception>
+    /// <exception cref="System.Security.Cryptography.CryptographicException">Native generation failed.</exception>
     Task<IBbsStoredPseudonymCommitment> CreatePseudonymCommitmentAsync(BbsPseudonymSecretReference secret,
         BbsHolderBindingSecretReference? holderBinding = null, CancellationToken ct = default);
 

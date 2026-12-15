@@ -529,15 +529,19 @@ using (var issuance = await custody.CreateHolderBindingCommitmentAsync(holder))
     // holder.Value and issuance.Reference.Value with the credential.
 }
 
-// After a restart: reopen, verify again, and present.
+// After a restart: reopen, verify the stored credential again, and present.
 using var reopened = await custody.OpenHolderBindingCommitmentAsync(
     new BbsHolderBindingSecretReference(savedHolder), new BbsHolderBindingIssuanceReference(savedIssuance));
+if (!bbs.VerifyHolderBindingSignature(issuerKey, signature, reopened, messages, header))
+    throw new InvalidOperationException("The stored state does not match the credential.");
 var proof = bbs.DeriveHolderBindingProof(issuerKey, signature, reopened, messages, revealed, challenge, header);
 ```
 
 - **Association.** An issuance belongs to the secrets it was created under. Opening it with any
   other secret reference throws `KeyNotFoundException`. Another issuance of the same holder opens,
-  but it does not verify or present this credential.
+  but it does not verify or present this credential. NetCrypto checks each record's shape and
+  identity, not that its secret and blinding factor match the credential. Proof generation does not
+  check the signature either, so verify with the reopened handle before deriving, as on receipt.
 - **Pseudonyms.** NetCrypto stores the nym secret and each issuance's commitment state, not the
   finalized credential. After a restart, reopen the issuance with `OpenPseudonymCommitmentAsync`.
   Then call `VerifyAndFinalizePseudonym` again with the public credential data and the issuer
@@ -557,8 +561,10 @@ rest is the store's job**, for example with an OS keychain, DPAPI, an encrypted 
 key from a KMS. The contract:
 
 - Never overwrite an id.
-- Copy the bytes before `CreateAsync` completes.
-- Return a fresh array from `ReadAsync`, or `null`.
+- Copy the bytes before `CreateAsync` completes. NetCrypto reads nothing back from that buffer, so
+  sealing it in place is safe.
+- Return a fresh array from `ReadAsync`, or `null`. Make it pinned (`GC.AllocateArray<byte>(n, pinned: true)`)
+  so the garbage collector cannot leave copies of it before NetCrypto wipes it.
 - Destroy the record on `DeleteAsync`.
 
 NetCrypto wipes every buffer it hands over or receives. It checks every record it reads: length,
