@@ -476,7 +476,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       pseudonym profile, or a missing one on the holder-binding profile is
       `KeyNotFoundException`, the key-store rule for an alias that holds a different instance.
       Another issuance under the right secret opens, and then fails receipt verification and
-      proof verification. Create and open read every secret record they name on each call. The
+      proof verification. Each create and open reads the secret records it names on that call, so a
+      deleted secret stops it. The
       checks on read do not prove that a holder-binding issuance's secret, blinding factor and
       commitment belong together, and proof generation does not check the signature. So a caller
       verifies the stored credential with the reopened handle before deriving, as on receipt;
@@ -490,8 +491,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       there is no cascade and no listing. Deletes need no native library.
     - **Records** (format v1, private to NetCrypto, stable). A record is the magic `NCHB`, version
       `1`, a kind byte `1`–`4` and the record's own 16-byte id. Then come the secret (54 bytes in
-      all), or for an issuance the ids of its secrets, a pseudonym profile byte, the public
-      commitment and the 32-byte blinding factor. A holder-binding issuance is 214 bytes; a
+      all), or for an issuance the ids of its secrets (with a profile byte for a pseudonym
+      issuance), the public commitment and the 32-byte blinding factor. A holder-binding issuance is 214 bytes; a
       pseudonym issuance is 215 bytes (profile 0) or 263 bytes (profile 1). Records are plaintext,
       and protecting them at rest is the store's job (owner decision, 2026-12-14). A store can seal
       each record itself; the BBS sample shows AES-256-GCM with the id as associated data.
@@ -1602,7 +1603,8 @@ registers no key store. Without one, resolving custody throws the container's
   exit. (Before 2.0.0 the same rule was stated for `IKeyStore`.)
 - [ ] Holder-state custody (issue #141) resolves over a store registered before or after
   `AddNetCrypto()`, follows a scoped store, and never disposes it. An explicit registration of either
-  custody interface wins, and `IBbsHolderBindingCustody` resolves to an explicit `IBbsPseudonymCustody`.
+  custody interface wins, and `IBbsHolderBindingCustody` resolves through an explicit `IBbsPseudonymCustody`:
+  to that instance, or for a disposable one to a non-owning view that is not itself an `IBbsPseudonymCustody`.
   Without a store, resolution throws. No `IBbsHolderStateStore` and no `InMemoryBbsHolderStateStore`
   is registered.
 
@@ -2423,7 +2425,8 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    untrusted output under rule 1, with the checks FR-5 item 12 lists. Under rule 3 it holds its own
    copies in both directions. It refuses a returned record longer than any record kind before
    copying it. It copies the returned array and wipes the store's array before checking or using
-   anything, so a store that keeps writing to that array changes nothing. It builds each new handle
+   anything. Whatever the copy captures is what gets checked and used, so a store that keeps writing to
+   that array afterwards changes nothing. It builds each new handle
    from its own buffers before the store sees the record, so a store that seals the record in place
    cannot change the handle.
 

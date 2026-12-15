@@ -30,7 +30,8 @@ namespace NetCrypto;
 /// A record that fails NetCrypto's checks is <see cref="KeyStoreException"/> with
 /// <see cref="KeyStoreError.Unavailable"/>. Store faults are classified as <see cref="IBbsHolderStateStore"/>
 /// describes. Creating and opening without the native holder-binding library throw
-/// <see cref="BbsUnavailableException"/>.
+/// <see cref="BbsUnavailableException"/>, and a native generation failure on create is
+/// <see cref="System.Security.Cryptography.CryptographicException"/>.
 /// </para>
 /// </remarks>
 public interface IBbsHolderBindingCustody

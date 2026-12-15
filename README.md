@@ -515,7 +515,7 @@ The verifier uses the expected context and uses the pseudonym returned by succes
 `BbsHolderStateCustody` keeps holder secrets and issuance state in a persistence backend that the
 application or an external key store supplies, and hands back opaque references (issue #141). It
 implements `IBbsHolderBindingCustody` and `IBbsPseudonymCustody`. A wallet or credential library
-stores two kinds of reference string next to its credentials. It never handles a secret byte and
+stores reference strings next to its credentials, one per secret and one per issuance. It never handles a secret byte and
 calls no Blind BBS primitive for custody.
 
 ```csharp
@@ -552,8 +552,10 @@ var proof = bbs.DeriveHolderBindingProof(issuerKey, signature, reopened, message
   work without the native library.
 - **Errors.** A `default` reference is an `ArgumentException`. A missing or unrelated record is
   `KeyNotFoundException`. A record that fails NetCrypto's checks is `KeyStoreException(Unavailable)`.
-  Store faults pass through as `KeyStoreException` or become `KeyStoreException(Unavailable)`. Without
-  the native exports, create and open throw `BbsUnavailableException`.
+  Store faults pass through as `KeyStoreException`, or as `OperationCanceledException` when your token
+  was cancelled; anything else becomes `KeyStoreException(Unavailable)`. Without the native exports,
+  create and open throw `BbsUnavailableException`; a native generation failure is
+  `CryptographicException`.
 
 **Implementing a store.** `IBbsHolderStateStore` has three members: create a record under a new id,
 read it back, and delete it. **The records contain the secrets in plaintext, so protecting them at
@@ -568,7 +570,7 @@ key from a KMS. The contract:
 - Destroy the record on `DeleteAsync`.
 
 NetCrypto wipes every buffer it hands over or receives. It checks every record it reads: length,
-version, kind, id, the secrets it names, and canonical nonzero scalars. Records use a versioned
+magic, version, kind, id, the secrets it names, and canonical nonzero scalars. Records use a versioned
 format that later versions keep opening. The BBS sample's `SealedHolderStateStore` seals each record
 with AES-256-GCM and binds its id as associated data. `InMemoryBbsHolderStateStore` is a reference
 store for tests and development; it loses everything at process exit. `AddNetCrypto()` registers

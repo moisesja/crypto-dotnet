@@ -38,7 +38,7 @@ public static class ServiceCollectionExtensions
     /// <para>
     /// <see cref="IBbsPseudonymCustody"/> → <see cref="BbsHolderStateCustody"/> is registered as transient, over the
     /// <see cref="IBbsHolderStateStore"/> resolved in the current scope. <see cref="IBbsHolderBindingCustody"/>
-    /// resolves to the same registration. NetCrypto registers no store: the application supplies the persistence
+    /// resolves through the same registration. NetCrypto registers no store: the application supplies the persistence
     /// backend by registering one, before or after <see cref="AddNetCrypto"/>. Without a store, resolving either
     /// custody interface throws <see cref="InvalidOperationException"/>. Custody does not own the store, so the
     /// container disposes the store according to its own registration. An explicit registration of either custody

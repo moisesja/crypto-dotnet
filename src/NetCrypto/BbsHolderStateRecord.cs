@@ -106,7 +106,7 @@ internal static class BbsHolderStateRecord
 
     /// <summary>
     /// Copies an array the store returned into a pinned buffer custody owns. The caller wipes the store's array.
-    /// A length no record can have is refused before anything is allocated.
+    /// A record longer than any record kind is refused before anything is allocated; the parser rejects the rest.
     /// </summary>
     internal static byte[] Own(byte[] returned)
     {

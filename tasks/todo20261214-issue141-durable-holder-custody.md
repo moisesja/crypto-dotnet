@@ -363,4 +363,74 @@ unless noted.
 
 ## 7. Review
 
-_Pending._
+### Adversarial pass, round 1 (independent agent, worktree at `317dc1b`)
+
+The agent wrote 28 exploit tests and a memory-scanning harness and ran them. The record codec held:
+6,802 crafted records, every bit flip, 9,000 random records and every cross-kind forgery produced
+only the documented exceptions, and no bad header, id or scalar was accepted. Findings and outcomes:
+
+| # | Finding | Outcome |
+|---|---|---|
+| F1 | Store-returned arrays were validated, and then copied after a later `await`, so a store could swap validated bytes (TOCTOU). | Fixed in `e24b4be`: custody copies into its own pinned buffer and wipes the store's array at once. The agent's exploits pass at the fix. |
+| F2 | The live handle was built from the buffer already lent to `CreateAsync`, so an in-place sealer changed the handle. | Fixed in `e24b4be`: the handle is built before the store call and disposed if the store refuses. |
+| F3 | `CryptographicException` from a native generation failure was not documented on the create members. | Documented in `fd84114`. |
+| F4 | `InMemoryBbsHolderStateStore.CreateAsync` dropped an unwiped pinned copy when interrupted on its lock. | Fixed in `fd84114` with `UninterruptibleLock`. Regression test proven by mutation. |
+| F5 | Unpinned arrays from `ReadAsync` can leave GC-relocated copies. | The window shrank with F1. The contract now asks for pinned arrays, and the sample returns one. Copies a store makes itself stay outside NetCrypto's control (FR-18 rule 7). |
+| F6 | DI let a scope dispose a disposable singleton custody override, and disposed a transient one twice. | Fixed in `fd84114` with a non-owning `BbsHolderBindingCustodyView`. Regression tests proven by mutation. |
+| F7 | Open does not prove that secret, blinding factor and commitment belong together. Proof generation does not check the signature. | Documented: verify the stored credential with the reopened handle before deriving. No consistency export exists, and pseudonym finalization already re-verifies. A bad state still fails closed at the verifier. |
+| F8 | PRD and README still described single-process state, and there was no CHANGELOG entry. | Already fixed in `e24b4be` (the pass ran on `317dc1b`). |
+
+Wording notes applied: provider docs now list `ObjectDisposedException`, and the sample says it gives
+no rollback protection. Not changed: the `ObjectDisposedException` message names the internal
+`BbsSecretBuffer` owner type. That behavior predates this change (#35) and is shared with the
+in-process handles.
+
+Attacks that found nothing: association and kind confusion, including references smuggled through
+`Unsafe.As`; use-after-delete and use-after-dispose; 120 exception-classification cases; wipes on
+every path; reference parsing (non-ASCII digits, surrogates, NUL, 1 MB); 400 parallel operations and
+`Dispose` races; DI ordering and scoping; the sealing sample against moved, truncated and extended
+blobs.
+
+### Adversarial pass, round 2 (same agent, `fd84114`, bounded to the fixes)
+
+No new `src/` defect. Every round-1 exploit now gets the documented outcome:
+
+- 0 of 10,039 racing opens got an unvalidated blind.
+- A live handle equals what was persisted under in-place sealing.
+- An interrupted in-memory create adds the record and leaves the interrupt pending.
+- DI disposes each override exactly once across 9 lifetime combinations.
+- Owned-copy memory scans find 0 stray secrets on every path, against 1 in the control.
+
+The attacks on the new code found nothing: `Own` at 263 and 264 bytes and 64 MiB; `CommitAsync`
+across 24 fault cases; view forwarding; the uninterruptible lock against interrupts and `Dispose`.
+Two shipped sentences were false for specific inputs, and both were corrected in docs only:
+
+- The README Errors bullet left out OCE passing through on the caller's cancellation and
+  `CryptographicException`.
+- The FR-9 criterion said `IBbsHolderBindingCustody` "resolves to" an explicit pseudonym custody.
+  A disposable one resolves to a non-owning view.
+
+Wording notes applied: "resolves through"; the `Own` summary; "one per secret and one per issuance";
+the magic in the README's check list; the profile byte only for pseudonym issuances; "reads the secret
+records it names on that call"; NFR-6 "whatever the copy captures". Under L43 the pass stops here:
+round 2 found no `src/` defect and no false claim that needed a code change.
+
+### Outcome
+
+The issue's acceptance is met by `BbsHolderStateProcessTests`:
+
+- one process issues and verifies;
+- a fresh process reopens the state from references and public data alone, presents and verifies;
+- that process rejects a different holder secret and a different issuance reference;
+- it shows deletion holds.
+
+Pseudonym durability, added at approval, is covered the same way, and its pseudonyms stay stable
+across processes. credentials-dotnet needs only `IBbsPseudonymCustody` or `IBbsHolderBindingCustody`
+and the reference strings. It never handles raw secret bytes or calls a Blind BBS primitive for custody.
+
+Left as is, with reasons:
+
+- No native consistency check between secret, blinding factor and commitment: no export exists, and
+  the documented re-verification closes the gap.
+- The `ObjectDisposedException` message naming an internal type: pre-existing since #35.
+- Rollback of sealed records: the store's concern, documented in the sample.
