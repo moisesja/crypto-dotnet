@@ -434,3 +434,41 @@ Left as is, with reasons:
   the documented re-verification closes the gap.
 - The `ObjectDisposedException` message naming an internal type: pre-existing since #35.
 - Rollback of sealed records: the store's concern, documented in the sample.
+
+## 8. External review 1 (PR #148, moisesja, COMMENTED on `375b83c`)
+
+[Review 6352388154](https://github.com/OpaqAI/crypto-dotnet/pull/148#pullrequestreview-6352388154): two
+public API claims to fix and one missing round-trip assertion. No inline comments, all six checks green on
+`375b83c`. I checked each finding against `375b83c` before changing anything, and none was refuted.
+
+| # | Finding | Verdict | Evidence on `375b83c` |
+|---|---|---|---|
+| R1 | `DeleteHolderBindingCommitmentAsync` says "The credential can then no longer be presented", but a live handle still presents | **Valid** (false claim) | `IBbsHolderStateCustody.cs:83`. The interface remarks, PRD FR-5 item 12 and the README already say a handle opened earlier keeps working. `BbsHolderBindingCustodyTests.cs:100` checks only the signature after deletion. |
+| R2 | Pseudonym docs say each reopen verifies the signature, but `OpenPseudonymCommitmentAsync` takes none | **Valid** (false claim) | `IBbsHolderStateCustody.cs:108` "Each reopen therefore also verifies the signature again"; `netcrypto-prd.md:472` "every reopen re-verifies"; `:484` "pseudonym finalization re-verifies by itself"; F7 in §7 repeated it. The caller's `VerifyAndFinalizePseudonym` call verifies, and only if its `null` is checked (`BbsPseudonymCustodyTests.cs:87`). The README never says to keep a reopened `HolderBindingPseudonym` commitment live through derivation (`:138–142` shows derivation throws once it is disposed). |
+| R3 | The pseudonym round trip never compares `CommitmentWithProof` | **Valid** (test gap) | `BbsPseudonymCustodyTests.cs:36–52` captures no commitment. Finalization does not read it, so no pseudonym test reaches `BbsHolderStateCustody.cs:258`. The v1 fixture and process tests do not compare either kind's reopened commitment with the stored bytes. |
+
+Work items:
+
+- [ ] R1: correct the summary of `DeleteHolderBindingCommitmentAsync`. Check every other delete
+  summary, the remarks, the PRD, the README and the sample for the same claim (L42). Say that deletion
+  is not revocation.
+- [ ] R1 test: after both records are gone, derive with the live handle and verify the proof.
+- [ ] R2: say that opening verifies nothing, and that the caller verifies by calling
+  `VerifyAndFinalizePseudonym` and using the credential only when it is not `null`. Do this in the
+  `IBbsPseudonymCustody` remarks, in `OpenPseudonymCommitmentAsync`, and in PRD FR-5 item 12 (both
+  sentences).
+- [ ] R2: in the README, say to keep a reopened `HolderBindingPseudonym` commitment undisposed
+  through derivation.
+- [ ] R3 test: capture the commitment before disposal and compare it byte for byte after reopening,
+  for both profiles.
+- [ ] R3, beyond the review: add a v1 fixture test that compares each reopened issuance's commitment
+  with the documented v1 offsets (holder-binding at 38, 144 bytes; plain pseudonym at 39, 144 bytes;
+  bound pseudonym at 55, 176 bytes). Unlike the round trip, this pins the reader to the documented
+  layout rather than to the writer.
+- [ ] Revert proofs. R3: the reviewer's mutant (`ReadOnlySpan<byte>.Empty` at `:258`) plus offset
+  mutants for both kinds. R1: there is no `src/` fix to revert, so flip the expectation and confirm the
+  assertion is reached.
+- [ ] L62 gate: an independent agent checks every sentence the fix adds against every path that
+  reaches it.
+- [ ] Verify: build with `-warnaserror`, the full suite, the samples and API coverage. Then push to
+  the PR head and reply on the PR.
