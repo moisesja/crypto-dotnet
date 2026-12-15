@@ -43,6 +43,8 @@ public sealed class BbsHolderBindingCustodyTests
         reopened.Secret.Should().Be(secret);
         reopened.Reference.Should().Be(issuance);
         reopened.CommitmentWithProof.Should().Equal(commitmentBytes);
+        reopened.CommitmentWithProof[0] ^= 0xff;
+        reopened.CommitmentWithProof.Should().Equal(commitmentBytes, "each read returns a copy of the stored commitment");
         _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, reopened, Messages, Header).Should().BeTrue();
 
         var proof = _provider.DeriveHolderBindingProof(issuer.PublicKey, signature, reopened, Messages, [0, 2], Challenge, Header);
@@ -202,6 +204,8 @@ public sealed class BbsHolderBindingCustodyTests
         var custody = new BbsHolderStateCustody(store);
         var secret = await custody.CreateHolderBindingSecretAsync();
         using var commitment = await custody.CreateHolderBindingCommitmentAsync(secret);
+        var nym = await custody.CreatePseudonymSecretAsync();
+        using var pseudonym = await custody.CreatePseudonymCommitmentAsync(nym, secret);
         var calls = new Func<CancellationToken, Task>[]
         {
             ct => custody.CreateHolderBindingSecretAsync(ct),
@@ -209,6 +213,11 @@ public sealed class BbsHolderBindingCustodyTests
             ct => custody.OpenHolderBindingCommitmentAsync(secret, commitment.Reference, ct),
             ct => custody.DeleteHolderBindingCommitmentAsync(commitment.Reference, ct),
             ct => custody.DeleteHolderBindingSecretAsync(secret, ct),
+            ct => custody.CreatePseudonymSecretAsync(ct),
+            ct => custody.CreatePseudonymCommitmentAsync(nym, secret, ct),
+            ct => custody.OpenPseudonymCommitmentAsync(nym, pseudonym.Reference, secret, ct),
+            ct => custody.DeletePseudonymCommitmentAsync(pseudonym.Reference, ct),
+            ct => custody.DeletePseudonymSecretAsync(nym, ct),
         };
 
         foreach (var call in calls)

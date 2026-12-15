@@ -471,8 +471,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       `VerifyAndFinalizePseudonym` again with the public data and issuer entropy it kept. Opening
       checks the records but not the issuer's signature. That call verifies it, and the caller
       uses the credential only if it returns one; `null` means it did not verify. For the
-      holder-binding profile the caller keeps the reopened handle undisposed until it has derived
-      its presentations, because the credential uses the handle's holder-secret copy.
+      holder-binding profile the caller keeps the handle, created or reopened, undisposed until it
+      has derived its presentations, because the credential uses the handle's holder-secret copy.
       Finalization is deterministic, so the pseudonym for a context does not change across a
       restart.
     - **Association.** An issuance record names the secrets it was created under. Reopening needs

@@ -53,6 +53,8 @@ public sealed class BbsPseudonymCustodyTests
         using var reopened = await reopenedCustody.OpenPseudonymCommitmentAsync(nym, issuance, holder);
         reopened.Profile.Should().Be(profile);
         reopened.CommitmentWithProof.Should().Equal(commitmentBytes, "finalization does not read the commitment, so compare it");
+        reopened.CommitmentWithProof[0] ^= 0xff;
+        reopened.CommitmentWithProof.Should().Equal(commitmentBytes, "each read returns a copy of the stored commitment");
         using var again = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, reopened, entropy, Messages, Header);
         again.Should().NotBeNull("finalization verifies the issuer's signature with the reopened state");
         var presentation = _provider.DerivePseudonymProof(again!, VerifierContext, [0, 2], Challenge);

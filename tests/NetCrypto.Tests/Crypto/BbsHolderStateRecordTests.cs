@@ -35,7 +35,7 @@ public sealed class BbsHolderStateRecordTests
             state.Store.Replace(reference, Mutate(state.Original(reference), change));
             var error = (await FluentActions.Awaiting(open).Should().ThrowAsync<KeyStoreException>()).Which;
             error.Error.Should().Be(KeyStoreError.Unavailable);
-            error.Message.Should().Match(expected, $"{change} applied to {reference[..3]}");
+            error.Message.Should().Match(expected, $"{change} applied to {reference[..3]}, read by {open.Method.Name}");
             state.Restore(reference);
             await open();
         }
@@ -84,11 +84,14 @@ public sealed class BbsHolderStateRecordTests
         var record = state.Original(state.Nym.Value);
         Scalar(value).CopyTo(record, 22);
         state.Store.Replace(state.Nym.Value, record);
-        if (expected is null)
-            await state.OpenPlainPseudonym();
-        else
-            (await FluentActions.Awaiting(state.OpenPlainPseudonym).Should().ThrowAsync<KeyStoreException>())
-                .Which.Message.Should().Match(expected);
+        foreach (var (_, open) in state.Openers().Where(reader => reader.Reference == state.Nym.Value))
+        {
+            if (expected is null)
+                await open();
+            else
+                (await FluentActions.Awaiting(open).Should().ThrowAsync<KeyStoreException>())
+                    .Which.Message.Should().Match(expected, $"{value} as the nym secret, read by {open.Method.Name}");
+        }
     }
 
     [Fact]
@@ -267,12 +270,27 @@ public sealed class BbsHolderStateRecordTests
         internal async Task OpenBoundPseudonym() =>
             Keep(await Custody.OpenPseudonymCommitmentAsync(Nym, BoundIssuance, Holder));
 
-        /// <summary>Each record kind, with a call that reads it.</summary>
+        internal async Task CreateHolderBinding() =>
+            Keep(await Custody.CreateHolderBindingCommitmentAsync(Holder));
+
+        internal async Task CreatePlainPseudonym() =>
+            Keep(await Custody.CreatePseudonymCommitmentAsync(Nym));
+
+        internal async Task CreateBoundPseudonym() =>
+            Keep(await Custody.CreatePseudonymCommitmentAsync(Nym, Holder));
+
+        /// <summary>Each record kind, with every call that reads it.</summary>
         internal IEnumerable<(string Reference, Func<Task> Open)> Openers() =>
         [
             (Holder.Value, OpenHolderBinding),
+            (Holder.Value, CreateHolderBinding),
+            (Holder.Value, OpenBoundPseudonym),
+            (Holder.Value, CreateBoundPseudonym),
             (HolderIssuance.Value, OpenHolderBinding),
             (Nym.Value, OpenPlainPseudonym),
+            (Nym.Value, OpenBoundPseudonym),
+            (Nym.Value, CreatePlainPseudonym),
+            (Nym.Value, CreateBoundPseudonym),
             (PlainIssuance.Value, OpenPlainPseudonym),
             (BoundIssuance.Value, OpenBoundPseudonym),
         ];
