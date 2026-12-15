@@ -54,7 +54,7 @@ public sealed class BbsPseudonymCustodyTests
         reopened.Profile.Should().Be(profile);
         reopened.CommitmentWithProof.Should().Equal(commitmentBytes, "finalization does not read the commitment, so compare it");
         using var again = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, reopened, entropy, Messages, Header);
-        again.Should().NotBeNull("reopening re-verifies the issuer's signature");
+        again.Should().NotBeNull("finalization verifies the issuer's signature with the reopened state");
         var presentation = _provider.DerivePseudonymProof(again!, VerifierContext, [0, 2], Challenge);
         presentation.Pseudonym.Should().Equal(pseudonymBefore);
         _provider.VerifyPseudonymProof(issuer.PublicKey, profile, presentation.Proof, presentation.Pseudonym,
@@ -100,12 +100,16 @@ public sealed class BbsPseudonymCustodyTests
     [Fact]
     public async Task DeletingASecretEndsCustodyForEveryIssuanceThatNamesIt()
     {
+        using var issuer = await NewIssuerAsync();
         using var store = new InMemoryBbsHolderStateStore();
         var custody = new BbsHolderStateCustody(store);
         var nym = await custody.CreatePseudonymSecretAsync();
         var holder = await custody.CreateHolderBindingSecretAsync();
         using var bound = await custody.CreatePseudonymCommitmentAsync(nym, holder);
         using var plain = await custody.CreatePseudonymCommitmentAsync(nym);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var signature = await issuer.PseudonymSignAsync(BbsPseudonymProfile.HolderBindingPseudonym, bound.CommitmentWithProof, entropy);
+        using var credential = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, bound, entropy, Messages, Header)!;
 
         (await custody.DeleteHolderBindingSecretAsync(holder)).Should().BeTrue();
         await FluentActions.Awaiting(() => custody.OpenPseudonymCommitmentAsync(nym, bound.Reference, holder))
@@ -125,6 +129,75 @@ public sealed class BbsPseudonymCustodyTests
         store.Count.Should().Be(1, "the holder-binding pseudonym issuance is deleted by its own reference");
         (await custody.DeletePseudonymCommitmentAsync(bound.Reference)).Should().BeTrue();
         store.Count.Should().Be(0);
+
+        // Deletion is not revocation: the live handle and the credential finalized from it still present.
+        var presentation = _provider.DerivePseudonymProof(credential, VerifierContext, [0], Challenge);
+        _provider.VerifyPseudonymProof(issuer.PublicKey, BbsPseudonymProfile.HolderBindingPseudonym, presentation.Proof,
+            presentation.Pseudonym, VerifierContext, [Messages[0]], [0], Challenge, Header).Should().NotBeNull();
+        using var again = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, bound, entropy, Messages, Header);
+        again.Should().NotBeNull("deleting every record leaves the handle's copies intact");
+    }
+
+    [Theory]
+    [MemberData(nameof(Profiles))]
+    public async Task AStoreThatRewritesTheBufferItWasHandedCannotChangeTheHandle(BbsPseudonymProfile profile)
+    {
+        // NFR-6.3: a store that seals in place, or otherwise writes to custody's buffer after copying it.
+        using var issuer = await NewIssuerAsync();
+        using var store = new ObservingHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        var nym = await custody.CreatePseudonymSecretAsync();
+        BbsHolderBindingSecretReference? holder = profile == BbsPseudonymProfile.HolderBindingPseudonym
+            ? await custody.CreateHolderBindingSecretAsync()
+            : null;
+        store.ScrambleHandedBuffer = true;
+
+        using var commitment = await custody.CreatePseudonymCommitmentAsync(nym, holder);
+        var (offset, length) = CommitmentAt(profile);
+        commitment.CommitmentWithProof.Should().Equal(
+            store.CreatedRecords[commitment.Reference.Value].AsSpan(offset, length).ToArray());
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var signature = await issuer.PseudonymSignAsync(profile, commitment.CommitmentWithProof, entropy);
+        using var credential = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, commitment, entropy,
+            Messages, Header);
+        credential.Should().NotBeNull("the live handle holds the state that was persisted");
+    }
+
+    [Fact]
+    public async Task AStoreThatRewritesArraysItReturnedCannotChangeTheReopenedHandle()
+    {
+        // A holder-binding pseudonym issuance reads its holder secret last, after the nym and issuance records
+        // are checked. During that read the store writes another nym secret and a sibling's commitment and
+        // blinding factor into the arrays it returned. Custody owns its own copies by then.
+        using var issuer = await NewIssuerAsync();
+        using var store = new ObservingHolderStateStore();
+        var custody = new BbsHolderStateCustody(store);
+        var nym = await custody.CreatePseudonymSecretAsync();
+        var otherNym = await custody.CreatePseudonymSecretAsync();
+        var holder = await custody.CreateHolderBindingSecretAsync();
+        using var target = await custody.CreatePseudonymCommitmentAsync(nym, holder);
+        using var sibling = await custody.CreatePseudonymCommitmentAsync(nym, holder);
+        var entropy = _provider.CreatePseudonymIssuerEntropy();
+        var signature = await issuer.PseudonymSignAsync(BbsPseudonymProfile.HolderBindingPseudonym,
+            target.CommitmentWithProof, entropy);
+        var otherNymSecret = store.CreatedRecords[otherNym.Value].AsSpan(22, 32).ToArray();
+        var (offset, length) = CommitmentAt(BbsPseudonymProfile.HolderBindingPseudonym);
+        var siblingState = store.CreatedRecords[sibling.Reference.Value].AsSpan(offset, length + 32).ToArray();
+        var firstRead = store.ReturnedArrays.Count;
+        store.BeforeRead = id =>
+        {
+            if (id != holder.Value)
+                return;
+            otherNymSecret.CopyTo(store.ReturnedArrays[firstRead].AsSpan(22));
+            siblingState.CopyTo(store.ReturnedArrays[firstRead + 1].AsSpan(offset));
+        };
+
+        using var reopened = await custody.OpenPseudonymCommitmentAsync(nym, target.Reference, holder);
+        store.ReturnedArrays.Should().HaveCount(firstRead + 3, "the nym, issuance and holder records were read in turn");
+        reopened.CommitmentWithProof.Should().Equal(target.CommitmentWithProof, "the issuance copy was taken before the rewrite");
+        using var credential = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, reopened, entropy,
+            Messages, Header);
+        credential.Should().NotBeNull("the handle holds the nym secret and blinding factor that were checked");
     }
 
     [Fact]
@@ -226,4 +299,8 @@ public sealed class BbsPseudonymCustodyTests
             error.InnerException.Should().BeSameAs(vendor);
         }
     }
+
+    /// <summary>The documented v1 position of an issuance record's public commitment.</summary>
+    private static (int Offset, int Length) CommitmentAt(BbsPseudonymProfile profile) =>
+        profile == BbsPseudonymProfile.HolderBindingPseudonym ? (55, 176) : (39, 144);
 }
