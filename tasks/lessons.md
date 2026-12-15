@@ -1224,3 +1224,23 @@ restart.
 → Rule: when an issue removes a documented limitation, search the PRD and README for every feature
 that states the same limitation. Plan them together, or name each one you leave out and say why, so
 the owner can decide at the approval gate. See [[L42]].
+
+## L64 — A check covers only the values it reads
+
+PR #148's review found two problems with one cause. The pseudonym docs said "each reopen verifies the
+signature", but opening takes no signature; the caller's next call verifies it, and only if the caller
+checks for `null`. The pseudonym round trip compared the pseudonym but not the reopened public commitment,
+and finalization never reads that commitment, so a reopen that returned an empty commitment passed every
+test. The gate on the fix then found the same assumption once more: the PRD said finalization closes the
+read-check gap for pseudonym issuances, but it covers the secrets and the blinding factor, not the stored
+commitment. Three more surviving mutants had the same shape. The record and buffer checks were tested on
+the holder-binding paths only, and I had taken the pseudonym paths to share them.
+
+Before writing "X verifies Y" or relying on a downstream verification in a test, name the values that
+verification reads, and check Y is among them. Then name the operation that does it: if the caller must
+make the call and check its result, say so. A round-trip test compares every value the handle returns.
+A test of a shared helper reaches it through every caller that uses it.
+
+→ Rule: extends [[L62]] (enumerate what reaches a sentence) to what a check reads. Related: the
+`adversarial-pass` checklist's "Success ≠ validity". See
+[the review](https://github.com/OpaqAI/crypto-dotnet/pull/148#pullrequestreview-6352388154).
