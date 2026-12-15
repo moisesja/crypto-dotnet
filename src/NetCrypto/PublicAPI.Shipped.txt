@@ -5,43 +5,98 @@ NetCrypto.AesKeyWrap
 NetCrypto.Base64Url
 NetCrypto.BbsCiphersuite
 NetCrypto.BbsCiphersuite.Bls12381Sha256 = 0 -> NetCrypto.BbsCiphersuite
+NetCrypto.BbsHolderBindingIssuanceReference
+NetCrypto.BbsHolderBindingIssuanceReference.BbsHolderBindingIssuanceReference() -> void
+NetCrypto.BbsHolderBindingIssuanceReference.BbsHolderBindingIssuanceReference(string! Value) -> void
+NetCrypto.BbsHolderBindingIssuanceReference.Value.get -> string!
+NetCrypto.BbsHolderBindingIssuanceReference.Value.init -> void
+NetCrypto.BbsHolderBindingSecretReference
+NetCrypto.BbsHolderBindingSecretReference.BbsHolderBindingSecretReference() -> void
+NetCrypto.BbsHolderBindingSecretReference.BbsHolderBindingSecretReference(string! Value) -> void
+NetCrypto.BbsHolderBindingSecretReference.Value.get -> string!
+NetCrypto.BbsHolderBindingSecretReference.Value.init -> void
+NetCrypto.BbsHolderStateCustody
+NetCrypto.BbsHolderStateCustody.BbsHolderStateCustody(NetCrypto.IBbsHolderStateStore! store) -> void
+NetCrypto.BbsHolderStateCustody.CreateHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.BbsHolderStateCustody.CreateHolderBindingSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsHolderBindingSecretReference>!
+NetCrypto.BbsHolderStateCustody.CreatePseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.BbsHolderStateCustody.CreatePseudonymSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsPseudonymSecretReference>!
+NetCrypto.BbsHolderStateCustody.DeleteHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.DeleteHolderBindingSecretAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.DeletePseudonymCommitmentAsync(NetCrypto.BbsPseudonymIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.DeletePseudonymSecretAsync(NetCrypto.BbsPseudonymSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.BbsHolderStateCustody.IsHolderBindingAvailable.get -> bool
+NetCrypto.BbsHolderStateCustody.IsPseudonymAvailable.get -> bool
+NetCrypto.BbsHolderStateCustody.OpenHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.BbsHolderStateCustody.OpenPseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsPseudonymIssuanceReference issuance, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.BbsPseudonymIssuanceReference
+NetCrypto.BbsPseudonymIssuanceReference.BbsPseudonymIssuanceReference() -> void
+NetCrypto.BbsPseudonymIssuanceReference.BbsPseudonymIssuanceReference(string! Value) -> void
+NetCrypto.BbsPseudonymIssuanceReference.Value.get -> string!
+NetCrypto.BbsPseudonymIssuanceReference.Value.init -> void
+NetCrypto.BbsPseudonymPresentation
+NetCrypto.BbsPseudonymPresentation.BbsPseudonymPresentation(byte[]! Proof, byte[]! Pseudonym) -> void
+NetCrypto.BbsPseudonymPresentation.Proof.get -> byte[]!
+NetCrypto.BbsPseudonymPresentation.Proof.init -> void
+NetCrypto.BbsPseudonymPresentation.Pseudonym.get -> byte[]!
+NetCrypto.BbsPseudonymPresentation.Pseudonym.init -> void
+NetCrypto.BbsPseudonymProfile
+NetCrypto.BbsPseudonymProfile.HolderBindingPseudonym = 1 -> NetCrypto.BbsPseudonymProfile
+NetCrypto.BbsPseudonymProfile.Pseudonym = 0 -> NetCrypto.BbsPseudonymProfile
+NetCrypto.BbsPseudonymSecretReference
+NetCrypto.BbsPseudonymSecretReference.BbsPseudonymSecretReference() -> void
+NetCrypto.BbsPseudonymSecretReference.BbsPseudonymSecretReference(string! Value) -> void
+NetCrypto.BbsPseudonymSecretReference.Value.get -> string!
+NetCrypto.BbsPseudonymSecretReference.Value.init -> void
 NetCrypto.BbsUnavailableException
 NetCrypto.BbsUnavailableException.BbsUnavailableException(string! message) -> void
 NetCrypto.BbsUnavailableException.BbsUnavailableException(string! message, System.Exception? innerException) -> void
 NetCrypto.CapableInMemoryKeyStore
 NetCrypto.CapableInMemoryKeyStore.CapableInMemoryKeyStore(NetCrypto.IKeyGenerator! keyGenerator, NetCrypto.ICryptoProvider! cryptoProvider, NetCrypto.IBbsCryptoProvider? bbsProvider = null) -> void
 NetCrypto.CapableInMemoryKeyStore.CapableInMemoryKeyStore(NetCrypto.InMemoryKeyStoreBackend! backend, NetCrypto.KeyStoreNamespaceId namespaceId, NetCrypto.IKeyGenerator! keyGenerator, NetCrypto.ICryptoProvider! cryptoProvider, NetCrypto.IBbsCryptoProvider? bbsProvider = null, System.TimeProvider? timeProvider = null) -> void
-NetCrypto.CapableInMemoryKeyStore.CreateSignerAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.ISigner!>!
+NetCrypto.CapableInMemoryKeyStore.CreateSignerAsync(string! alias, NetCrypto.KeyInstanceId instanceId, NetCrypto.KeyStoreAlgorithmId algorithm, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.ISigner!>!
 NetCrypto.CapableInMemoryKeyStore.DeleteAsync(NetCrypto.KeyDeleteRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyDeleteResult!>!
-NetCrypto.CapableInMemoryKeyStore.DeleteAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 NetCrypto.CapableInMemoryKeyStore.DeriveSharedSecretAsync(NetCrypto.KeyAgreementRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.CapableInMemoryKeyStore.DeriveSharedSecretAsync(string! alias, System.ReadOnlyMemory<byte> peerPublicKey, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.CapableInMemoryKeyStore.Dispose() -> void
 NetCrypto.CapableInMemoryKeyStore.GenerateAsync(NetCrypto.KeyGenerateRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationResult!>!
-NetCrypto.CapableInMemoryKeyStore.GenerateAsync(string! alias, NetCrypto.KeyType keyType, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
 NetCrypto.CapableInMemoryKeyStore.GetCapabilitiesAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyStoreCapabilitySet!>!
 NetCrypto.CapableInMemoryKeyStore.GetInfoAsync(string! alias, NetCrypto.KeyInstanceId instanceId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
 NetCrypto.CapableInMemoryKeyStore.GetInfoAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
 NetCrypto.CapableInMemoryKeyStore.GetMutationOutcomeAsync(NetCrypto.KeyMutationKind kind, NetCrypto.KeyOperationId operationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationOutcome?>!
 NetCrypto.CapableInMemoryKeyStore.ImportAsync(NetCrypto.KeyImportRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationResult!>!
-NetCrypto.CapableInMemoryKeyStore.ImportAsync(string! alias, NetCrypto.KeyPair! keyPair, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
-NetCrypto.CapableInMemoryKeyStore.ListAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
+NetCrypto.CapableInMemoryKeyStore.ListKeysAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<NetCrypto.StoredKeyInfo!>!>!
 NetCrypto.CapableInMemoryKeyStore.NamespaceId.get -> NetCrypto.KeyStoreNamespaceId
 NetCrypto.CapableInMemoryKeyStore.SignAsync(NetCrypto.KeySignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.CapableInMemoryKeyStore.SignAsync(string! alias, System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.CapableInMemoryKeyStore.SignBbsAsync(NetCrypto.KeyBbsSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.CapableInMemoryKeyStore.SignDigestAsync(string! alias, System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.CapableInMemoryKeyStore.SignBbsBlindAsync(NetCrypto.KeyBbsBlindSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.CapableInMemoryKeyStore.SignBbsPseudonymAsync(NetCrypto.KeyBbsPseudonymSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.CapableInMemoryKeyStore.SignDigestAsync(NetCrypto.KeySignDigestRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.ConcatKdf
 NetCrypto.DefaultBbsCryptoProvider
 NetCrypto.DefaultBbsCryptoProvider.Ciphersuite.get -> NetCrypto.BbsCiphersuite
+NetCrypto.DefaultBbsCryptoProvider.CreateHolderBindingCommitment(NetCrypto.IBbsHolderBindingSecret! secret) -> NetCrypto.IBbsHolderBindingCommitment!
+NetCrypto.DefaultBbsCryptoProvider.CreateHolderBindingSecret() -> NetCrypto.IBbsHolderBindingSecret!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymCommitment(NetCrypto.IBbsPseudonymSecret! secret, NetCrypto.IBbsHolderBindingSecret? holderBinding = null) -> NetCrypto.IBbsPseudonymCommitment!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymIssuerEntropy() -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.CreatePseudonymSecret() -> NetCrypto.IBbsPseudonymSecret!
 NetCrypto.DefaultBbsCryptoProvider.DefaultBbsCryptoProvider(NetCrypto.BbsCiphersuite ciphersuite = NetCrypto.BbsCiphersuite.Bls12381Sha256) -> void
+NetCrypto.DefaultBbsCryptoProvider.DeriveHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
 NetCrypto.DefaultBbsCryptoProvider.DeriveProof(System.ReadOnlySpan<byte> publicKey, byte[]! signature, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.DerivePseudonymProof(NetCrypto.IBbsPseudonymCredential! credential, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>)) -> NetCrypto.BbsPseudonymPresentation!
 NetCrypto.DefaultBbsCryptoProvider.IsAvailable.get -> bool
+NetCrypto.DefaultBbsCryptoProvider.IsHolderBindingAvailable.get -> bool
+NetCrypto.DefaultBbsCryptoProvider.IsPseudonymAvailable.get -> bool
 NetCrypto.DefaultBbsCryptoProvider.MaxProofMessageCount.get -> int
 NetCrypto.DefaultBbsCryptoProvider.MaxProofMessageCount.init -> void
 NetCrypto.DefaultBbsCryptoProvider.Sign(System.ReadOnlySpan<byte> privateKey, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.SignHolderBinding(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> commitmentWithProof, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.DefaultBbsCryptoProvider.SignPseudonym(System.ReadOnlySpan<byte> privateKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> commitmentWithProof, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
 NetCrypto.DefaultBbsCryptoProvider.Verify(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.DefaultBbsCryptoProvider.VerifyAndFinalizePseudonym(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsPseudonymCommitment! commitment, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> NetCrypto.IBbsPseudonymCredential?
+NetCrypto.DefaultBbsCryptoProvider.VerifyHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.DefaultBbsCryptoProvider.VerifyHolderBindingSignature(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
 NetCrypto.DefaultBbsCryptoProvider.VerifyProof(System.ReadOnlySpan<byte> publicKey, byte[]! proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.DefaultBbsCryptoProvider.VerifyPseudonymProof(System.ReadOnlySpan<byte> publicKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> proof, System.ReadOnlySpan<byte> pseudonym, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]?
 NetCrypto.DefaultCryptoProvider
 NetCrypto.DefaultCryptoProvider.DefaultCryptoProvider() -> void
 NetCrypto.DefaultCryptoProvider.DeriveSharedSecret(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> publicKey) -> byte[]!
@@ -73,16 +128,73 @@ NetCrypto.IBbsCryptoProvider.IsAvailable.get -> bool
 NetCrypto.IBbsCryptoProvider.Sign(System.ReadOnlySpan<byte> privateKey, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
 NetCrypto.IBbsCryptoProvider.Verify(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
 NetCrypto.IBbsCryptoProvider.VerifyProof(System.ReadOnlySpan<byte> publicKey, byte[]! proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingCommitment
+NetCrypto.IBbsHolderBindingCommitment.CommitmentWithProof.get -> byte[]!
+NetCrypto.IBbsHolderBindingCustody
+NetCrypto.IBbsHolderBindingCustody.CreateHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.IBbsHolderBindingCustody.CreateHolderBindingSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsHolderBindingSecretReference>!
+NetCrypto.IBbsHolderBindingCustody.DeleteHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsHolderBindingCustody.DeleteHolderBindingSecretAsync(NetCrypto.BbsHolderBindingSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsHolderBindingCustody.IsHolderBindingAvailable.get -> bool
+NetCrypto.IBbsHolderBindingCustody.OpenHolderBindingCommitmentAsync(NetCrypto.BbsHolderBindingSecretReference secret, NetCrypto.BbsHolderBindingIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredHolderBindingCommitment!>!
+NetCrypto.IBbsHolderBindingProvider
+NetCrypto.IBbsHolderBindingProvider.CreateHolderBindingCommitment(NetCrypto.IBbsHolderBindingSecret! secret) -> NetCrypto.IBbsHolderBindingCommitment!
+NetCrypto.IBbsHolderBindingProvider.CreateHolderBindingSecret() -> NetCrypto.IBbsHolderBindingSecret!
+NetCrypto.IBbsHolderBindingProvider.DeriveHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsHolderBindingProvider.IsHolderBindingAvailable.get -> bool
+NetCrypto.IBbsHolderBindingProvider.SignHolderBinding(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> commitmentWithProof, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsHolderBindingProvider.VerifyHolderBindingProof(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> proof, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingProvider.VerifyHolderBindingSignature(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsHolderBindingCommitment! commitment, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> bool
+NetCrypto.IBbsHolderBindingSecret
+NetCrypto.IBbsHolderStateStore
+NetCrypto.IBbsHolderStateStore.CreateAsync(string! id, System.ReadOnlyMemory<byte> record, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+NetCrypto.IBbsHolderStateStore.DeleteAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsHolderStateStore.ReadAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
+NetCrypto.IBbsPseudonymCommitment
+NetCrypto.IBbsPseudonymCommitment.CommitmentWithProof.get -> byte[]!
+NetCrypto.IBbsPseudonymCommitment.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.IBbsPseudonymCredential
+NetCrypto.IBbsPseudonymCredential.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.IBbsPseudonymCustody
+NetCrypto.IBbsPseudonymCustody.CreatePseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.IBbsPseudonymCustody.CreatePseudonymSecretAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.BbsPseudonymSecretReference>!
+NetCrypto.IBbsPseudonymCustody.DeletePseudonymCommitmentAsync(NetCrypto.BbsPseudonymIssuanceReference issuance, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsPseudonymCustody.DeletePseudonymSecretAsync(NetCrypto.BbsPseudonymSecretReference secret, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.IBbsPseudonymCustody.IsPseudonymAvailable.get -> bool
+NetCrypto.IBbsPseudonymCustody.OpenPseudonymCommitmentAsync(NetCrypto.BbsPseudonymSecretReference secret, NetCrypto.BbsPseudonymIssuanceReference issuance, NetCrypto.BbsHolderBindingSecretReference? holderBinding = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.IBbsStoredPseudonymCommitment!>!
+NetCrypto.IBbsPseudonymProvider
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymCommitment(NetCrypto.IBbsPseudonymSecret! secret, NetCrypto.IBbsHolderBindingSecret? holderBinding = null) -> NetCrypto.IBbsPseudonymCommitment!
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymIssuerEntropy() -> byte[]!
+NetCrypto.IBbsPseudonymProvider.CreatePseudonymSecret() -> NetCrypto.IBbsPseudonymSecret!
+NetCrypto.IBbsPseudonymProvider.DerivePseudonymProof(NetCrypto.IBbsPseudonymCredential! credential, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>)) -> NetCrypto.BbsPseudonymPresentation!
+NetCrypto.IBbsPseudonymProvider.IsPseudonymAvailable.get -> bool
+NetCrypto.IBbsPseudonymProvider.SignPseudonym(System.ReadOnlySpan<byte> privateKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> commitmentWithProof, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]!
+NetCrypto.IBbsPseudonymProvider.VerifyAndFinalizePseudonym(System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> signature, NetCrypto.IBbsPseudonymCommitment! commitment, System.ReadOnlySpan<byte> issuerEntropy, System.Collections.Generic.IReadOnlyList<byte[]!>! messages, System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> NetCrypto.IBbsPseudonymCredential?
+NetCrypto.IBbsPseudonymProvider.VerifyPseudonymProof(System.ReadOnlySpan<byte> publicKey, NetCrypto.BbsPseudonymProfile profile, System.ReadOnlySpan<byte> proof, System.ReadOnlySpan<byte> pseudonym, System.ReadOnlySpan<byte> verifierContext, System.Collections.Generic.IReadOnlyList<byte[]!>! revealedMessages, System.Collections.Generic.IReadOnlyList<int>! revealedIndices, System.ReadOnlySpan<byte> presentationHeader = default(System.ReadOnlySpan<byte>), System.ReadOnlySpan<byte> header = default(System.ReadOnlySpan<byte>)) -> byte[]?
+NetCrypto.IBbsPseudonymSecret
+NetCrypto.IBbsStoredHolderBindingCommitment
+NetCrypto.IBbsStoredHolderBindingCommitment.Reference.get -> NetCrypto.BbsHolderBindingIssuanceReference
+NetCrypto.IBbsStoredHolderBindingCommitment.Secret.get -> NetCrypto.BbsHolderBindingSecretReference
+NetCrypto.IBbsStoredPseudonymCommitment
+NetCrypto.IBbsStoredPseudonymCommitment.HolderBinding.get -> NetCrypto.BbsHolderBindingSecretReference?
+NetCrypto.IBbsStoredPseudonymCommitment.Reference.get -> NetCrypto.BbsPseudonymIssuanceReference
+NetCrypto.IBbsStoredPseudonymCommitment.Secret.get -> NetCrypto.BbsPseudonymSecretReference
 NetCrypto.ICapableKeyStore
+NetCrypto.ICapableKeyStore.CreateSignerAsync(string! alias, NetCrypto.KeyInstanceId instanceId, NetCrypto.KeyStoreAlgorithmId algorithm, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.ISigner!>!
 NetCrypto.ICapableKeyStore.DeleteAsync(NetCrypto.KeyDeleteRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyDeleteResult!>!
 NetCrypto.ICapableKeyStore.DeriveSharedSecretAsync(NetCrypto.KeyAgreementRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.ICapableKeyStore.GenerateAsync(NetCrypto.KeyGenerateRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationResult!>!
 NetCrypto.ICapableKeyStore.GetInfoAsync(string! alias, NetCrypto.KeyInstanceId instanceId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
+NetCrypto.ICapableKeyStore.GetInfoAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
 NetCrypto.ICapableKeyStore.GetMutationOutcomeAsync(NetCrypto.KeyMutationKind kind, NetCrypto.KeyOperationId operationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationOutcome?>!
 NetCrypto.ICapableKeyStore.ImportAsync(NetCrypto.KeyImportRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyMutationResult!>!
+NetCrypto.ICapableKeyStore.ListKeysAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<NetCrypto.StoredKeyInfo!>!>!
 NetCrypto.ICapableKeyStore.NamespaceId.get -> NetCrypto.KeyStoreNamespaceId
 NetCrypto.ICapableKeyStore.SignAsync(NetCrypto.KeySignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.ICapableKeyStore.SignBbsAsync(NetCrypto.KeyBbsSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.ICapableKeyStore.SignBbsBlindAsync(NetCrypto.KeyBbsBlindSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.ICapableKeyStore.SignBbsPseudonymAsync(NetCrypto.KeyBbsPseudonymSignRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.ICapableKeyStore.SignDigestAsync(NetCrypto.KeySignDigestRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.ICryptoProvider
 NetCrypto.ICryptoProvider.DeriveSharedSecret(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> publicKey) -> byte[]!
 NetCrypto.ICryptoProvider.KeyAgreement(System.ReadOnlySpan<byte> privateKey, System.ReadOnlySpan<byte> publicKey) -> byte[]!
@@ -96,16 +208,6 @@ NetCrypto.IKeyGenerator.DeriveX25519PublicKeyFromEd25519(System.ReadOnlySpan<byt
 NetCrypto.IKeyGenerator.FromPrivateKey(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> privateKey) -> NetCrypto.KeyPair!
 NetCrypto.IKeyGenerator.FromPublicKey(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> publicKey) -> NetCrypto.PublicKeyReference!
 NetCrypto.IKeyGenerator.Generate(NetCrypto.KeyType keyType) -> NetCrypto.KeyPair!
-NetCrypto.IKeyStore
-NetCrypto.IKeyStore.CreateSignerAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.ISigner!>!
-NetCrypto.IKeyStore.DeleteAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
-NetCrypto.IKeyStore.DeriveSharedSecretAsync(string! alias, System.ReadOnlyMemory<byte> peerPublicKey, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.IKeyStore.GenerateAsync(string! alias, NetCrypto.KeyType keyType, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
-NetCrypto.IKeyStore.GetInfoAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
-NetCrypto.IKeyStore.ImportAsync(string! alias, NetCrypto.KeyPair! keyPair, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
-NetCrypto.IKeyStore.ListAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
-NetCrypto.IKeyStore.SignAsync(string! alias, System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.IKeyStore.SignDigestAsync(string! alias, System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.IKeyStoreCapabilityProvider
 NetCrypto.IKeyStoreCapabilityProvider.GetCapabilitiesAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.KeyStoreCapabilitySet!>!
 NetCrypto.IRandomSource
@@ -119,18 +221,13 @@ NetCrypto.ISigner.KeyType.get -> NetCrypto.KeyType
 NetCrypto.ISigner.MultibasePublicKey.get -> string!
 NetCrypto.ISigner.PublicKey.get -> System.ReadOnlyMemory<byte>
 NetCrypto.ISigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.InMemoryKeyStore
-NetCrypto.InMemoryKeyStore.CreateSignerAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.ISigner!>!
-NetCrypto.InMemoryKeyStore.DeleteAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
-NetCrypto.InMemoryKeyStore.DeriveSharedSecretAsync(string! alias, System.ReadOnlyMemory<byte> peerPublicKey, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.InMemoryKeyStore.Dispose() -> void
-NetCrypto.InMemoryKeyStore.GenerateAsync(string! alias, NetCrypto.KeyType keyType, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
-NetCrypto.InMemoryKeyStore.GetInfoAsync(string! alias, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo?>!
-NetCrypto.InMemoryKeyStore.ImportAsync(string! alias, NetCrypto.KeyPair! keyPair, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.StoredKeyInfo!>!
-NetCrypto.InMemoryKeyStore.InMemoryKeyStore(NetCrypto.IKeyGenerator! keyGenerator, NetCrypto.ICryptoProvider! cryptoProvider) -> void
-NetCrypto.InMemoryKeyStore.ListAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
-NetCrypto.InMemoryKeyStore.SignAsync(string! alias, System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.InMemoryKeyStore.SignDigestAsync(string! alias, System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.InMemoryBbsHolderStateStore
+NetCrypto.InMemoryBbsHolderStateStore.Count.get -> int
+NetCrypto.InMemoryBbsHolderStateStore.CreateAsync(string! id, System.ReadOnlyMemory<byte> record, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+NetCrypto.InMemoryBbsHolderStateStore.DeleteAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+NetCrypto.InMemoryBbsHolderStateStore.Dispose() -> void
+NetCrypto.InMemoryBbsHolderStateStore.InMemoryBbsHolderStateStore() -> void
+NetCrypto.InMemoryBbsHolderStateStore.ReadAsync(string! id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
 NetCrypto.InMemoryKeyStoreBackend
 NetCrypto.InMemoryKeyStoreBackend.Dispose() -> void
 NetCrypto.InMemoryKeyStoreBackend.InMemoryKeyStoreBackend() -> void
@@ -146,6 +243,38 @@ NetCrypto.KeyAgreementRequest.InstanceId.init -> void
 NetCrypto.KeyAgreementRequest.KeyAgreementRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, NetCrypto.KeyStoreAlgorithmId Algorithm, System.ReadOnlyMemory<byte> PeerPublicKey) -> void
 NetCrypto.KeyAgreementRequest.PeerPublicKey.get -> System.ReadOnlyMemory<byte>
 NetCrypto.KeyAgreementRequest.PeerPublicKey.init -> void
+NetCrypto.KeyBbsBlindSignRequest
+NetCrypto.KeyBbsBlindSignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
+NetCrypto.KeyBbsBlindSignRequest.Algorithm.init -> void
+NetCrypto.KeyBbsBlindSignRequest.Alias.get -> string!
+NetCrypto.KeyBbsBlindSignRequest.Alias.init -> void
+NetCrypto.KeyBbsBlindSignRequest.CommitmentWithProof.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsBlindSignRequest.CommitmentWithProof.init -> void
+NetCrypto.KeyBbsBlindSignRequest.Header.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsBlindSignRequest.Header.init -> void
+NetCrypto.KeyBbsBlindSignRequest.InstanceId.get -> NetCrypto.KeyInstanceId
+NetCrypto.KeyBbsBlindSignRequest.InstanceId.init -> void
+NetCrypto.KeyBbsBlindSignRequest.KeyBbsBlindSignRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, NetCrypto.KeyStoreAlgorithmId Algorithm, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>! Messages, System.ReadOnlyMemory<byte> Header, System.ReadOnlyMemory<byte> CommitmentWithProof) -> void
+NetCrypto.KeyBbsBlindSignRequest.Messages.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>!
+NetCrypto.KeyBbsBlindSignRequest.Messages.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest
+NetCrypto.KeyBbsPseudonymSignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
+NetCrypto.KeyBbsPseudonymSignRequest.Algorithm.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Alias.get -> string!
+NetCrypto.KeyBbsPseudonymSignRequest.Alias.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.CommitmentWithProof.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.CommitmentWithProof.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Header.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.Header.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.InstanceId.get -> NetCrypto.KeyInstanceId
+NetCrypto.KeyBbsPseudonymSignRequest.InstanceId.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.IssuerEntropy.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyBbsPseudonymSignRequest.IssuerEntropy.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.KeyBbsPseudonymSignRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, NetCrypto.KeyStoreAlgorithmId Algorithm, System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>! Messages, System.ReadOnlyMemory<byte> Header, NetCrypto.BbsPseudonymProfile Profile, System.ReadOnlyMemory<byte> CommitmentWithProof, System.ReadOnlyMemory<byte> IssuerEntropy) -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Messages.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>!
+NetCrypto.KeyBbsPseudonymSignRequest.Messages.init -> void
+NetCrypto.KeyBbsPseudonymSignRequest.Profile.get -> NetCrypto.BbsPseudonymProfile
+NetCrypto.KeyBbsPseudonymSignRequest.Profile.init -> void
 NetCrypto.KeyBbsSignRequest
 NetCrypto.KeyBbsSignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
 NetCrypto.KeyBbsSignRequest.Algorithm.init -> void
@@ -186,8 +315,7 @@ NetCrypto.KeyGenerateRequest.OperationId.get -> NetCrypto.KeyOperationId
 NetCrypto.KeyGenerateRequest.OperationId.init -> void
 NetCrypto.KeyGeneratedOutcome
 NetCrypto.KeyGeneratedOutcome.Info.get -> NetCrypto.StoredKeyInfo!
-NetCrypto.KeyGeneratedOutcome.InstanceId.get -> NetCrypto.KeyInstanceId
-NetCrypto.KeyGeneratedOutcome.KeyGeneratedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyInstanceId instanceId) -> void
+NetCrypto.KeyGeneratedOutcome.KeyGeneratedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info) -> void
 NetCrypto.KeyImportRequest
 NetCrypto.KeyImportRequest.Alias.get -> string!
 NetCrypto.KeyImportRequest.Alias.init -> void
@@ -198,13 +326,19 @@ NetCrypto.KeyImportRequest.OperationId.get -> NetCrypto.KeyOperationId
 NetCrypto.KeyImportRequest.OperationId.init -> void
 NetCrypto.KeyImportedOutcome
 NetCrypto.KeyImportedOutcome.Info.get -> NetCrypto.StoredKeyInfo!
-NetCrypto.KeyImportedOutcome.InstanceId.get -> NetCrypto.KeyInstanceId
-NetCrypto.KeyImportedOutcome.KeyImportedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyInstanceId instanceId) -> void
+NetCrypto.KeyImportedOutcome.KeyImportedOutcome(NetCrypto.KeyOperationId operationId, System.DateTimeOffset recordedAt, NetCrypto.StoredKeyInfo! info) -> void
 NetCrypto.KeyInstanceId
 NetCrypto.KeyInstanceId.KeyInstanceId() -> void
 NetCrypto.KeyInstanceId.KeyInstanceId(string! Value) -> void
 NetCrypto.KeyInstanceId.Value.get -> string!
 NetCrypto.KeyInstanceId.Value.init -> void
+NetCrypto.KeyInstanceSigner
+NetCrypto.KeyInstanceSigner.KeyInstanceSigner(NetCrypto.ICapableKeyStore! store, NetCrypto.StoredKeyInfo! info, NetCrypto.KeyStoreCapability! capability) -> void
+NetCrypto.KeyInstanceSigner.KeyType.get -> NetCrypto.KeyType
+NetCrypto.KeyInstanceSigner.MultibasePublicKey.get -> string!
+NetCrypto.KeyInstanceSigner.PublicKey.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeyInstanceSigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+NetCrypto.KeyInstanceSigner.SignDigestAsync(System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
 NetCrypto.KeyMaterialReader<T>
 NetCrypto.KeyMutationKind
 NetCrypto.KeyMutationKind.Delete = 2 -> NetCrypto.KeyMutationKind
@@ -217,9 +351,7 @@ NetCrypto.KeyMutationOutcome.RecordedAt.get -> System.DateTimeOffset
 NetCrypto.KeyMutationResult
 NetCrypto.KeyMutationResult.Info.get -> NetCrypto.StoredKeyInfo!
 NetCrypto.KeyMutationResult.Info.init -> void
-NetCrypto.KeyMutationResult.InstanceId.get -> NetCrypto.KeyInstanceId
-NetCrypto.KeyMutationResult.InstanceId.init -> void
-NetCrypto.KeyMutationResult.KeyMutationResult(NetCrypto.StoredKeyInfo! Info, NetCrypto.KeyInstanceId InstanceId, bool Replayed) -> void
+NetCrypto.KeyMutationResult.KeyMutationResult(NetCrypto.StoredKeyInfo! Info, bool Replayed) -> void
 NetCrypto.KeyMutationResult.Replayed.get -> bool
 NetCrypto.KeyMutationResult.Replayed.init -> void
 NetCrypto.KeyOperationId
@@ -249,6 +381,14 @@ NetCrypto.KeyPairSigner.MultibasePublicKey.get -> string!
 NetCrypto.KeyPairSigner.PublicKey.get -> System.ReadOnlyMemory<byte>
 NetCrypto.KeyPairSigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
 NetCrypto.KeyPairSigner.SignDigestAsync(System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.KeySignDigestRequest
+NetCrypto.KeySignDigestRequest.Alias.get -> string!
+NetCrypto.KeySignDigestRequest.Alias.init -> void
+NetCrypto.KeySignDigestRequest.Digest32.get -> System.ReadOnlyMemory<byte>
+NetCrypto.KeySignDigestRequest.Digest32.init -> void
+NetCrypto.KeySignDigestRequest.InstanceId.get -> NetCrypto.KeyInstanceId
+NetCrypto.KeySignDigestRequest.InstanceId.init -> void
+NetCrypto.KeySignDigestRequest.KeySignDigestRequest(string! Alias, NetCrypto.KeyInstanceId InstanceId, System.ReadOnlyMemory<byte> Digest32) -> void
 NetCrypto.KeySignRequest
 NetCrypto.KeySignRequest.Algorithm.get -> NetCrypto.KeyStoreAlgorithmId
 NetCrypto.KeySignRequest.Algorithm.init -> void
@@ -302,18 +442,14 @@ NetCrypto.KeyStoreNamespaceId.KeyStoreNamespaceId(string! Value) -> void
 NetCrypto.KeyStoreNamespaceId.Value.get -> string!
 NetCrypto.KeyStoreNamespaceId.Value.init -> void
 NetCrypto.KeyStoreOperation
+NetCrypto.KeyStoreOperation.BbsBlindSign = 6 -> NetCrypto.KeyStoreOperation
+NetCrypto.KeyStoreOperation.BbsPseudonymSign = 7 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyStoreOperation.BbsSign = 4 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyStoreOperation.Generate = 0 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyStoreOperation.Import = 1 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyStoreOperation.KeyAgreement = 3 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyStoreOperation.Sign = 2 -> NetCrypto.KeyStoreOperation
-NetCrypto.KeyStoreSigner
-NetCrypto.KeyStoreSigner.KeyStoreSigner(NetCrypto.IKeyStore! store, string! alias, NetCrypto.KeyType keyType, byte[]! publicKey) -> void
-NetCrypto.KeyStoreSigner.KeyType.get -> NetCrypto.KeyType
-NetCrypto.KeyStoreSigner.MultibasePublicKey.get -> string!
-NetCrypto.KeyStoreSigner.PublicKey.get -> System.ReadOnlyMemory<byte>
-NetCrypto.KeyStoreSigner.SignAsync(System.ReadOnlyMemory<byte> data, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
-NetCrypto.KeyStoreSigner.SignDigestAsync(System.ReadOnlyMemory<byte> digest32, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<NetCrypto.RecoverableSignature>!
+NetCrypto.KeyStoreOperation.SignDigest = 5 -> NetCrypto.KeyStoreOperation
 NetCrypto.KeyType
 NetCrypto.KeyType.Bls12381G1 = 5 -> NetCrypto.KeyType
 NetCrypto.KeyType.Bls12381G2 = 6 -> NetCrypto.KeyType
@@ -345,7 +481,7 @@ NetCrypto.StoredKeyInfo
 NetCrypto.StoredKeyInfo.Alias.get -> string!
 NetCrypto.StoredKeyInfo.Alias.init -> void
 NetCrypto.StoredKeyInfo.Equals(NetCrypto.StoredKeyInfo? other) -> bool
-NetCrypto.StoredKeyInfo.InstanceId.get -> NetCrypto.KeyInstanceId?
+NetCrypto.StoredKeyInfo.InstanceId.get -> NetCrypto.KeyInstanceId
 NetCrypto.StoredKeyInfo.InstanceId.init -> void
 NetCrypto.StoredKeyInfo.KeyType.get -> NetCrypto.KeyType
 NetCrypto.StoredKeyInfo.KeyType.init -> void
@@ -369,6 +505,16 @@ const NetCrypto.AesGcmCipher.TagSizeBytes = 16 -> int
 const NetCrypto.XChaCha20Poly1305Cipher.KeySizeBytes = 32 -> int
 const NetCrypto.XChaCha20Poly1305Cipher.NonceSizeBytes = 24 -> int
 const NetCrypto.XChaCha20Poly1305Cipher.TagSizeBytes = 16 -> int
+override NetCrypto.BbsHolderBindingIssuanceReference.ToString() -> string!
+override NetCrypto.BbsHolderBindingSecretReference.ToString() -> string!
+override NetCrypto.BbsPseudonymIssuanceReference.ToString() -> string!
+override NetCrypto.BbsPseudonymSecretReference.ToString() -> string!
+override NetCrypto.KeyInstanceId.ToString() -> string!
+override NetCrypto.KeyOperationId.ToString() -> string!
+override NetCrypto.KeyStoreAlgorithmId.ToString() -> string!
+override NetCrypto.KeyStoreCapabilitySet.GetHashCode() -> int
+override NetCrypto.KeyStoreNamespaceId.ToString() -> string!
+override NetCrypto.StoredKeyInfo.GetHashCode() -> int
 static NetCrypto.AesCbcHmacCipher.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> iv, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> tag, System.ReadOnlySpan<byte> associatedData = default(System.ReadOnlySpan<byte>)) -> byte[]!
 static NetCrypto.AesCbcHmacCipher.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> iv, System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> associatedData = default(System.ReadOnlySpan<byte>)) -> (byte[]! Ciphertext, byte[]! Tag)
 static NetCrypto.AesGcmCipher.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> tag, System.ReadOnlySpan<byte> associatedData = default(System.ReadOnlySpan<byte>)) -> byte[]!
@@ -394,7 +540,9 @@ static NetCrypto.JwkConverter.ToPublicJwk(NetCrypto.KeyPair! keyPair) -> Microso
 static NetCrypto.JwkConverter.ToPublicJwk(NetCrypto.KeyType keyType, byte[]! publicKey) -> Microsoft.IdentityModel.Tokens.JsonWebKey!
 static NetCrypto.Keccak256.Hash(System.ReadOnlySpan<byte> data) -> byte[]!
 static NetCrypto.Keccak256.TryHash(System.ReadOnlySpan<byte> data, System.Span<byte> destination, out int bytesWritten) -> bool
+static NetCrypto.KeyStoreAlgorithms.BbsBlindBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId
 static NetCrypto.KeyStoreAlgorithms.BbsBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId
+static NetCrypto.KeyStoreAlgorithms.BbsPseudonymBls12381Sha256.get -> NetCrypto.KeyStoreAlgorithmId
 static NetCrypto.KeyStoreAlgorithms.Bls12381G1Basic.get -> NetCrypto.KeyStoreAlgorithmId
 static NetCrypto.KeyStoreAlgorithms.Bls12381G2Basic.get -> NetCrypto.KeyStoreAlgorithmId
 static NetCrypto.KeyStoreAlgorithms.EcdhP256.get -> NetCrypto.KeyStoreAlgorithmId
@@ -423,9 +571,3 @@ static NetCrypto.TransferableKeyMaterial.FromKeyPair(NetCrypto.KeyPair! keyPair)
 static NetCrypto.TransferableKeyMaterial.FromRawKey(NetCrypto.KeyType keyType, System.ReadOnlySpan<byte> publicKey, System.ReadOnlySpan<byte> privateKey) -> NetCrypto.TransferableKeyMaterial!
 static NetCrypto.XChaCha20Poly1305Cipher.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> tag, System.ReadOnlySpan<byte> associatedData = default(System.ReadOnlySpan<byte>)) -> byte[]!
 static NetCrypto.XChaCha20Poly1305Cipher.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> associatedData = default(System.ReadOnlySpan<byte>)) -> (byte[]! Ciphertext, byte[]! Tag)
-override NetCrypto.KeyInstanceId.ToString() -> string!
-override NetCrypto.KeyOperationId.ToString() -> string!
-override NetCrypto.KeyStoreAlgorithmId.ToString() -> string!
-override NetCrypto.KeyStoreCapabilitySet.GetHashCode() -> int
-override NetCrypto.KeyStoreNamespaceId.ToString() -> string!
-override NetCrypto.StoredKeyInfo.GetHashCode() -> int

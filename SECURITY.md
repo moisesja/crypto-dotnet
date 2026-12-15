@@ -3,9 +3,11 @@
 ## Supported versions
 
 Use the latest [stable NetCrypto release on NuGet](https://www.nuget.org/packages/NetCrypto)
-to receive security fixes. NetCrypto 1.9.1 is the minimum version that includes all the fixes
-identified in the [release history](CHANGELOG.md#191---2026-12-03) through 1.9.1.
-If you run 1.9.0 or earlier, upgrade to 1.9.1 or a newer stable release.
+to receive security fixes. NetCrypto 2.0.0 is the minimum version that includes all the fixes
+identified in the [release history](CHANGELOG.md#200---2026-12-15) through 2.0.0.
+If you run 1.9.1 or earlier, upgrade to 2.0.0 or a newer stable release. 2.0.0 is a major
+release: its changelog lists the breaking changes and maps each removed member to its
+replacement.
 
 ## Reporting a vulnerability
 

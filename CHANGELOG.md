@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-15
+
 ### Added
 
 - Blind BBS draft-05 holder binding with opaque in-process holder and issuance handles,
@@ -1355,7 +1357,8 @@ library stack behind stable interfaces, so no domain library binds directly to a
 - **Native BBS distribution** for five RIDs (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`,
   `win-x64`), packed into the single NuGet package; the repository stays source-only.
 
-[Unreleased]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/OpaqAI/crypto-dotnet/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.9.1...v2.0.0
 [1.9.1]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/OpaqAI/crypto-dotnet/compare/v1.7.1...v1.8.0
