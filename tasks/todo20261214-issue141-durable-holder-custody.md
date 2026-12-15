@@ -447,28 +447,91 @@ public API claims to fix and one missing round-trip assertion. No inline comment
 | R2 | Pseudonym docs say each reopen verifies the signature, but `OpenPseudonymCommitmentAsync` takes none | **Valid** (false claim) | `IBbsHolderStateCustody.cs:108` "Each reopen therefore also verifies the signature again"; `netcrypto-prd.md:472` "every reopen re-verifies"; `:484` "pseudonym finalization re-verifies by itself"; F7 in §7 repeated it. The caller's `VerifyAndFinalizePseudonym` call verifies, and only if its `null` is checked (`BbsPseudonymCustodyTests.cs:87`). The README never says to keep a reopened `HolderBindingPseudonym` commitment live through derivation (`:138–142` shows derivation throws once it is disposed). |
 | R3 | The pseudonym round trip never compares `CommitmentWithProof` | **Valid** (test gap) | `BbsPseudonymCustodyTests.cs:36–52` captures no commitment. Finalization does not read it, so no pseudonym test reaches `BbsHolderStateCustody.cs:258`. The v1 fixture and process tests do not compare either kind's reopened commitment with the stored bytes. |
 
-Work items:
+Work items (all done):
 
-- [ ] R1: correct the summary of `DeleteHolderBindingCommitmentAsync`. Check every other delete
-  summary, the remarks, the PRD, the README and the sample for the same claim (L42). Say that deletion
-  is not revocation.
-- [ ] R1 test: after both records are gone, derive with the live handle and verify the proof.
-- [ ] R2: say that opening verifies nothing, and that the caller verifies by calling
-  `VerifyAndFinalizePseudonym` and using the credential only when it is not `null`. Do this in the
-  `IBbsPseudonymCustody` remarks, in `OpenPseudonymCommitmentAsync`, and in PRD FR-5 item 12 (both
-  sentences).
-- [ ] R2: in the README, say to keep a reopened `HolderBindingPseudonym` commitment undisposed
-  through derivation.
-- [ ] R3 test: capture the commitment before disposal and compare it byte for byte after reopening,
-  for both profiles.
-- [ ] R3, beyond the review: add a v1 fixture test that compares each reopened issuance's commitment
-  with the documented v1 offsets (holder-binding at 38, 144 bytes; plain pseudonym at 39, 144 bytes;
-  bound pseudonym at 55, 176 bytes). Unlike the round trip, this pins the reader to the documented
-  layout rather than to the writer.
-- [ ] Revert proofs. R3: the reviewer's mutant (`ReadOnlySpan<byte>.Empty` at `:258`) plus offset
-  mutants for both kinds. R1: there is no `src/` fix to revert, so flip the expectation and confirm the
-  assertion is reached.
-- [ ] L62 gate: an independent agent checks every sentence the fix adds against every path that
-  reaches it.
-- [ ] Verify: build with `-warnaserror`, the full suite, the samples and API coverage. Then push to
-  the PR head and reply on the PR.
+- [x] R1: correct the summary of `DeleteHolderBindingCommitmentAsync`. Check every other delete summary,
+  the remarks, the PRD, the README and the sample for the same claim (L42). Say that deletion is not
+  revocation. (`dc225ae`)
+- [x] R1 test: after both records are gone, derive with the live handle and verify the proof. (`dc225ae`)
+- [x] R2: say that opening does not verify the signature, and that the caller verifies by calling
+  `VerifyAndFinalizePseudonym` and using the credential only when it is not `null`. Done in the
+  `IBbsPseudonymCustody` remarks, in `OpenPseudonymCommitmentAsync` and in PRD FR-5 item 12.
+  (`dc225ae`, corrected in `989bdea`)
+- [x] R2: in the README, say to keep a `HolderBindingPseudonym` commitment handle undisposed through
+  derivation. (`dc225ae`; `989bdea` adds created handles)
+- [x] R3 test: compare the commitment before and after reopening, byte for byte, for both profiles.
+  (`5d15c6c`)
+- [x] R3, beyond the review: a v1 fixture test compares each reopened issuance's commitment with the
+  documented offsets. (`5d15c6c`)
+- [x] Revert proofs (below).
+- [x] L62 gate: two rounds (below).
+- [x] Verify (below), push to the PR head, and reply on the PR.
+
+**Fixes**
+
+- **R1.** All four delete summaries now say what deletion stops and that handles already in memory are
+  unaffected. The two issuance deletes also say "deletion does not revoke the credential". The interface
+  remarks, the FR-5 bullet on disposal and deletion, the README and the sample comment say the same.
+- **R2.** Opening checks the records but not the issuer's signature, and `VerifyAndFinalizePseudonym`
+  is the verification. `null` means the signature did not verify, and the credential is used only when
+  the call returns one. A `HolderBindingPseudonym` handle, created or reopened, stays undisposed through
+  derivation. F7 in §7 said "pseudonym finalization already re-verifies". That holds only when the
+  caller makes the call and checks its result.
+- **R3.** The round trip captures `CommitmentWithProof` before disposal and compares it after reopening.
+  The new v1 fixture test fixes the reader to the documented offsets (38/144, 39/144, 55/176). It is
+  the only test that kills a mutant that masks the commitment the same way on write and read.
+
+**Revert proofs** (each restored; `git status` clean afterwards):
+
+| Fix | Mutant | Result |
+|---|---|---|
+| R3 | The reviewer's: `ReadOnlySpan<byte>.Empty` for the pseudonym commitment at `BbsHolderStateCustody.cs:258` | 3 fail: both round-trip rows and the v1 fixture test, at `Expected reopened/plain.CommitmentWithProof to be equal to …` |
+| R3 | The pseudonym commitment read one byte late | the same 3 fail at the same assertions |
+| R3 | The holder-binding commitment read at offset 39 | 2 fail: the holder-binding round trip and the v1 fixture test |
+| R1 | No `src/` fix to revert, so the new expectation is flipped | fails at `Expected …VerifyHolderBindingProof(…) to be False because M4, but found True`, so the assertion is reached and holds |
+
+**Gate, round 1** (independent agent, worktree `/private/tmp/netcrypto-148-r1-gate` at `5d15c6c`, a
+19-test harness): no `src/` defect.
+
+| # | Finding | Class | Outcome |
+|---|---|---|---|
+| G1 | FR-5 item 12 said the pseudonym finalize call closes the read-check gap. It covers the secrets and the blinding factor; neither verification reads the stored commitment (a sibling's, zero or random commitment opens, finalizes and presents) | false claim | Fixed in `989bdea`: PRD, README and `OpenPseudonymCommitmentAsync` say the commitment is returned as stored and no presentation uses it. No native consistency export exists (F7). |
+| G2 | "Opening verifies nothing": opening checks the records | false claim | Fixed in `989bdea`: "checks the records but not the issuer's signature". |
+| G3 | Pseudonym create and open were never tested against a store that rewrites buffers. Mutants A (handle rebuilt from the lent buffer), B2 (the store's issuance array kept) and K2 (the store's nym array kept) survived the full suite | test gap | Fixed in `d0d157f`. A is killed by both rows of the scrambling-store theory, at the commitment comparison. B2 is killed by the returned-array test at the commitment comparison. K2 is killed by the same test at `credential not to be <null>`. |
+| G4 | A stale test reason ("reopening re-verifies") | wording | Fixed in `d0d157f`. |
+| G5 | The README lifetime rule named only reopened handles | wording | Fixed in `989bdea`. |
+
+Attacks that found nothing:
+- Deletion through a second custody instance and through a second directory store.
+- Every delete order, for created and opened handles and their credentials, in both profiles.
+- 33 finalize mismatches per profile. All give `null`; only shape errors throw, as documented.
+- 40 fresh reopen and finalize runs per profile, never `null`.
+- Handle lifetime in both profiles.
+- The doc-consistency `git grep`.
+
+**Gate, round 2** (same agent, at `d0d157f`, bounded to `989bdea` and `d0d157f`): **no `src/` defect
+and no false claim.** Every new sentence held on every path:
+- A replaced secret or blind fails both verifications.
+- A replaced commitment opens, verifies and presents, and is returned as stored.
+- Every mutation of every record the pseudonym open reads is refused.
+
+Under L43 the gate stops here. The test gaps it found were applied directly in `b09ffe3`:
+
+| Mutant | Outcome |
+|---|---|
+| m1, m2: the bound pseudonym open or create skips the holder-record checks | The integrity matrix now pairs every secret record with all four readers; each mutant fails 9 header rows |
+| m3: the pseudonym create skips the nym-record checks | 12 rows fail, including the nym scalar rows (`CryptographicException` instead of `KeyStoreException`) |
+| m4: pseudonym deletes re-wrap a portable `KeyStoreException` | `StoreFaultsAreClassifiedAtEveryMember` now covers the five pseudonym members, and fails at `to refer to … slow down` |
+| m6: `CommitmentWithProof` returns the handle's own array | Both round trips write to a returned commitment and read it again; both pseudonym rows fail |
+| m5, m7: custody's own copy of the issuance or holder record not wiped on pseudonym open | Not tested. The buffer is private to custody, and no test can observe it without a seam that exposes custody's copies. The wipes are in `finally` blocks. The holder-binding open has the same limit. |
+
+The FR-5 lifetime sentence also names created handles (wording, `b09ffe3`).
+
+**Verification on `b09ffe3`:**
+- Build with `-warnaserror`: 0 warnings, 0 errors.
+- `dotnet test NetCrypto.sln -c Release --no-build --filter "Category!=BbsAbsent"`: NetCrypto.Tests
+  3,686 passed (3,682 + 4: one fixture test, two theory rows and one fact), ExternalStore.Tests 49 passed.
+- All eleven samples exit 0 with no `FAIL`.
+- `ApiCoverageCheck`: "API coverage OK".
+- Logs: `/private/tmp/claude-501/s/100742295781/scratchpad/pr148-final3/`. Mutant logs:
+  `/private/tmp/claude-501/s/100742295781/scratchpad/pr148-r1/`.
