@@ -544,12 +544,15 @@ var proof = bbs.DeriveHolderBindingProof(issuerKey, signature, reopened, message
   check the signature either, so verify with the reopened handle before deriving, as on receipt.
 - **Pseudonyms.** NetCrypto stores the nym secret and each issuance's commitment state, not the
   finalized credential. After a restart, reopen the issuance with `OpenPseudonymCommitmentAsync`.
-  Then call `VerifyAndFinalizePseudonym` again with the public credential data and the issuer
-  entropy you kept. The pseudonym for each verifier context is unchanged.
+  Opening verifies nothing. Call `VerifyAndFinalizePseudonym` again with the public credential data
+  and the issuer entropy you kept, and use the credential only if it is not `null`. The pseudonym
+  for each verifier context is unchanged. For `HolderBindingPseudonym`, keep the reopened commitment
+  undisposed until you have derived every presentation: the credential uses its holder-secret copy,
+  and `DerivePseudonymProof` throws `ObjectDisposedException` once it is disposed.
 - **Disposal and deletion.** Disposing a handle wipes its in-memory secret copies. Deleting removes
-  the stored record; a handle opened earlier keeps working until disposed. Once a secret is deleted,
-  no issuance under it can be created or opened. Delete each issuance by its own reference. Deletes
-  work without the native library.
+  the stored record but revokes nothing: a handle opened earlier still presents until disposed.
+  Once a secret is deleted, no issuance under it can be created or opened. Delete each issuance by
+  its own reference. Deletes work without the native library.
 - **Errors.** A `default` reference is an `ArgumentException`. A missing or unrelated record is
   `KeyNotFoundException`. A record that fails NetCrypto's checks is `KeyStoreException(Unavailable)`.
   Store faults pass through as `KeyStoreException`, or as `OperationCanceledException` when your token

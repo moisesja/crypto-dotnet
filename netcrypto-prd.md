@@ -468,9 +468,13 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       message never repeats the caller's value (NFR-3). Every member rejects a `default` reference
       with an `ArgumentException` naming its parameter. NetCrypto does not persist a finalized
       pseudonym credential. After a restart the caller reopens the issuance and calls
-      `VerifyAndFinalizePseudonym` again with the public data and issuer entropy it kept, so every
-      reopen re-verifies the signature. Finalization is deterministic, so the pseudonym for a
-      context does not change across a restart.
+      `VerifyAndFinalizePseudonym` again with the public data and issuer entropy it kept. Opening
+      takes no signature and verifies nothing. That call verifies the signature, and the caller
+      uses the credential only if it returns one; `null` means it did not verify. For the
+      holder-binding profile the caller keeps the reopened handle undisposed until it has derived
+      its presentations, because the credential uses the handle's holder-secret copy.
+      Finalization is deterministic, so the pseudonym for a context does not change across a
+      restart.
     - **Association.** An issuance record names the secrets it was created under. Reopening needs
       exactly those references. A different secret, a holder-binding reference on the plain
       pseudonym profile, or a missing one on the holder-binding profile is
@@ -480,13 +484,14 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       deleted secret stops it. The
       checks on read do not prove that a holder-binding issuance's secret, blinding factor and
       commitment belong together, and proof generation does not check the signature. So a caller
-      verifies the stored credential with the reopened handle before deriving, as on receipt;
-      pseudonym finalization re-verifies by itself.
+      verifies the stored credential with the reopened handle before deriving, as on receipt. For a
+      pseudonym issuance that check is the `VerifyAndFinalizePseudonym` call the caller already
+      makes, provided it checks the result for `null`.
     - **Disposal and deletion.** Reopened handles are ordinary built-in
       `IBbsHolderBindingCommitment` and `IBbsPseudonymCommitment` instances. Each owns copies of
       its secrets and wipes them on disposal. A holder-binding pseudonym credential finalized from
       a stored commitment uses that owned holder copy. Deleting removes the record. A handle
-      opened earlier keeps working until it is disposed. Once a secret is deleted, no issuance
+      opened earlier keeps working until it is disposed, so deletion is not revocation. Once a secret is deleted, no issuance
       under it can be created or opened. Issuance records are deleted by their own reference;
       there is no cascade and no listing. Deletes need no native library.
     - **Records** (format v1, private to NetCrypto, stable). A record is the magic `NCHB`, version

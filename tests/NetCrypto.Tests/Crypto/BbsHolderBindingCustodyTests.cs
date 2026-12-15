@@ -109,6 +109,9 @@ public sealed class BbsHolderBindingCustodyTests
         store.Count.Should().Be(1, "issuance records are deleted by their own reference, not with the secret");
         (await custody.DeleteHolderBindingCommitmentAsync(second.Reference)).Should().BeTrue();
         store.Count.Should().Be(0);
+        var proof = _provider.DeriveHolderBindingProof(issuer.PublicKey, signature, open, Messages, [0], Challenge, Header);
+        _provider.VerifyHolderBindingProof(issuer.PublicKey, proof, [Messages[0]], [0], Challenge, Header)
+            .Should().BeTrue("deleting every record does not revoke a handle that is still open");
 
         open.Dispose();
         FluentActions.Invoking(() => _provider.VerifyHolderBindingSignature(issuer.PublicKey, signature, open, Messages, Header))

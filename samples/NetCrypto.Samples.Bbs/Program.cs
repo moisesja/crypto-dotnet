@@ -538,7 +538,8 @@ using (var records = new InMemoryBbsHolderStateStore())
             Console.WriteLine("  This native library does not provide the pseudonym profiles.");
         }
 
-        // Deleting removes the persisted record. Delete each issuance by its own reference, then the secret.
+        // Deleting removes the persisted record but revokes nothing: `reopened` can still present until it is
+        // disposed. Delete each issuance by its own reference, then the secret.
         Check(await restarted.DeleteHolderBindingCommitmentAsync(reopened.Reference), "the issuance is deleted");
         Check(await restarted.DeleteHolderBindingSecretAsync(holderSecret), "the holder secret is deleted");
         Check(await restarted.DeleteHolderBindingSecretAsync(stranger), "the other secret is deleted");

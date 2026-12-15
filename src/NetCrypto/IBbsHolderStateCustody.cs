@@ -20,7 +20,7 @@ namespace NetCrypto;
 /// <para>
 /// <b>Disposal and deletion.</b> Disposing a handle wipes its in-memory copies of the secrets. It does not touch
 /// the store. Deleting removes the persisted record, and a handle opened earlier keeps working until it is
-/// disposed. After the secret is deleted, no issuance can be created or opened under it, because both
+/// disposed: deletion is not revocation. After the secret is deleted, no issuance can be created or opened under it, because both
 /// operations read the secret's record on every call. Issuance records are not deleted with it: delete each by
 /// its own reference. Delete operations need no native BBS library.
 /// </para>
@@ -80,7 +80,8 @@ public interface IBbsHolderBindingCustody
     Task<IBbsStoredHolderBindingCommitment> OpenHolderBindingCommitmentAsync(
         BbsHolderBindingSecretReference secret, BbsHolderBindingIssuanceReference issuance, CancellationToken ct = default);
 
-    /// <summary>Deletes one issuance's stored state. The credential can then no longer be presented.</summary>
+    /// <summary>Deletes one issuance's stored state, so it can no longer be opened. Handles already in memory are
+    /// unaffected and can still present until disposed: deletion does not revoke the credential.</summary>
     /// <param name="issuance">The issuance to delete.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>Whether the store held a record under the reference.</returns>
@@ -88,7 +89,8 @@ public interface IBbsHolderBindingCustody
     /// <exception cref="KeyStoreException">The store failed.</exception>
     Task<bool> DeleteHolderBindingCommitmentAsync(BbsHolderBindingIssuanceReference issuance, CancellationToken ct = default);
 
-    /// <summary>Deletes a stored holder-binding secret. No issuance can then be created or opened under it.</summary>
+    /// <summary>Deletes a stored holder-binding secret. No issuance can then be created or opened under it. Handles
+    /// already in memory are unaffected.</summary>
     /// <param name="secret">The secret to delete.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>Whether the store held a record under the reference.</returns>
@@ -104,8 +106,9 @@ public interface IBbsHolderBindingCustody
 /// credential. After a restart, reopen the issuance and call
 /// <see cref="IBbsPseudonymProvider.VerifyAndFinalizePseudonym"/> again with the issuer's public key, the
 /// signature, the issuer entropy, the messages and the header, which the caller kept with the credential.
-/// Finalizing is deterministic, so the credential presents the same pseudonym for the same verifier context as
-/// before the restart. Each reopen therefore also verifies the signature again.
+/// Opening takes no signature and verifies nothing: that call is the verification, so use the credential only
+/// if it returns one. Finalizing is deterministic, so the credential presents the same pseudonym for the same
+/// verifier context as before the restart.
 /// </para>
 /// <para>
 /// The issuance belongs to its nym secret and, for <see cref="BbsPseudonymProfile.HolderBindingPseudonym"/>, to
@@ -143,6 +146,13 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
         BbsHolderBindingSecretReference? holderBinding = null, CancellationToken ct = default);
 
     /// <summary>Reopens one pseudonym issuance's state after a restart.</summary>
+    /// <remarks>
+    /// Opening does not verify the issuer's signature. Pass the handle to
+    /// <see cref="IBbsPseudonymProvider.VerifyAndFinalizePseudonym"/> and use the credential only if the call
+    /// returns one: <c>null</c> means the signature does not verify with this state and the data supplied. For
+    /// <see cref="BbsPseudonymProfile.HolderBindingPseudonym"/>, keep this handle undisposed until you have derived
+    /// every presentation from that credential, which uses the holder-binding secret copy the handle owns.
+    /// </remarks>
     /// <param name="secret">The prover nym secret the issuance was created under.</param>
     /// <param name="issuance">The issuance to reopen.</param>
     /// <param name="holderBinding">The holder-binding secret the issuance was created under, or <c>null</c> for
@@ -158,7 +168,8 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
         BbsPseudonymIssuanceReference issuance, BbsHolderBindingSecretReference? holderBinding = null,
         CancellationToken ct = default);
 
-    /// <summary>Deletes one pseudonym issuance's stored state.</summary>
+    /// <summary>Deletes one pseudonym issuance's stored state, so it can no longer be opened. Handles and finalized
+    /// credentials already in memory are unaffected: deletion does not revoke the credential.</summary>
     /// <param name="issuance">The issuance to delete.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>Whether the store held a record under the reference.</returns>
@@ -166,7 +177,8 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
     /// <exception cref="KeyStoreException">The store failed.</exception>
     Task<bool> DeletePseudonymCommitmentAsync(BbsPseudonymIssuanceReference issuance, CancellationToken ct = default);
 
-    /// <summary>Deletes a stored prover nym secret. No issuance can then be created or opened under it.</summary>
+    /// <summary>Deletes a stored prover nym secret. No issuance can then be created or opened under it. Handles and
+    /// finalized credentials already in memory are unaffected.</summary>
     /// <param name="secret">The secret to delete.</param>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>Whether the store held a record under the reference.</returns>
