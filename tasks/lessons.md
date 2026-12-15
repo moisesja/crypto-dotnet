@@ -1210,3 +1210,37 @@ it. Proposed for the [`adversarial-pass`](../.claude/skills/adversarial-pass/SKI
 "for each message or doc sentence the change adds, list the inputs that reach it and check that it
 holds for each". See [[L43]] and
 [the review](https://github.com/moisesja/crypto-dotnet/pull/146#pullrequestreview-6338468474).
+
+## L63 — A limitation two features share is one contract, even when the issue names one
+
+The #141 plan left pseudonym state durability (#36) out of scope. The issue named the holder-binding
+handles, the pseudonym state lives in different types, and I read [[L42]]'s "same contract" test as
+"same type family". The owner moved it into the PR at approval. Both features shipped in 2.0.0 with
+the same documented limitation, "private state lives for one process", and a holder-binding
+pseudonym credential commits the same holder secret the issue makes durable. Fixing one and filing the
+other would have shipped the durable holder secret alongside a pseudonym credential that still dies at
+restart.
+
+→ Rule: when an issue removes a documented limitation, search the PRD and README for every feature
+that states the same limitation. Plan them together, or name each one you leave out and say why, so
+the owner can decide at the approval gate. See [[L42]].
+
+## L64 — A check covers only the values it reads
+
+PR #148's review found two problems with one cause. The pseudonym docs said "each reopen verifies the
+signature", but opening takes no signature; the caller's next call verifies it, and only if the caller
+checks for `null`. The pseudonym round trip compared the pseudonym but not the reopened public commitment,
+and finalization never reads that commitment, so a reopen that returned an empty commitment passed every
+test. The gate on the fix then found the same assumption once more: the PRD said finalization closes the
+read-check gap for pseudonym issuances, but it covers the secrets and the blinding factor, not the stored
+commitment. Three more surviving mutants had the same shape. The record and buffer checks were tested on
+the holder-binding paths only, and I had taken the pseudonym paths to share them.
+
+Before writing "X verifies Y" or relying on a downstream verification in a test, name the values that
+verification reads, and check Y is among them. Then name the operation that does it: if the caller must
+make the call and check its result, say so. A round-trip test compares every value the handle returns.
+A test of a shared helper reaches it through every caller that uses it.
+
+→ Rule: extends [[L62]] (enumerate what reaches a sentence) to what a check reads. Related: the
+`adversarial-pass` checklist's "Success ≠ validity". See
+[the review](https://github.com/OpaqAI/crypto-dotnet/pull/148#pullrequestreview-6352388154).

@@ -10,7 +10,10 @@ public sealed partial class DefaultBbsCryptoProvider
     private const int HolderBindingMaxIssuerMessages = DefaultMaxProofMessageCount;
 
     /// <inheritdoc />
-    public bool IsHolderBindingAvailable => IsAvailable && HolderBindingNative.LoadError is null;
+    public bool IsHolderBindingAvailable => HolderBindingSupported;
+
+    // Process-wide: the probes do not depend on the provider instance. BbsHolderStateCustody reads them too.
+    internal static bool HolderBindingSupported => NativeAvailable && HolderBindingNative.LoadError is null;
 
     /// <inheritdoc />
     public IBbsHolderBindingSecret CreateHolderBindingSecret()
@@ -187,7 +190,7 @@ public sealed partial class DefaultBbsCryptoProvider
         return ZkryptiumNative.EncodeMessages(snapshot, encodedSize);
     }
 
-    private static void EnsureHolderBindingAvailable()
+    internal static void EnsureHolderBindingAvailable()
     {
         EnsureNativeAvailable();
         if (HolderBindingNative.LoadError is { } error)

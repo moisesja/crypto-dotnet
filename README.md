@@ -470,10 +470,10 @@ Check `IsHolderBindingAvailable` before using holder operations. A provider that
 only plain BBS reports holder binding as unavailable. Applications can register a separate
 holder-binding provider explicitly.
 
-The built-in holder secret and each issuance's blinding factor live only in the current process.
-Keep both handles live for verification and presentation, and dispose them when finished.
-After the process exits, a credential issued with those handles cannot be presented through
-the built-in provider. [Durable holder state](https://github.com/OpaqAI/crypto-dotnet/issues/141)
+The provider's own holder secret and issuance handles live only in the current process. Keep both
+live for verification and presentation, and dispose them when finished. To present a credential
+after a restart, create and reopen the state through
+[durable holder state](#durable-holder-state) instead.
 
 The issuer receives the public commitment and can blind-sign it using
 `ICapableKeyStore.SignBbsBlindAsync` and the `bbs-blind-bls12381-sha256-draft05` algorithm.
@@ -498,8 +498,9 @@ The holder creates a reusable secret handle and a separate commitment for each i
 The issuer generates a scalar contribution with `CreatePseudonymIssuerEntropy`, signs the
 commitment with `SignBbsPseudonymAsync` by key reference, and sends the contribution and
 signature to the holder. The holder verifies on receipt with `VerifyAndFinalizePseudonym`.
-The finalized credential retains the verified inputs for derivation. The default handles
-live in memory. Dispose them to wipe their owned scalar and blinding buffers.
+The finalized credential retains the verified inputs for derivation. The provider's handles
+live in memory. Dispose them to wipe their owned scalar and blinding buffers. For state that
+survives a restart, see [durable holder state](#durable-holder-state).
 
 Select a verifier-specific context under the application's control. The same finalized
 credential gives the same pseudonym for that context across challenges. A fresh issuer
@@ -508,6 +509,78 @@ contribution for the same prover to preserve its pseudonymous identity. Keep the
 contribution in the issuance exchange. The presentation includes the proof and pseudonym.
 The verifier uses the expected context and uses the pseudonym returned by successful
 `VerifyPseudonymProof`. A separate presentation header can carry a fresh challenge.
+
+## Durable holder state
+
+`BbsHolderStateCustody` keeps holder secrets and issuance state in a persistence backend that the
+application or an external key store supplies, and hands back opaque references (issue #141). It
+implements `IBbsHolderBindingCustody` and `IBbsPseudonymCustody`. A wallet or credential library
+stores reference strings next to its credentials, one per secret and one per issuance. It never handles a secret byte and
+calls no Blind BBS primitive for custody.
+
+```csharp
+var custody = new BbsHolderStateCustody(myStore);          // or resolve IBbsPseudonymCustody from DI
+
+// Once per wallet, then once per issuance.
+BbsHolderBindingSecretReference holder = await custody.CreateHolderBindingSecretAsync();
+using (var issuance = await custody.CreateHolderBindingCommitmentAsync(holder))
+{
+    // Send issuance.CommitmentWithProof to the issuer. Verify the signature on receipt, then save
+    // holder.Value and issuance.Reference.Value with the credential.
+}
+
+// After a restart: reopen, verify the stored credential again, and present.
+using var reopened = await custody.OpenHolderBindingCommitmentAsync(
+    new BbsHolderBindingSecretReference(savedHolder), new BbsHolderBindingIssuanceReference(savedIssuance));
+if (!bbs.VerifyHolderBindingSignature(issuerKey, signature, reopened, messages, header))
+    throw new InvalidOperationException("The stored state does not match the credential.");
+var proof = bbs.DeriveHolderBindingProof(issuerKey, signature, reopened, messages, revealed, challenge, header);
+```
+
+- **Association.** An issuance belongs to the secrets it was created under. Opening it with any
+  other secret reference throws `KeyNotFoundException`. Another issuance of the same holder opens,
+  but it does not verify or present this credential. NetCrypto checks each record's shape and
+  identity, not that its secret and blinding factor match the credential. Proof generation does not
+  check the signature either, so verify with the reopened handle before deriving, as on receipt.
+  That verification, like pseudonym finalization, never reads a reopened handle's
+  `CommitmentWithProof`, which returns the stored commitment as stored.
+- **Pseudonyms.** NetCrypto stores the nym secret and each issuance's commitment state, not the
+  finalized credential. After a restart, reopen the issuance with `OpenPseudonymCommitmentAsync`.
+  Opening checks the records but not the issuer's signature. Call `VerifyAndFinalizePseudonym`
+  again with the public credential data and the issuer entropy you kept, and use the credential
+  only if it is not `null`. The pseudonym for each verifier context is unchanged. For
+  `HolderBindingPseudonym`, keep the commitment handle, created or reopened, undisposed until you
+  have derived every presentation: the credential uses its holder-secret copy, and
+  `DerivePseudonymProof` throws `ObjectDisposedException` once it is disposed.
+- **Disposal and deletion.** Disposing a handle wipes its in-memory secret copies. Deleting removes
+  the stored record but revokes nothing: a handle opened earlier still presents until disposed.
+  Once a secret is deleted, no issuance under it can be created or opened. Delete each issuance by
+  its own reference. Deletes work without the native library.
+- **Errors.** A `default` reference is an `ArgumentException`. A missing or unrelated record is
+  `KeyNotFoundException`. A record that fails NetCrypto's checks is `KeyStoreException(Unavailable)`.
+  Store faults pass through as `KeyStoreException`, or as `OperationCanceledException` when your token
+  was cancelled; anything else becomes `KeyStoreException(Unavailable)`. Without the native exports,
+  create and open throw `BbsUnavailableException`; a native generation failure is
+  `CryptographicException`.
+
+**Implementing a store.** `IBbsHolderStateStore` has three members: create a record under a new id,
+read it back, and delete it. **The records contain the secrets in plaintext, so protecting them at
+rest is the store's job**, for example with an OS keychain, DPAPI, an encrypted database, or a data
+key from a KMS. The contract:
+
+- Never overwrite an id.
+- Copy the bytes before `CreateAsync` completes. NetCrypto reads nothing back from that buffer, so
+  sealing it in place is safe.
+- Return a fresh array from `ReadAsync`, or `null`. Make it pinned (`GC.AllocateArray<byte>(n, pinned: true)`)
+  so the garbage collector cannot leave copies of it before NetCrypto wipes it.
+- Destroy the record on `DeleteAsync`.
+
+NetCrypto wipes every buffer it hands over or receives. It checks every record it reads: length,
+magic, version, kind, id, the secrets it names, and canonical nonzero scalars. Records use a versioned
+format that later versions keep opening. The BBS sample's `SealedHolderStateStore` seals each record
+with AES-256-GCM and binds its id as associated data. `InMemoryBbsHolderStateStore` is a reference
+store for tests and development; it loses everything at process exit. `AddNetCrypto()` registers
+custody over whatever `IBbsHolderStateStore` the application registers, and registers no store itself.
 
 ## Native BBS library and the supported "BBS-absent" mode
 

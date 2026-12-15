@@ -36,6 +36,16 @@ public static class ServiceCollectionExtensions
     /// registration takes precedence.
     /// </para>
     /// <para>
+    /// <see cref="IBbsPseudonymCustody"/> → <see cref="BbsHolderStateCustody"/> is registered as transient, over the
+    /// <see cref="IBbsHolderStateStore"/> resolved in the current scope. <see cref="IBbsHolderBindingCustody"/>
+    /// resolves through the same registration. NetCrypto registers no store: the application supplies the persistence
+    /// backend by registering one, before or after <see cref="AddNetCrypto"/>. Without a store, resolving either
+    /// custody interface throws <see cref="InvalidOperationException"/>. Custody does not own the store, so the
+    /// container disposes the store according to its own registration. An explicit registration of either custody
+    /// interface takes precedence. A disposable <see cref="IBbsPseudonymCustody"/> registration is reached through
+    /// <see cref="IBbsHolderBindingCustody"/> without changing who disposes it.
+    /// </para>
+    /// <para>
     /// <see cref="IRandomSource"/> is registered so that libraries built on NetCrypto can
     /// resolve it for the salts and nonces they draw. NetCrypto's own providers do not consume
     /// it: replacing the registration does not change how <see cref="DefaultKeyGenerator"/>
@@ -68,6 +78,14 @@ public static class ServiceCollectionExtensions
             return bbs is IBbsHolderBindingProvider holder && bbs is not (IDisposable or IAsyncDisposable)
                 ? holder
                 : new BbsHolderBindingService(bbs);
+        });
+        services.TryAddTransient<IBbsPseudonymCustody>(static provider =>
+            new BbsHolderStateCustody(provider.GetRequiredService<IBbsHolderStateStore>()));
+        services.TryAddTransient<IBbsHolderBindingCustody>(static provider =>
+        {
+            var custody = provider.GetRequiredService<IBbsPseudonymCustody>();
+            // As for the holder-binding provider: a disposable returned from a second factory would be owned twice.
+            return custody is not (IDisposable or IAsyncDisposable) ? custody : new BbsHolderBindingCustodyView(custody);
         });
         services.TryAddSingleton<IKeyGenerator, DefaultKeyGenerator>();
         services.TryAddSingleton<IRandomSource, DefaultRandomSource>();

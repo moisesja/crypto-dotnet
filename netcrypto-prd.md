@@ -415,10 +415,10 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       an empty issuer-message list are supported independently.
     - An opaque holder handle stores a generated 32-byte secret. Each issuance has a separate
       disposable opaque handle for its blinding factor. The built-in handles expose only the
-      public commitment and live for a single process. The built-in provider requires both handles
-      to present a credential, so a process restart makes previously issued credentials unusable
-      with it. The built-in implementation wipes its pinned and temporary secret buffers. The Rust
-      backend manages copies in its operations. [Durable holder state](https://github.com/OpaqAI/crypto-dotnet/issues/141)
+      public commitment. The provider's own handles live for a single process; item 12 makes both
+      durable by reference, so a credential can still be presented after a restart. The built-in
+      implementation wipes its pinned and temporary secret buffers. The Rust backend manages
+      copies in its operations.
     - The profile caps issuer messages at 4096, including verification before native generator
       work. The built-in verifier also accepts a lower `MaxProofMessageCount`. It infers the
       issuer count from the disclosed indexes and framed proof length, with both the holder
@@ -437,8 +437,8 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
     [Per Verifier Linkability draft-05](https://www.ietf.org/archive/id/draft-irtf-cfrg-bbs-per-verifier-linkability-05.html).
     Both profiles use one nym. Holder-binding pseudonyms also commit one hidden hashed holder message.
     - A finalized credential retains the verified issuer inputs and its own pinned nym and
-      blinding state. The built-in profile keeps all handles in memory and wipes its owned
-      private buffers on disposal. Issuer inputs remain ordinary managed snapshots. Both
+      blinding state. The provider's handles live in memory and wipe their owned private buffers
+      on disposal; item 12 makes the nym secret and each issuance's commitment state durable. Issuer inputs remain ordinary managed snapshots. Both
       presentations and verification use a verifier-specific context of 1 byte through 1 MiB.
     - A pseudonym is stable for the same finalized nym and context and differs across contexts.
       Reissuing with new issuer entropy changes the effective nym. Deliberate reuse of entropy
@@ -454,6 +454,77 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       native library, `IsPseudonymAvailable` is false, all seven operations on well-shaped
       inputs throw `BbsUnavailableException` with an inner exception, and the store omits
       the capability and reports `KeyStoreError.Unsupported` for pseudonym signing.
+12. **Durable holder state** (issue #141). `IBbsHolderBindingCustody` and
+    `IBbsPseudonymCustody : IBbsHolderBindingCustody` create, reopen and delete holder state by
+    opaque reference. The built-in `BbsHolderStateCustody` persists it through an
+    `IBbsHolderStateStore` that the application or an external key store supplies, by
+    constructor or through DI (FR-9). A library above NetCrypto keeps only reference strings and
+    public credential data. It never handles secret bytes and never calls a Blind BBS primitive
+    for custody.
+    - **State.** Four kinds, each with its own reference type: the holder-binding secret
+      (`hbs-`), a holder-binding issuance (`hbi-`), the pseudonym nym secret (`pns-`) and a
+      pseudonym issuance (`pni-`). Each value is the prefix followed by 32 lowercase hexadecimal
+      digits, a new GUID's 16 bytes. The constructor and `init` accept only that form, and a
+      message never repeats the caller's value (NFR-3). Every member rejects a `default` reference
+      with an `ArgumentException` naming its parameter. NetCrypto does not persist a finalized
+      pseudonym credential. After a restart the caller reopens the issuance and calls
+      `VerifyAndFinalizePseudonym` again with the public data and issuer entropy it kept. Opening
+      checks the records but not the issuer's signature. That call verifies it, and the caller
+      uses the credential only if it returns one; `null` means it did not verify. For the
+      holder-binding profile the caller keeps the handle, created or reopened, undisposed until it
+      has derived its presentations, because the credential uses the handle's holder-secret copy.
+      Finalization is deterministic, so the pseudonym for a context does not change across a
+      restart.
+    - **Association.** An issuance record names the secrets it was created under. Reopening needs
+      exactly those references. A different secret, a holder-binding reference on the plain
+      pseudonym profile, or a missing one on the holder-binding profile is
+      `KeyNotFoundException`, the key-store rule for an alias that holds a different instance.
+      Another issuance under the right secret opens, and then fails receipt verification and
+      proof verification. Each create and open reads the secret records it names on that call, so a
+      deleted secret stops it. The checks on read cover each record's shape, identity and scalar
+      ranges. They do not prove that an issuance's secrets, blinding factor and stored commitment
+      belong together, and proof generation does not check the signature. So a caller verifies the
+      stored credential with the reopened handle before deriving: with `VerifyHolderBindingSignature`
+      for a holder-binding issuance, as on receipt, and for a pseudonym issuance with the
+      `VerifyAndFinalizePseudonym` call it already makes, checking the result for `null`. Both
+      checks cover the secrets and the blinding factor. Neither reads the stored commitment, which
+      `CommitmentWithProof` returns as stored and no presentation uses.
+    - **Disposal and deletion.** Reopened handles are ordinary built-in
+      `IBbsHolderBindingCommitment` and `IBbsPseudonymCommitment` instances. Each owns copies of
+      its secrets and wipes them on disposal. A holder-binding pseudonym credential finalized from
+      a stored commitment uses that owned holder copy. Deleting removes the record. A handle
+      opened earlier keeps working until it is disposed, so deletion is not revocation. Once a secret is deleted, no issuance
+      under it can be created or opened. Issuance records are deleted by their own reference;
+      there is no cascade and no listing. Deletes need no native library.
+    - **Records** (format v1, private to NetCrypto, stable). A record is the magic `NCHB`, version
+      `1`, a kind byte `1`–`4` and the record's own 16-byte id. Then come the secret (54 bytes in
+      all), or for an issuance the ids of its secrets (with a profile byte for a pseudonym
+      issuance), the public commitment and the 32-byte blinding factor. A holder-binding issuance is 214 bytes; a
+      pseudonym issuance is 215 bytes (profile 0) or 263 bytes (profile 1). Records are plaintext,
+      and protecting them at rest is the store's job (owner decision, 2026-12-14). A store can seal
+      each record itself; the BBS sample shows AES-256-GCM with the id as associated data.
+    - **Store contract.** Ids are 36 ASCII characters, safe as file names. `CreateAsync` never
+      overwrites and copies the record before its task completes. NetCrypto reads nothing back
+      from that buffer, so a store may seal it in place. `ReadAsync` returns a fresh array,
+      preferably pinned, which NetCrypto then owns, copies and wipes at once, or `null`. `DeleteAsync` destroys the record and
+      reports whether it existed. `InMemoryBbsHolderStateStore` is the reference store for tests
+      and development. It copies into pinned buffers and wipes them on delete and disposal.
+    - **Checks on read** (NFR-6.1). Every record read back is checked before use: the exact
+      length for its kind and profile, the magic, the version, the kind the reference names, the
+      embedded id, and that every scalar the native decoders read as a scalar is canonical
+      (below the BLS12-381 order `r`) and nonzero. Those scalars are both blinding factors and the
+      nym secret; the holder-binding secret is hashed, so any 32 bytes are valid. A failure is
+      `KeyStoreException(Unavailable)` with a fixed message naming the failed check.
+    - **Errors and order.** Arguments, then native availability (create and open only), then
+      the token, then the store. Store faults follow the `KeyInstanceSigner` classification:
+      `KeyStoreException` passes through as the same instance, `OperationCanceledException`
+      passes through only when the caller's token is cancelled, and anything else becomes
+      `KeyStoreException(Unavailable)` with the store's exception as `InnerException`. Once the
+      store accepts a create, the call returns its result and reports no cancellation. A create
+      that fails ambiguously may leave a record the caller never received a reference for.
+      Without the native holder-binding or pseudonym exports, create and open throw
+      `BbsUnavailableException` with the load error as `InnerException`. A native generation
+      failure is `CryptographicException`, as on the provider.
 
 **Acceptance criteria:**
 - [ ] BBS round-trip test passes on a platform with the native library: keygen → sign(3 messages) → verify(true) → DeriveProof(reveal indices {0,2}) → VerifyProof(true); tamper any revealed message → VerifyProof(false).
@@ -468,6 +539,18 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
   public provider and key-store round trips. For the single hidden holder message, each of the
   ABI and primitive verifies the other's presentation and derives the same pseudonym for
   matching contributions and context.
+- [ ] **Durable holder state (issue #141).** In one process a holder creates both secrets and the
+  issuances through the custody service over a store on disk. The issuer signs by key-store
+  reference, and the holder verifies on receipt. A second `dotnet` process reopens the state from
+  the references and public data alone, derives a holder-binding presentation and both pseudonym
+  presentations, and verifies them. The pseudonyms equal those from the first process. The second
+  process rejects another holder secret, another holder's issuance, a missing or wrong
+  holder-binding reference on a pseudonym issuance, and, after deletion, the deleted state. A
+  sibling issuance under the right secret fails receipt and proof verification. A control run
+  with the public data but no records fails. Committed v1 records (`bbs-holder-state-v1.json`,
+  this implementation's own bytes, not published ones) still open, verify and present the
+  recorded pseudonyms. Each read check rejects exactly its own corruption, and every buffer
+  handed to or returned by the store is wiped.
 - [ ] Keygen fixture test: deterministic IKM from draft-irtf-cfrg-bbs-signatures-10 BLS12-381-SHA-256 test fixtures produces the fixture's expected SK/PK through the FFI (proves the wrapped zkryptium build matches draft-10; cite the fixture used in the test).
 - [ ] **Published signing and proof fixtures (issue #44).** For BLS12-381-SHA-256, public `Sign` reproduces and `Verify` accepts the exact draft-10 §8.4.4.1–2 and Appendix D.2.1.1 signatures, including the empty signature header in D.2.1.1. `Verify` returns `false` for all six negative verification cases in D.2.1.2–7. `VerifyProof` accepts the proof bytes in §8.4.5.1–3 and D.2.2.1–2 with their disclosed messages, indices and headers, including the empty signature header in D.2.2.1 and the empty presentation header in D.2.2.2. For each valid fixture, its verifier returns `false` for a malformed point encoding and for a separate one-byte scalar change. The API tests and `tools/bbs-cross-check` share the published octets in `tests/NetCrypto.Tests/Crypto/Vectors/bbs-draft10-sha256.json`.
 - [ ] Size invariants asserted: SK 32, PK 96, signature 80 bytes.
@@ -1506,6 +1589,12 @@ New thin extension (modeled on `NetDid.Extensions.DependencyInjection`): `public
 `IBbsHolderBindingProvider` service uses the final `IBbsCryptoProvider` resolved in the
 current scope unless the application registers a holder-binding service explicitly.
 Holder binding reports unavailable when the configured provider offers only plain BBS. `IRandomSource` is registered for the libraries built on NetCrypto; no NetCrypto type consumes it (FR-23 rule 1).
+`IBbsPseudonymCustody → BbsHolderStateCustody` is registered as transient over the `IBbsHolderStateStore`
+resolved in the current scope, and `IBbsHolderBindingCustody` resolves through the final
+`IBbsPseudonymCustody` registration (issue #141), through a non-owning view when that registration is
+disposable, so the container disposes it only by its own lifetime. NetCrypto registers no store, for the same reason it
+registers no key store. Without one, resolving custody throws the container's
+`InvalidOperationException`.
 
 **Acceptance criteria:**
 - [ ] `AddNetCrypto()` then resolve: the provider interfaces yield their defaults.
@@ -1519,6 +1608,12 @@ Holder binding reports unavailable when the configured provider offers only plai
   resolves. Where private keys live is the application's decision, and the reference store is for
   tests and development; a silently registered in-memory default would lose every key at process
   exit. (Before 2.0.0 the same rule was stated for `IKeyStore`.)
+- [ ] Holder-state custody (issue #141) resolves over a store registered before or after
+  `AddNetCrypto()`, follows a scoped store, and never disposes it. An explicit registration of either
+  custody interface wins, and `IBbsHolderBindingCustody` resolves through an explicit `IBbsPseudonymCustody`:
+  to that instance, or for a disposable one to a non-owning view that is not itself an `IBbsPseudonymCustody`.
+  Without a store, resolution throws. No `IBbsHolderStateStore` and no `InMemoryBbsHolderStateStore`
+  is registered.
 
 ---
 
@@ -1855,6 +1950,14 @@ extends the FR-1/FR-7 surface of `KeyPair`, the reference key store, and `KeyPai
    store's generate or import retiring a pair its key generator returned and still holds. A
    backend disposed on the thread that already holds its lock, by injected code a store runs under
    it, does not wait for that lock.
+7. **Durable holder state (2.0.0, issue #141).** `BbsHolderStateCustody` writes each record into a
+   pinned buffer and wipes it once the store's call completes, on success and on failure. It copies
+   each array the store returns into a pinned buffer of its own, wipes the store's array at once,
+   and wipes its own copy on every path. A stored commitment owns pinned copies of its secrets and
+   wipes them on disposal, including a handle the store refused before the caller received it.
+   `InMemoryBbsHolderStateStore` keeps pinned copies, wipes a record on delete, and wipes all of
+   them on disposal without letting an interrupt skip it (rule 6). Copies a store makes of its own
+   are outside NetCrypto's control.
 
 **Honesty rule (docs):** managed-memory zeroization is best-effort — JIT spills, caller-held
 clones, and strings (JWK `d`) are outside the library's control; the XML docs of `KeyPair`,
@@ -2325,6 +2428,14 @@ Validating *input* certifies input handling, not boundary integrity. A delegatin
    copies the store's signature before verifying it, once its length passes the algorithm's
    fixed length or DER bound (FR-7b rule 11). It refuses `SignAsync` data over its
    capability's `MaxInputBytes` before making either copy.
+   `BbsHolderStateCustody` (issue #141) treats every record an `IBbsHolderStateStore` returns as
+   untrusted output under rule 1, with the checks FR-5 item 12 lists. Under rule 3 it holds its own
+   copies in both directions. It refuses a returned record longer than any record kind before
+   copying it. It copies the returned array and wipes the store's array before checking or using
+   anything. Whatever the copy captures is what gets checked and used, so a store that keeps writing to
+   that array afterwards changes nothing. It builds each new handle
+   from its own buffers before the store sees the record, so a store that seals the record in place
+   cannot change the handle.
 
 **Acceptance criteria:**
 - [ ] For each delegating type, a test-double backend proves: a malformed result for a valid input is rejected; a wrong-but-well-formed result (correct shape, different key) is rejected; a well-behaved backend's output still round-trips.

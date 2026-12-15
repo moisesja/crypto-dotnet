@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opaque holder state, and issuer signing by key-store reference. Issuance reports invalid
   issuer keys and entropy separately. Older native libraries retain their supported BBS
   operations when pseudonym exports are absent. (#36)
+- **Durable holder state** for Blind BBS holder binding and BBS pseudonyms. `BbsHolderStateCustody`
+  (behind `IBbsHolderBindingCustody` and `IBbsPseudonymCustody`) creates, reopens and deletes
+  holder-binding secrets, nym secrets and each issuance's commitment state. It works through
+  `IBbsHolderStateStore`, a three-member persistence interface the application or an external key
+  store implements, and references (`BbsHolderBindingSecretReference`,
+  `BbsHolderBindingIssuanceReference`, `BbsPseudonymSecretReference`, `BbsPseudonymIssuanceReference`)
+  that the caller keeps as strings. Reopened handles (`IBbsStoredHolderBindingCommitment`,
+  `IBbsStoredPseudonymCommitment`) work with the existing provider methods. A credential issued in
+  one process can be verified and presented in another. A pseudonym credential is finalized again
+  from the reopened commitment and keeps its pseudonym. Opening an issuance with secrets other than
+  the ones it was created under throws `KeyNotFoundException`. Records are a versioned format checked
+  on every read; one that fails a check is `KeyStoreException(Unavailable)`. They hold secrets in
+  plaintext, so the store must protect them at rest; the BBS sample includes an AES-256-GCM sealing
+  store. `InMemoryBbsHolderStateStore` is a reference store for tests. `AddNetCrypto()` registers both
+  custody interfaces over an application-registered store and registers no store itself. (#141)
 - **`ICapableKeyStore.SignDigestAsync(KeySignDigestRequest)`** and
   **`KeyStoreOperation.SignDigest`**: the request-based replacement for the alias-only
   `IKeyStore.SignDigestAsync`, which this release removes. `KeySignDigestRequest(Alias, InstanceId, Digest32)` names the key
