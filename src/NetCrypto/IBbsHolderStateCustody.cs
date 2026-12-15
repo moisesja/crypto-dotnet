@@ -20,9 +20,9 @@ namespace NetCrypto;
 /// <para>
 /// <b>Disposal and deletion.</b> Disposing a handle wipes its in-memory copies of the secrets. It does not touch
 /// the store. Deleting removes the persisted record, and a handle opened earlier keeps working until it is
-/// disposed: deletion is not revocation. After the secret is deleted, no issuance can be created or opened under it, because both
-/// operations read the secret's record on every call. Issuance records are not deleted with it: delete each by
-/// its own reference. Delete operations need no native BBS library.
+/// disposed: deletion is not revocation. After the secret is deleted, no issuance can be created or opened under
+/// it, because both operations read the secret's record on every call. Issuance records are not deleted with it:
+/// delete each by its own reference. Delete operations need no native BBS library.
 /// </para>
 /// <para>
 /// <b>Errors.</b> A malformed or <c>default</c> reference is an <see cref="ArgumentException"/> naming the
@@ -106,7 +106,7 @@ public interface IBbsHolderBindingCustody
 /// credential. After a restart, reopen the issuance and call
 /// <see cref="IBbsPseudonymProvider.VerifyAndFinalizePseudonym"/> again with the issuer's public key, the
 /// signature, the issuer entropy, the messages and the header, which the caller kept with the credential.
-/// Opening takes no signature and verifies nothing: that call is the verification, so use the credential only
+/// Opening checks the records but not the issuer's signature: that call verifies it, so use the credential only
 /// if it returns one. Finalizing is deterministic, so the credential presents the same pseudonym for the same
 /// verifier context as before the restart.
 /// </para>
@@ -147,11 +147,14 @@ public interface IBbsPseudonymCustody : IBbsHolderBindingCustody
 
     /// <summary>Reopens one pseudonym issuance's state after a restart.</summary>
     /// <remarks>
-    /// Opening does not verify the issuer's signature. Pass the handle to
-    /// <see cref="IBbsPseudonymProvider.VerifyAndFinalizePseudonym"/> and use the credential only if the call
-    /// returns one: <c>null</c> means the signature does not verify with this state and the data supplied. For
-    /// <see cref="BbsPseudonymProfile.HolderBindingPseudonym"/>, keep this handle undisposed until you have derived
-    /// every presentation from that credential, which uses the holder-binding secret copy the handle owns.
+    /// The checks on read cover each record's shape, identity and scalar ranges. They do not prove that the stored
+    /// secrets, blinding factor and commitment belong together, and opening does not verify the issuer's signature.
+    /// Pass the handle to <see cref="IBbsPseudonymProvider.VerifyAndFinalizePseudonym"/> and use the credential only
+    /// if the call returns one: <c>null</c> means the signature does not verify with this state and the data
+    /// supplied. That check covers the secrets and the blinding factor, not the commitment:
+    /// <see cref="IBbsPseudonymCommitment.CommitmentWithProof"/> returns the stored public commitment as stored.
+    /// For <see cref="BbsPseudonymProfile.HolderBindingPseudonym"/>, keep this handle undisposed until you have
+    /// derived every presentation from that credential, which uses the holder-binding secret copy the handle owns.
     /// </remarks>
     /// <param name="secret">The prover nym secret the issuance was created under.</param>
     /// <param name="issuance">The issuance to reopen.</param>

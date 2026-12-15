@@ -469,7 +469,7 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       with an `ArgumentException` naming its parameter. NetCrypto does not persist a finalized
       pseudonym credential. After a restart the caller reopens the issuance and calls
       `VerifyAndFinalizePseudonym` again with the public data and issuer entropy it kept. Opening
-      takes no signature and verifies nothing. That call verifies the signature, and the caller
+      checks the records but not the issuer's signature. That call verifies it, and the caller
       uses the credential only if it returns one; `null` means it did not verify. For the
       holder-binding profile the caller keeps the reopened handle undisposed until it has derived
       its presentations, because the credential uses the handle's holder-secret copy.
@@ -481,12 +481,14 @@ Migrate `IBbsCryptoProvider`, `DefaultBbsCryptoProvider`, `ZkryptiumNative` (int
       `KeyNotFoundException`, the key-store rule for an alias that holds a different instance.
       Another issuance under the right secret opens, and then fails receipt verification and
       proof verification. Each create and open reads the secret records it names on that call, so a
-      deleted secret stops it. The
-      checks on read do not prove that a holder-binding issuance's secret, blinding factor and
-      commitment belong together, and proof generation does not check the signature. So a caller
-      verifies the stored credential with the reopened handle before deriving, as on receipt. For a
-      pseudonym issuance that check is the `VerifyAndFinalizePseudonym` call the caller already
-      makes, provided it checks the result for `null`.
+      deleted secret stops it. The checks on read cover each record's shape, identity and scalar
+      ranges. They do not prove that an issuance's secrets, blinding factor and stored commitment
+      belong together, and proof generation does not check the signature. So a caller verifies the
+      stored credential with the reopened handle before deriving: with `VerifyHolderBindingSignature`
+      for a holder-binding issuance, as on receipt, and for a pseudonym issuance with the
+      `VerifyAndFinalizePseudonym` call it already makes, checking the result for `null`. Both
+      checks cover the secrets and the blinding factor. Neither reads the stored commitment, which
+      `CommitmentWithProof` returns as stored and no presentation uses.
     - **Disposal and deletion.** Reopened handles are ordinary built-in
       `IBbsHolderBindingCommitment` and `IBbsPseudonymCommitment` instances. Each owns copies of
       its secrets and wipes them on disposal. A holder-binding pseudonym credential finalized from

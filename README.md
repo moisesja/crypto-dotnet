@@ -542,13 +542,16 @@ var proof = bbs.DeriveHolderBindingProof(issuerKey, signature, reopened, message
   but it does not verify or present this credential. NetCrypto checks each record's shape and
   identity, not that its secret and blinding factor match the credential. Proof generation does not
   check the signature either, so verify with the reopened handle before deriving, as on receipt.
+  That verification, like pseudonym finalization, never reads a reopened handle's
+  `CommitmentWithProof`, which returns the stored commitment as stored.
 - **Pseudonyms.** NetCrypto stores the nym secret and each issuance's commitment state, not the
   finalized credential. After a restart, reopen the issuance with `OpenPseudonymCommitmentAsync`.
-  Opening verifies nothing. Call `VerifyAndFinalizePseudonym` again with the public credential data
-  and the issuer entropy you kept, and use the credential only if it is not `null`. The pseudonym
-  for each verifier context is unchanged. For `HolderBindingPseudonym`, keep the reopened commitment
-  undisposed until you have derived every presentation: the credential uses its holder-secret copy,
-  and `DerivePseudonymProof` throws `ObjectDisposedException` once it is disposed.
+  Opening checks the records but not the issuer's signature. Call `VerifyAndFinalizePseudonym`
+  again with the public credential data and the issuer entropy you kept, and use the credential
+  only if it is not `null`. The pseudonym for each verifier context is unchanged. For
+  `HolderBindingPseudonym`, keep the commitment handle, created or reopened, undisposed until you
+  have derived every presentation: the credential uses its holder-secret copy, and
+  `DerivePseudonymProof` throws `ObjectDisposedException` once it is disposed.
 - **Disposal and deletion.** Disposing a handle wipes its in-memory secret copies. Deleting removes
   the stored record but revokes nothing: a handle opened earlier still presents until disposed.
   Once a secret is deleted, no issuance under it can be created or opened. Delete each issuance by
