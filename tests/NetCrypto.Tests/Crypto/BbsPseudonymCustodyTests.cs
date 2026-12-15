@@ -32,15 +32,18 @@ public sealed class BbsPseudonymCustodyTests
         var entropy = _provider.CreatePseudonymIssuerEntropy();
         BbsPseudonymIssuanceReference issuance;
         byte[] signature;
+        byte[] commitmentBytes;
         byte[] pseudonymBefore;
         using (var commitment = await custody.CreatePseudonymCommitmentAsync(nym, holder))
         {
             commitment.Profile.Should().Be(profile);
+            commitmentBytes = commitment.CommitmentWithProof;
+            commitmentBytes.Should().HaveCount(profile == BbsPseudonymProfile.HolderBindingPseudonym ? 176 : 144);
             commitment.Secret.Should().Be(nym);
             commitment.HolderBinding.Should().Be(holder);
             commitment.Reference.Value.Should().MatchRegex("^pni-[0-9a-f]{32}$");
             issuance = commitment.Reference;
-            signature = await issuer.PseudonymSignAsync(profile, commitment.CommitmentWithProof, entropy);
+            signature = await issuer.PseudonymSignAsync(profile, commitmentBytes, entropy);
             using var credential = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, commitment, entropy,
                 Messages, Header)!;
             pseudonymBefore = _provider.DerivePseudonymProof(credential, VerifierContext, [0]).Pseudonym;
@@ -49,6 +52,7 @@ public sealed class BbsPseudonymCustodyTests
         var reopenedCustody = new BbsHolderStateCustody(store);
         using var reopened = await reopenedCustody.OpenPseudonymCommitmentAsync(nym, issuance, holder);
         reopened.Profile.Should().Be(profile);
+        reopened.CommitmentWithProof.Should().Equal(commitmentBytes, "finalization does not read the commitment, so compare it");
         using var again = _provider.VerifyAndFinalizePseudonym(issuer.PublicKey, signature, reopened, entropy, Messages, Header);
         again.Should().NotBeNull("reopening re-verifies the issuer's signature");
         var presentation = _provider.DerivePseudonymProof(again!, VerifierContext, [0, 2], Challenge);
